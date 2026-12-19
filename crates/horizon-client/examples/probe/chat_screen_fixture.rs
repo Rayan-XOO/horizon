@@ -14,7 +14,7 @@ use horizon_client::{
     screen_draw::Measure,
 };
 use serde_json::{Value, json};
-use std::{fmt::Write as _, fs, path::PathBuf};
+use std::{collections::VecDeque, fmt::Write as _, fs, path::PathBuf};
 use winit::keyboard::KeyCode as K;
 #[path = "chat_screen_fixture/registries.rs"]
 mod registries;
@@ -24,7 +24,9 @@ pub fn main() -> horizon_client::Result<()> {
     let [root, registries, inputs, output] = args.as_slice() else {
         return Err("usage: chat_screen_fixture RESOURCES REGISTRIES CASES OUTPUT".into());
     };
-    let atlas = HudAtlas::build(root)?;
+    let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+        root.to_path_buf(),
+    ))?;
     lang::set(lang::Language::load(&[root], lang::DEFAULT));
     let m = Measure(&atlas.font);
     let reg = registries::registries(&serde_json::from_slice(&fs::read(registries)?)?, 4);
@@ -39,13 +41,26 @@ pub fn main() -> horizon_client::Result<()> {
     {
         let case: Value = serde_json::from_str(line)?;
         let int = |v: &Value| v.as_i64().unwrap_or(0) as i32;
-        let history: Vec<String> = case["history"]
+        let history: VecDeque<String> = case["history"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|s| s.as_str().map(str::to_owned))
             .collect();
         let (w, h) = (int(&case["width"]), int(&case["height"]));
+        // `Minecraft.computeChatAbilities`' inputs (defaults as the oracle's:
+        // single player, launcher and profile allow chat).
+        let visibility = match case["chatVisibility"].as_str().unwrap_or("full") {
+            "system" => ChatVisibility::System,
+            "hidden" => ChatVisibility::Hidden,
+            _ => ChatVisibility::Full,
+        };
+        let abilities = ChatAbilities::compute(
+            visibility,
+            case["multiplayer"] == true,
+            case["allowsChat"] != false,
+            case["chatAllowed"] != false,
+        );
         let mut screen = ChatScreen::new(
             &m,
             &c,
@@ -54,7 +69,7 @@ pub fn main() -> horizon_client::Result<()> {
             history.len(),
             w,
             h,
-            ChatAbilities::new(ChatVisibility::Full),
+            abilities,
         );
         screen.auto_suggestions = case["autoSuggest"] == true;
         let mut closed = false;
@@ -62,13 +77,26 @@ pub fn main() -> horizon_client::Result<()> {
             match a["type"].as_str().unwrap_or_default() {
                 "type" => screen.type_text(&m, &c, a["text"].as_str().unwrap_or_default()),
                 "click" => {
-                    screen.click(
+                    screen.click_event(
                         &m,
                         &c,
                         a["x"].as_f64().unwrap_or(0.0),
                         a["y"].as_f64().unwrap_or(0.0),
+                        a["doubleClick"].as_bool().unwrap_or(false),
+                    );
+                    screen.release();
+                }
+                "press" => {
+                    screen.click_event(
+                        &m,
+                        &c,
+                        a["x"].as_f64().unwrap_or(0.0),
+                        a["y"].as_f64().unwrap_or(0.0),
+                        a["doubleClick"].as_bool().unwrap_or(false),
                     );
                 }
+                "drag" => screen.drag(&m, a["x"].as_f64().unwrap_or(0.0)),
+                "release" => screen.release(),
                 "key" => {
                     let mut name = a["key"].as_str().unwrap_or_default();
                     let (mut shift, mut ctrl) = (false, false);
@@ -123,7 +151,10 @@ pub fn main() -> horizon_client::Result<()> {
         writeln!(
             out,
             "{}",
-            json!({"value": input.value, "cursor": input.cursor, "highlight": input.highlight, "display": input.display,
+            json!({"sendMessages": abilities.send_messages, "sendCommands": abilities.send_commands,
+                   "receivePlayerMessages": abilities.receive_player_messages,
+                   "receiveSystemMessages": abilities.receive_system_messages,
+                   "value": input.value, "cursor": input.cursor, "highlight": input.highlight, "display": input.display,
                    "draws": pack_screen_fixture::encode(&draws)})
         )?;
     }

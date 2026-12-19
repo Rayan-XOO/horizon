@@ -6,11 +6,12 @@
 //! arrow when it is above or below the screen.
 use crate::hud_layout::{Blend, GuiDraw};
 use horizon_assets::animation::{AnimationClip, AnimationMetadata};
-use horizon_core::geometry::trig;
+use horizon_assets::resource_source::ResourceSource;
+use horizon_core::{geometry::trig, identifier::Identifier};
 use horizon_protocol::packets::play::{
     TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
 };
-use std::{borrow::Cow, collections::HashMap, fs, path::Path};
+use std::{borrow::Cow, collections::HashMap};
 
 /// `WaypointStyle`: the sprites (under `hud/locator_bar_dot/`) from near to far.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +48,14 @@ impl WaypointStyle {
             .map(|s| {
                 let id = s.as_str()?;
                 let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
-                // Sprites of the gui atlas are named by path (minecraft only).
-                (namespace == "minecraft").then(|| format!("hud/locator_bar_dot/{path}"))
+                if namespace.is_empty() || path.is_empty() {
+                    return None;
+                }
+                Some(if namespace == "minecraft" {
+                    format!("hud/locator_bar_dot/{path}")
+                } else {
+                    format!("{namespace}:hud/locator_bar_dot/{path}")
+                })
             })
             .collect::<Option<Vec<_>>>()?;
         (!sprites.is_empty() && near_distance > 0 && near_distance < far_distance).then_some(Self {
@@ -89,14 +96,16 @@ pub struct SpriteFrames {
 }
 impl SpriteFrames {
     /// None for a still sprite or invalid metadata.
-    fn load(png: &Path) -> Option<Self> {
-        let text = fs::read_to_string(png.with_extension("png.mcmeta")).ok()?;
+    fn load(root: &ResourceSource, png: &str) -> Option<Self> {
+        let text = root.read_to_string(&format!("{png}.mcmeta")).ok()?;
         let meta: HashMap<String, Box<serde_json::value::RawValue>> =
             serde_json::from_str(&text).ok()?;
         let animation = AnimationMetadata::from_json(meta.get("animation")?.get()).ok()?;
         // The PNG header: width and height at bytes 16..24 of IHDR.
-        let mut header = [0u8; 24];
-        std::io::Read::read_exact(&mut fs::File::open(png).ok()?, &mut header).ok()?;
+        let header = root.read_head(png, 24).ok()?;
+        if header.len() != 24 {
+            return None;
+        }
         let dim = |at: usize| i32::from_be_bytes(header[at..at + 4].try_into().unwrap_or_default());
         let image = [dim(16), dim(20)];
         let frame = animation.frame_size(image[0], image[1]);
@@ -124,57 +133,61 @@ impl SpriteFrames {
 /// plus the animations of the bar's own sprites (the arrows blink).
 #[derive(Clone, Debug, Default)]
 pub struct WaypointStyles(
-    HashMap<String, WaypointStyle>,
+    HashMap<Identifier, WaypointStyle>,
     HashMap<String, SpriteFrames>,
 );
 impl WaypointStyles {
-    pub fn load(root: &Path) -> Self {
+    /// `WaypointStyleManager.apply`: index the loaded styles by resource key.
+    pub fn load(root: &ResourceSource) -> Self {
         let mut frames = HashMap::new();
-        let hud = root.join("assets/minecraft/textures/gui/sprites/hud");
-        let dots = fs::read_dir(hud.join("locator_bar_dot"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path());
-        let arrows = ["locator_bar_arrow_up", "locator_bar_arrow_down"]
-            .map(|a| hud.join(format!("{a}.png")));
-        for png in arrows.into_iter().chain(dots) {
-            if png.extension().is_none_or(|e| e != "png") {
-                continue;
+        let mc_base = "assets/minecraft/textures/gui/sprites/";
+        let mc_hud = format!("{mc_base}hud/");
+        for name in ["locator_bar_arrow_up", "locator_bar_arrow_down"] {
+            let png = format!("{mc_hud}{name}.png");
+            if let Some(frame) = SpriteFrames::load(root, &png) {
+                frames.insert(format!("hud/{name}"), frame);
             }
-            let Some(f) = SpriteFrames::load(&png) else {
-                continue;
-            };
-            let name = png
-                .strip_prefix(hud.parent().unwrap_or(&hud))
-                .map(|r| r.with_extension("").to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            frames.insert(name, f);
         }
         let mut out = HashMap::new();
-        for ns in fs::read_dir(root.join("assets"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let namespace = ns.file_name().to_string_lossy().into_owned();
-            for f in fs::read_dir(ns.path().join("waypoint_style"))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let path = f.path();
-                if path.extension().is_none_or(|e| e != "json") {
+        for namespace in root.namespaces("assets") {
+            let dots_prefix =
+                format!("assets/{namespace}/textures/gui/sprites/hud/locator_bar_dot/");
+            for png in root.list(&dots_prefix) {
+                let Some(name) = png
+                    .strip_prefix(&dots_prefix)
+                    .and_then(|n| n.strip_suffix(".png"))
+                else {
                     continue;
+                };
+                if let Some(frame) = SpriteFrames::load(root, &png) {
+                    let key = if namespace == "minecraft" {
+                        format!("hud/locator_bar_dot/{name}")
+                    } else {
+                        format!("{namespace}:hud/locator_bar_dot/{name}")
+                    };
+                    frames.insert(key, frame);
                 }
-                let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                if let Some(style) = fs::read_to_string(&path)
+            }
+            let prefix = format!("assets/{namespace}/waypoint_style/");
+            for path in root.list(&prefix) {
+                let Some(name) = path
+                    .strip_prefix(&prefix)
+                    .and_then(|name| name.strip_suffix(".json"))
+                else {
+                    continue;
+                };
+                let Ok(id) = Identifier::from_parts(&namespace, name) else {
+                    log::warn!("Horizon: invalid waypoint style id {namespace}:{name}");
+                    continue;
+                };
+                if let Some(style) = root
+                    .read_to_string(&path)
                     .ok()
-                    .and_then(|t| WaypointStyle::parse(&t))
+                    .and_then(|text| WaypointStyle::parse(&text))
                 {
-                    out.insert(format!("{namespace}:{name}"), style);
+                    out.insert(id, style);
                 } else {
-                    log::warn!("Horizon: invalid waypoint style {}", path.display());
+                    log::warn!("Horizon: invalid waypoint style {path}");
                 }
             }
         }
@@ -188,16 +201,11 @@ impl WaypointStyles {
         }
         d
     }
-    /// `get`: the style, or the missing one.
-    pub fn get(&self, id: &str) -> Cow<'_, WaypointStyle> {
-        let id = if id.contains(':') {
-            Cow::Borrowed(id)
-        } else {
-            Cow::Owned(format!("minecraft:{id}"))
-        };
-        self.0
-            .get(&*id)
-            .map_or_else(|| Cow::Owned(WaypointStyle::missing()), Cow::Borrowed)
+    /// `WaypointStyleManager.get`: the style, or the missing one.
+    pub fn get(&self, id: &Identifier) -> &WaypointStyle {
+        static MISSING: std::sync::LazyLock<WaypointStyle> =
+            std::sync::LazyLock::new(WaypointStyle::missing);
+        self.0.get(id).unwrap_or_else(|| &MISSING)
     }
 }
 
@@ -238,6 +246,11 @@ impl ClientWaypoints {
     }
     pub fn has_waypoints(&self) -> bool {
         !self.waypoints.is_empty()
+    }
+    /// The tracked waypoints in the order the server sent them, for reads that must not
+    /// change them.
+    pub fn entries(&self) -> &[TrackedWaypoint] {
+        &self.waypoints
     }
     pub fn clear(&mut self) {
         self.waypoints.clear();
@@ -530,18 +543,24 @@ pub enum ContextualBar {
 impl ContextualBar {
     /// `Hud.nextContextualInfoState`: `recent_experience` is
     /// `willPrioritizeExperienceInfo` (experience changed in the last 100
-    /// ticks), `jumping` is `willPrioritizeJumpInfo`.
+    /// ticks), `jumping` is `willPrioritizeJumpInfo`. `experience_pinned`
+    /// is a mod's pin (`set_experience_bar_pinned`): it makes the experience
+    /// bar win over the locator bar, but is suppressed while the player
+    /// controls a jumpable vehicle, so the vanilla choice stands then.
     pub fn next(
         waypoints: bool,
         jumpable_vehicle: bool,
         jumping: bool,
         has_experience: bool,
         recent_experience: bool,
+        experience_pinned: bool,
     ) -> Self {
         if waypoints {
             if jumpable_vehicle && jumping {
                 Self::JumpableVehicle
-            } else if has_experience && recent_experience {
+            } else if has_experience
+                && (recent_experience || (experience_pinned && !jumpable_vehicle))
+            {
                 Self::Experience
             } else {
                 Self::Locator
@@ -564,10 +583,48 @@ mod tests {
         TrackedWaypoint {
             operation,
             id: WaypointId::Uuid(id),
-            style: "minecraft:default".into(),
+            style: Identifier::parse("minecraft:default").unwrap(),
             color: None,
             target,
         }
+    }
+
+    #[test]
+    fn resolved_styles_and_sprite_animation_load_without_files() {
+        use horizon_assets::resource_source::Resource;
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 1, 2);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[255; 8])
+                .unwrap();
+        }
+        let source = ResourceSource::indexed(std::collections::BTreeMap::from([
+            (
+                "assets/example/waypoint_style/nested/custom.json".into(),
+                Resource::bytes(br#"{"sprites":["a"]}"#.to_vec()),
+            ),
+            (
+                "assets/minecraft/textures/gui/sprites/hud/locator_bar_dot/a.png".into(),
+                Resource::bytes(png),
+            ),
+            (
+                "assets/minecraft/textures/gui/sprites/hud/locator_bar_dot/a.png.mcmeta".into(),
+                Resource::bytes(br#"{"animation":{"width":1,"height":1,"frames":[0,1]}}"#.to_vec()),
+            ),
+        ]));
+        let styles = WaypointStyles::load(&source);
+        assert_eq!(
+            styles
+                .get(&Identifier::parse("example:nested/custom").unwrap())
+                .sprite(0.0),
+            "hud/locator_bar_dot/a"
+        );
+        assert_eq!(styles.1["hud/locator_bar_dot/a"].region(1), [1, 2, 0, 1]);
     }
 
     #[test]
@@ -598,9 +655,22 @@ mod tests {
         // validate: sprites, near > 0, far > near.
         assert!(WaypointStyle::parse(r#"{"sprites":[]}"#).is_none());
         assert!(WaypointStyle::parse(r#"{"near_distance":0,"sprites":["a"]}"#).is_none());
+        assert!(WaypointStyle::parse(r#"{"near_distance":-1,"sprites":["a"]}"#).is_none());
         assert!(WaypointStyle::parse(r#"{"near_distance":400,"sprites":["a"]}"#).is_none());
+        let custom = WaypointStyle::parse(
+            r#"{"near_distance":1,"far_distance":100,"sprites":["rinaskyblock:wild_abundant_0"]}"#,
+        )
+        .unwrap();
         assert_eq!(
-            WaypointStyles::default().get("minecraft:none").sprite(5.0),
+            custom.sprite(10.0),
+            "rinaskyblock:hud/locator_bar_dot/wild_abundant_0"
+        );
+        assert!(WaypointStyle::parse(r#"{"sprites":[":empty_ns"]}"#).is_none());
+        assert!(WaypointStyle::parse(r#"{"sprites":["ns:"]}"#).is_none());
+        assert_eq!(
+            WaypointStyles::default()
+                .get(&Identifier::parse("minecraft:none").unwrap())
+                .sprite(5.0),
             "hud/locator_bar_dot/missingno"
         );
     }
@@ -664,7 +734,7 @@ mod tests {
     fn dots_sit_on_the_bar_by_angle() {
         let styles = WaypointStyles(
             [(
-                "minecraft:default".to_owned(),
+                Identifier::parse("minecraft:default").unwrap(),
                 WaypointStyle {
                     near_distance: 128,
                     far_distance: 332,
@@ -728,15 +798,139 @@ mod tests {
         assert_eq!(x, 209 + 43);
     }
 
+    /// `LocatorBar.extractRenderState` hangs on `Minecraft.getCameraEntity()`:
+    /// while spectating a mob far from the player, bearing and distance come
+    /// from the mob, the mob's own dot hides, and the local player's dot
+    /// still draws. Unspecced, the player's own dot hides instead.
+    #[test]
+    fn a_spectated_camera_measures_from_its_entity() {
+        let styles = WaypointStyles(
+            [(
+                Identifier::parse("minecraft:default").unwrap(),
+                WaypointStyle {
+                    near_distance: 128,
+                    far_distance: 332,
+                    sprites: vec![
+                        "hud/locator_bar_dot/default_0".into(),
+                        "hud/locator_bar_dot/default_1".into(),
+                        "hud/locator_bar_dot/default_2".into(),
+                        "hud/locator_bar_dot/default_3".into(),
+                    ],
+                },
+            )]
+            .into(),
+            HashMap::new(),
+        );
+        let project = |p: [f64; 3]| [p[0], p[1], 0.5];
+        let entity = |_: u128| None;
+        // The spectated mob stands 100 blocks ahead of the player, looking +z.
+        let spectated = View {
+            gui_width: 427,
+            gui_height: 240,
+            camera_uuid: 77,
+            camera_entity_pos: [0.5, 64.0, 100.5],
+            camera_pos: [0.5, 65.62, 100.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            fov: 70.0,
+            project: &project,
+            entity: &entity,
+            styles: &styles,
+            tick: 0,
+        };
+        let mut w = ClientWaypoints::default();
+        // The mob's own waypoint (ahead of its camera) is hidden.
+        w.apply(&tracked(
+            waypoint_operation::TRACK,
+            77,
+            WaypointTarget::Block([0, 65, 140]),
+        ));
+        // The player's own waypoint is drawn; from the mob it is 40 blocks
+        // ahead (the near sprite), not 140 from the player (the far sprite).
+        w.apply(&tracked(
+            waypoint_operation::TRACK,
+            9,
+            WaypointTarget::Block([0, 65, 140]),
+        ));
+        // Behind the spectated camera: not drawn, though ahead of the player.
+        w.apply(&tracked(
+            waypoint_operation::TRACK,
+            3,
+            WaypointTarget::Block([0, 65, -40]),
+        ));
+        let draws = w.draw(&spectated);
+        assert_eq!(draws.len(), 1, "{draws:?}");
+        let GuiDraw::Sprite { sprite, x, .. } = &draws[0] else {
+            panic!("{draws:?}");
+        };
+        assert_eq!(sprite.as_ref(), "hud/locator_bar_dot/default_0");
+        assert_eq!(*x, 209);
+
+        // Unspecced: the player's camera identity, its own dot hidden, and
+        // the same block 140 blocks away takes the far sprite.
+        let own = View {
+            camera_uuid: 9,
+            camera_entity_pos: [0.5, 64.0, 0.5],
+            camera_pos: [0.5, 65.62, 0.5],
+            ..spectated
+        };
+        let mut w = ClientWaypoints::default();
+        w.apply(&tracked(
+            waypoint_operation::TRACK,
+            9,
+            WaypointTarget::Block([0, 65, 40]),
+        ));
+        w.apply(&tracked(
+            waypoint_operation::TRACK,
+            77,
+            WaypointTarget::Block([0, 65, 140]),
+        ));
+        let draws = w.draw(&own);
+        assert_eq!(draws.len(), 1, "{draws:?}");
+        let GuiDraw::Sprite { sprite, x, .. } = &draws[0] else {
+            panic!("{draws:?}");
+        };
+        assert_eq!(sprite.as_ref(), "hud/locator_bar_dot/default_1");
+        assert_eq!(*x, 209);
+    }
+
     #[test]
     fn contextual_bar_priorities() {
         use ContextualBar as B;
-        assert_eq!(B::next(true, false, false, true, false), B::Locator);
-        assert_eq!(B::next(true, false, false, true, true), B::Experience);
-        assert_eq!(B::next(true, true, true, true, true), B::JumpableVehicle);
-        assert_eq!(B::next(false, false, false, true, true), B::Experience);
-        assert_eq!(B::next(false, false, false, false, false), B::Empty);
+        assert_eq!(B::next(true, false, false, true, false, false), B::Locator);
+        assert_eq!(
+            B::next(true, false, false, true, true, false),
+            B::Experience
+        );
+        assert_eq!(
+            B::next(true, true, true, true, true, false),
+            B::JumpableVehicle
+        );
+        assert_eq!(
+            B::next(false, false, false, true, true, false),
+            B::Experience
+        );
+        assert_eq!(B::next(false, false, false, false, false, false), B::Empty);
         // Creative players see the bar too.
-        assert_eq!(B::next(true, false, false, false, false), B::Locator);
+        assert_eq!(B::next(true, false, false, false, false, false), B::Locator);
+        // A pin holds the experience bar over the locator bar with no recent change.
+        assert_eq!(
+            B::next(true, false, false, true, false, true),
+            B::Experience
+        );
+        // The pin never beats a charging jump bar.
+        assert_eq!(
+            B::next(true, true, true, true, false, true),
+            B::JumpableVehicle
+        );
+        // Suppressed on an idle jumpable mount: the locator bar stands.
+        assert_eq!(B::next(true, true, false, true, false, true), B::Locator);
+        // No experience bar to pin in creative.
+        assert_eq!(B::next(true, false, false, false, false, true), B::Locator);
+        assert_eq!(
+            B::next(false, false, false, true, false, true),
+            B::Experience
+        );
+        assert_eq!(B::next(false, false, false, false, false, true), B::Empty);
     }
 }

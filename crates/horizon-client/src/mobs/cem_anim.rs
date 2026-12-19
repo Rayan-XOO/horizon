@@ -10,6 +10,7 @@
 //! `global_varb.*` every entity shares, and `render.*`, which nothing reads back yet.
 
 use super::{Mob, Part, anim::Poses, anim::State};
+use horizon_core::use_animation::UseAnimation;
 use horizon_optifine::cem::expr::{Expr, compile};
 use std::{
     cell::{Cell, RefCell},
@@ -597,13 +598,13 @@ fn params(m: &Mob, s: &State, frame: &Frame, rule_index: f32, slots: &mut [f32])
         _ => m.extra.pose == 3 || (m.species() == super::Species::Drowned && m.extra.flag),
     };
     // The arm the current swing moves: the main arm unless the swing named its hand.
-    let swinging = m.ai.swinging || m.extra.swing_right_arm.is_some();
+    let swinging = m.is_swinging();
     let swing_right = m.extra.swing_right_arm.unwrap_or(!m.main_arm_left());
     // `HumanoidArm`'s items: the main hand is on the main arm.
     let (right_hand, left_hand) = if m.main_arm_left() {
-        (&m.extra.off_hand, &m.extra.main_hand)
+        (m.extra.off_hand_id(), m.extra.main_hand_id())
     } else {
-        (&m.extra.main_hand, &m.extra.off_hand)
+        (m.extra.main_hand_id(), m.extra.off_hand_id())
     };
     for (i, (_, p)) in PARAMS.iter().enumerate() {
         use Param::*;
@@ -686,17 +687,12 @@ fn params(m: &Mob, s: &State, frame: &Frame, rule_index: f32, slots: &mut [f32])
             ThirdPersonReversed => flag(frame.third_person_reversed),
             RightHanded => flag(!m.main_arm_left()),
             // The tamed animals' DATA_FLAGS_ID, and the species that keep their own.
-            Sitting => flag(match m.species() {
-                super::Species::Fox => super::fox::flag(m, super::fox::SITTING),
-                super::Species::Panda => super::panda::is_sitting(m),
-                super::Species::Camel | super::Species::CamelHusk => super::camel::sitting(m),
-                _ => m.extra.sitting_pose,
-            }),
+            Sitting => flag(m.sitting().unwrap_or(m.extra.sitting_pose)),
             Tamed => flag(m.extra.tame),
             Sprinting => flag(m.extra.sprinting),
             Sneaking => flag(m.extra.crouching),
             // A player's `isBlocking`: the item in use blocks attacks.
-            Blocking => flag(m.extra.blocking),
+            Blocking => flag(m.extra.use_animation == UseAnimation::Block),
             // `isVisuallyCrawling`: the swimming pose out of water.
             Crawling => flag(swim_pose && !m.fluids.in_water),
             Swimming => flag(swim_pose),
@@ -1003,7 +999,7 @@ mod tests {
         m.extra.crouching = true;
         // The player's main hand option set to left.
         m.extra.main_hand_left = true;
-        m.extra.blocking = true;
+        m.extra.use_animation = UseAnimation::Block;
         // The swimming pose out of water: crawling.
         m.extra.pose = 3;
         m.extra.using_item = 3;
@@ -1275,5 +1271,62 @@ mod tests {
         set_frame(Frame::default());
         let c = counter();
         assert_eq!([b.wrapping_sub(a), c.wrapping_sub(b)], [1, 1]);
+    }
+
+    #[test]
+    fn is_sitting_expression_matches_each_species_sitting_helper() {
+        use crate::mobs::{Species, fox, panda};
+        let model = bone("root", vec![]);
+        let animation = animate(&model, &[("root.tx", "is_sitting")]);
+        let eval = |m: &Mob| {
+            let mut poses = Poses::new(&model);
+            animation.run_in(&Frame::default(), m, &still(), &mut poses);
+            poses.get("root")[0]
+        };
+        let mob_of = |species| {
+            let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+            kind.species = species;
+            Mob::new(
+                1,
+                std::sync::Arc::new(kind),
+                horizon_core::geometry::Vec3::ZERO,
+                0.0,
+            )
+        };
+
+        let mut fox = mob_of(Species::Fox);
+        assert_eq!(fox.sitting(), Some(false));
+        assert_eq!(eval(&fox), 0.0);
+        fox.extra.ints[0] = fox::CROUCHING;
+        assert_eq!(fox.sitting(), Some(false));
+        assert_eq!(eval(&fox), 0.0);
+        fox.extra.ints[0] = fox::SITTING;
+        assert_eq!(fox.sitting(), Some(true));
+        assert_eq!(eval(&fox), 1.0);
+
+        let mut panda = mob_of(Species::Panda);
+        assert_eq!(panda.sitting(), Some(false));
+        assert_eq!(eval(&panda), 0.0);
+        panda::set_flags(&mut panda, panda::FLAG_SIT);
+        assert_eq!(panda.sitting(), Some(true));
+        assert_eq!(eval(&panda), 1.0);
+
+        let mut camel = mob_of(Species::Camel);
+        assert_eq!(camel.sitting(), Some(false));
+        assert_eq!(eval(&camel), 0.0);
+        camel.extra.camel_sitting = true;
+        assert_eq!(camel.sitting(), Some(true));
+        assert_eq!(eval(&camel), 1.0);
+
+        let mut wolf = mob_of(Species::Wolf);
+        assert_eq!(wolf.sitting(), Some(false));
+        assert_eq!(eval(&wolf), 0.0);
+        wolf.extra.sitting_pose = true;
+        assert_eq!(wolf.sitting(), Some(true));
+        assert_eq!(eval(&wolf), 1.0);
+
+        let cow = mob_of(Species::Cow);
+        assert_eq!(cow.sitting(), None);
+        assert_eq!(eval(&cow), 0.0);
     }
 }

@@ -28,13 +28,14 @@ method-by-method reading misses:
   0.30000001192092896) as the double 0.3;
 - drift: a port that never names what its vanilla method uses: a sound, particle, item, block, effect or
   game event, or a rare number (a missing sound or a changed constant);
-- stale: a citation whose class or method doesn't exist in the pinned version;
+- stale: a citation whose own vanilla class exists but whose method doesn't, on it or a supertype
+  (a rename candidate); a class the pinned version has never heard of is skipped, not reported;
 - unported: vanilla methods with no port, ranked by how many vanilla methods call them.
 
     python3 tools/port_ledger.py build                         # index into .local/port-ledger/ledger.json
     python3 tools/port_ledger.py where KineticWeapon.damageEntities
     python3 tools/port_ledger.py where ShulkerBulletRenderer   # a whole class
-    python3 tools/port_ledger.py what crates/horizon-client/src/game/spear.rs:150
+    python3 tools/port_ledger.py what crates/horizon-client/src/game/items/spear.rs:150
     python3 tools/port_ledger.py class Shulker                 # every method: ported where, or not
     python3 tools/port_ledger.py issue 3123                    # the classes, code and gaps a report points at
     python3 tools/port_ledger.py blame blaze v                 # what computes a field a parity trace shows differ
@@ -127,8 +128,6 @@ SKIP_PACKAGES = (
 
 CITE = re.compile(r"\b([A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*)(?:(?:\.|::|#)([A-Za-z_][A-Za-z0-9_]*))?")
 JAVA_CLASS = re.compile(r"\b(class|interface|enum|record|@interface)\s+([A-Za-z_]\w*)")
-JAVA_EXTENDS = re.compile(r"\bextends\s+([\w.]+)")
-JAVA_IMPLEMENTS = re.compile(r"\bimplements\s+([\w.,\s<>?]+)")
 JAVA_METHOD = re.compile(r"\b([A-Za-z_]\w*)\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*(?:throws\s+[\w.,\s]+)?$")
 JAVA_CALL = re.compile(r"(?:\b([A-Za-z_]\w*)\s*(?:\.|::)\s*|(\.|::)\s*)?\b([a-z][A-Za-z0-9_]*)\s*\(")
 JAVA_METHOD_REF = re.compile(r"\b([A-Za-z_]\w*)::([a-z]\w*)\b")
@@ -138,6 +137,7 @@ JAVA_ID = re.compile(r"\b(" + "|".join(sorted(ID_HOLDERS)) + r")\.([A-Z][A-Z0-9_
 NUMBER = re.compile(r"(?<![\w.])-?(?:0[xX][0-9a-fA-F_]+|\d[\d_]*\.\d[\d_]*(?:[eE][-+]?\d+)?|\d[\d_]*(?:[eE][-+]?\d+)?)"
                     r"(?:_?(?:f32|f64|i32|i64|u8|u16|u32|u64|usize|isize|[fFdDL]))?(?![\w.])")
 RUST_FN = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
+RUST_ATTR_PREFIX = re.compile(r"^(?:#\[[^\]]*\]\s*)+")
 RUST_IMPL = re.compile(r"^\s*(?:unsafe\s+)?impl\b(?:\s*<.*?>)?\s+(?:(?:[\w:]+)(?:<.*?>)?\s+for\s+)?([\w:]+)")
 RUST_TRAIT = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(\w+)")
 RUST_MOD = re.compile(r"(?:^|\]\s*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*$")
@@ -340,6 +340,7 @@ def canonical_float(v):
 
 
 MAP_DIR = ROOT / "tools" / "port_map"
+MAP_STALE_BASELINE = MAP_DIR / "known-stale.txt"
 # Why a vanilla method or class needs no port of its own (`skip:<reason>` in the verdict map).
 SKIP_REASONS = {
     "java": "Java plumbing Rust doesn't need: codecs, builders, collections, caches, JIT-minded optimisations",
@@ -412,6 +413,39 @@ def id_tokens_from_string(s):
 # ---- Java ---------------------------------------------------------------------------------------------
 
 
+def strip_generics(text):
+    """`text` without its `<...>` type arguments and type-parameter bounds (balanced, nested)."""
+    out, depth = [], 0
+    for ch in text:
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and depth:
+            depth -= 1
+        elif not depth:
+            out.append(ch)
+    return "".join(out)
+
+
+def java_supertypes(header):
+    """Every supertype a class header names, generics stripped: the superclass plus all interfaces.
+
+    A type-parameter bound (`class Foo<T extends Bar> extends Baz`) must not shadow the real extends
+    clause, and an interface may extend several interfaces (`extends A, B`)."""
+    header = strip_generics(header)
+    names = []
+    for keyword in ("extends", "implements"):
+        m = re.search(r"\b" + keyword + r"\b", header)
+        if not m:
+            continue
+        clause = header[m.end():]
+        stop = re.search(r"\b(?:extends|implements|permits)\b", clause)
+        if stop:
+            clause = clause[:stop.start()]
+        clause = clause.split("(", 1)[0]  # a record components list comes before implements
+        names += [n.strip() for n in clause.split(",") if re.fullmatch(r"[\w.$]+", n.strip())]
+    return names
+
+
 def parse_java(path_and_root):
     path, root = path_and_root
     rel = os.path.relpath(path, root).replace(os.sep, "/")
@@ -453,12 +487,7 @@ def parse_java(path_and_root):
                     "outer": outer["path"] if outer else None,
                     "fields": {},
                 }
-                ext = JAVA_EXTENDS.search(header_one)
-                if ext:
-                    cls["extends"].append(ext.group(1).split("<")[0])
-                imp = JAVA_IMPLEMENTS.search(header_one)
-                if imp:
-                    cls["extends"] += [p.strip().split("<")[0] for p in re.split(r",(?![^<]*>)", imp.group(1)) if p.strip()]
+                cls["extends"] += java_supertypes(header_one)
                 if m.group(1) == "record":
                     cls["fields"].update({v: t.split(".")[-1] for t, v in JAVA_TYPED.findall(header_one.split("(", 1)[-1])})
                     for field in re.findall(r"\b([a-z]\w*)\s*(?:,|\)\s*(?:implements|$))", header_one.split("(", 1)[-1]):
@@ -722,7 +751,8 @@ def default_jars():
     lock = json.loads((ROOT / "research-lock.json").read_text()) if (ROOT / "research-lock.json").exists() else {}
     version = str((lock.get("minecraft") or {}).get("version") or lock.get("version") or lab.VERSION)
     home = Path.home()
-    candidates = sorted((ROOT / ".local" / "minecraft" / version).glob("*.jar")) + [
+    directory = ROOT / ".local" / "minecraft" / version
+    candidates = sorted((directory / "jars").glob("*.jar")) + sorted(directory.glob("*.jar")) + [
         home / "Library/Application Support/minecraft/versions" / version / f"{version}.jar",
         home / ".minecraft/versions" / version / f"{version}.jar",
         Path(os.environ.get("APPDATA", "")) / ".minecraft/versions" / version / f"{version}.jar",
@@ -755,6 +785,7 @@ def parse_rust(path):
             paren = max(0, paren - 1)
         elif c == "{":
             header = " ".join(code[seg_start:i].split())
+            header_no_attr = RUST_ATTR_PREFIX.sub("", header)
             m = RUST_FN.search(header)
             impl_type = next((s[1] for s in reversed(scopes) if s[0] in ("impl", "trait")), None)
             if m and "=" not in header[:m.start()]:
@@ -780,15 +811,15 @@ def parse_rust(path):
                 }
                 fns.append(fn)
                 scopes.append(("fn", fn))
-            elif RUST_IMPL.match(header) and "fn " not in header:
-                scopes.append(("impl", RUST_IMPL.match(header).group(1).split("::")[-1]))
-                pair = RUST_IMPL_FOR.match(header)
+            elif RUST_IMPL.match(header_no_attr) and "fn " not in header_no_attr:
+                scopes.append(("impl", RUST_IMPL.match(header_no_attr).group(1).split("::")[-1]))
+                pair = RUST_IMPL_FOR.match(header_no_attr)
                 if pair:
                     trait_impls.append((pair.group(1).split("::")[-1], pair.group(2).split("::")[-1]))
             elif RUST_STRUCT.search(header) and "fn " not in header and not any(s[0] == "fn" for s in scopes):
                 scopes.append(("struct", (RUST_STRUCT.search(header).group(1), i)))
-            elif RUST_TRAIT.match(header):
-                scopes.append(("trait", RUST_TRAIT.match(header).group(1)))
+            elif RUST_TRAIT.match(header_no_attr):
+                scopes.append(("trait", RUST_TRAIT.match(header_no_attr).group(1)))
             elif RUST_MOD.match(header):
                 scopes.append(("mod", RUST_MOD.match(header).group(1)))
             else:
@@ -1029,22 +1060,33 @@ class Vanilla:
         top = [c for c in cands if "$" not in c and c.startswith("net/minecraft/")]
         return top[0] if len(top) == 1 else None
 
-    def lineage(self, path, limit=12):
-        """The class and its supertypes, nearest first."""
+    def resolve_type(self, name, near=None):
+        """The index path a supertype name means: a jar path, a qualified name, or `Outer.Inner`."""
+        if name in self.classes:
+            return name
+        name = strip_generics(name).replace("$", ".").strip()
+        if name in self.classes:
+            return name
+        parts = name.split(".")
+        first = next((i for i, part in enumerate(parts) if part[:1].isupper()), len(parts))
+        if first < len(parts):
+            path = "/".join(parts[:first] + ["$".join(parts[first:])])
+            if path in self.classes:
+                return path
+        return self.resolve(name, near=near)
+
+    def lineage(self, path, limit=None):
+        """The class and all its supertypes, nearest first. No depth cap unless one is given: a method
+        deep in the hierarchy is still inherited, so stale detection must not stop before it."""
         out, todo, seen = [], [path], set()
-        while todo and len(out) < limit:
+        while todo and (limit is None or len(out) < limit):
             p = todo.pop(0)
             if p in seen or p not in self.classes:
                 continue
             seen.add(p)
             out.append(p)
             for sup in self.classes[p]["extends"]:
-                if sup in self.classes:
-                    todo.append(sup)
-                    continue
-                r = self.resolve(sup.split(".")[-1] if "." not in sup or sup.startswith(("net.", "com.")) else sup, near=p)
-                if not r and "." in sup:
-                    r = self.resolve(sup.rsplit(".", 1)[-1], near=p)
+                r = self.resolve_type(sup, near=p)
                 if r:
                     todo.append(r)
         return out
@@ -1298,8 +1340,11 @@ def build(sources, jars, jobs):
                             continue
                     cp = van.resolve(cls_name)
                     if not cp:
-                        if member and sum(ch.isupper() for ch in cls_name) >= 1 and len(cls_name) > 3 and cls_name not in ("Self", "Some", "None", "Ok", "Err", "Vec", "Option", "Result", "String", "Box", "Arc", "Rc", "HashMap", "HashSet", "BTreeMap"):
-                            stale.append({"what": "class", "cite": f"{cls_name}.{member}", "file": f["file"], "line": line})
+                        # Only the pinned version can call a citation stale. An unknown class is no evidence
+                        # of a rename: Java's Math/Number/UUID, JOML's Matrix4f/Quaternion, authlib and
+                        # Horizon's own types (Ranges, Game, its snake_case helpers) are not vanilla 26.3
+                        # classes, so citing one says nothing about whether vanilla had it. When its class
+                        # is in the index but the method is not, the method is a real rename candidate.
                         continue
                     if not member:
                         if sum(ch.isupper() for ch in cls_name.split(".")[-1]) >= 2:
@@ -2046,20 +2091,48 @@ def port_of(led, k):
     return [i["fn"] for i in led["inferred"].get(k, [])[:1]]
 
 
+def class_name_forms(query):
+    """Spellings a class query can take: internal (net/minecraft/.../Outer$Inner), dotted FQN
+    (net.minecraft...Outer.Inner) and simple (Outer). Dots can be package or inner-class separators,
+    so build the mixed spelling too: once a capitalised class segment appears, later dots are '$'."""
+    parts = query.replace("/", ".").split(".")
+    nested, in_class = parts[0], False
+    for part in parts[1:]:
+        nested += ("$" if in_class else "/") + part
+        if part[:1].isupper():
+            in_class = True
+    return {query, query.replace(".", "$"), query.replace(".", "/"), nested}
+
+
 def match_classes(led, query):
-    q = query.replace(".", "$")
-    return [p for p in led["classes"] if p.endswith("/" + q) or p == q or p.rsplit("/", 1)[-1] == q]
+    forms = class_name_forms(query)
+    return [p for p in led["classes"]
+            if any(p.endswith("/" + q) or p == q or p.rsplit("/", 1)[-1] == q for q in forms)]
+
+
+def class_and_supertypes(led, cp):
+    """A class and the classes/interfaces it extends, nearest first, without repeats (cycle-safe)."""
+    seen, queue = {cp}, [cp]
+    while queue:
+        p = queue.pop(0)
+        yield p
+        for sup in led["classes"].get(p, {}).get("extends", []):
+            if sup not in seen:
+                seen.add(sup)
+                queue.append(sup)
 
 
 def cmd_where(led, query, as_json):
     out = []
     if "." in query and query.split(".")[-1][:1].islower():
         cls_q, meth = query.rsplit(".", 1)
+        seen = set()
         for cp in match_classes(led, cls_q):
             # The method on the class or a supertype.
-            for p in [cp] + [x for x in led["classes"] if False]:
+            for p in class_and_supertypes(led, cp):
                 k = key(p, meth)
-                if k in led["methods"]:
+                if k in led["methods"] and k not in seen:
+                    seen.add(k)
                     out.append(method_view(led, k))
     else:
         for cp in match_classes(led, query):
@@ -2622,6 +2695,8 @@ def diff_ledgers(old, new):
             found.append(f"{short(new['methods'][k]['class'], new['methods'][k]['name'])}: {before} -> {st}")
         elif rank[st] > rank[before] and st in ("missing", "inferred") and before not in ("trivial",):
             lost.append(f"{short(new['methods'][k]['class'], new['methods'][k]['name'])}: {before} -> {st}")
+    for k in set(ost) - set(nst):
+        lost.append(f"{short(old['methods'][k]['class'], old['methods'][k]['name'])}: {ost[k]} -> missing")
     return {
         "gaps closed": [gap_text(old, og[k]) for k in sorted(set(og) - set(ng), key=lambda k: gap_rank(og[k]))],
         "gaps opened": [gap_text(new, ng[k]) for k in sorted(set(ng) - set(og), key=lambda k: gap_rank(ng[k]))],
@@ -2650,6 +2725,18 @@ def changed_ranges(base):
             m = re.search(r"\+(\d+)(?:,(\d+))?", line)
             start, n = int(m.group(1)), int(m.group(2) or 1)
             ranges[path].append((start, start + max(n, 1) - 1))
+    # A brand-new, untracked source file is uncommitted work too: cover the whole file so cmd_check
+    # sees every fn in it. Keep the same crates/launcher scope as the diff above.
+    new = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "*.rs"],
+                         cwd=ROOT, capture_output=True, text=True).stdout
+    for path in new.splitlines():
+        if not path.endswith(".rs") or not (path.startswith("crates/") or path.startswith("launcher/")):
+            continue
+        try:
+            count = len((ROOT / path).read_text(encoding="utf-8").splitlines())
+        except OSError:
+            continue
+        ranges[path].append((1, max(count, 1)))
     return mb.stdout.strip(), ranges
 
 
@@ -2828,6 +2915,212 @@ cov(); search();
 """
 
 
+def _parse_rust_decls_at(root_and_path):
+    """Lightweight Rust fn-declaration scan for map-check --rust-only: returns (rel_path, set[(owner, name)]).
+
+    Uses the same brace/header scan as parse_rust without analyzing function bodies, and records both the
+    target type and trait name for `impl Trait for Type` blocks so either owner spelling matches.
+    """
+    root_str, rel_path = root_and_path
+    text = (Path(root_str) / rel_path).read_text(encoding="utf-8", errors="replace")
+    code, _, _ = blank_rust(text)
+    decls = set()
+    scopes = []
+    seg_start = 0
+    paren = 0
+    i, n = 0, len(code)
+    while i < n:
+        c = code[i]
+        if c == "(" or c == "[":
+            paren += 1
+        elif c == ")" or c == "]":
+            paren = max(0, paren - 1)
+        elif c == "{":
+            header = " ".join(code[seg_start:i].split())
+            header_no_attr = RUST_ATTR_PREFIX.sub("", header)
+            m = RUST_FN.search(header)
+            impl_owners = next((s[1] for s in reversed(scopes) if s[0] in ("impl", "trait")), ())
+            if m and "=" not in header[:m.start()]:
+                fname = m.group(1)
+                if impl_owners:
+                    for ow in impl_owners:
+                        decls.add((ow, fname))
+                else:
+                    decls.add(("", fname))
+                scopes.append(("fn", fname))
+            elif RUST_IMPL.match(header_no_attr) and "fn " not in header_no_attr:
+                owners = [RUST_IMPL.match(header_no_attr).group(1).split("::")[-1]]
+                pair = RUST_IMPL_FOR.match(header_no_attr)
+                if pair:
+                    trait_name = pair.group(1).split("::")[-1]
+                    if trait_name not in owners:
+                        owners.append(trait_name)
+                scopes.append(("impl", tuple(owners)))
+            elif RUST_TRAIT.match(header_no_attr):
+                scopes.append(("trait", (RUST_TRAIT.match(header_no_attr).group(1),)))
+            else:
+                scopes.append(("block", None))
+            seg_start = i + 1
+        elif c == "}":
+            if scopes:
+                scopes.pop()
+            seg_start = i + 1
+        elif c == ";" and paren == 0:
+            seg_start = i + 1
+        i += 1
+    return rel_path, decls
+
+
+def read_stale_baseline(path):
+    """Read known-stale verdict-map rows: `<rel_tsv_path>\\t<vanilla>\\t<where>`, ignoring blank/comment lines."""
+    entries = set()
+    if path is None or not Path(path).is_file():
+        return entries
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split("\t")]
+        if len(parts) >= 3:
+            entries.add((parts[0], parts[1], parts[2]))
+    return entries
+
+
+def check_port_map_rust(paths=None, baseline_path=None, jobs=None):
+    """Verify verdict-map rows point at existing Rust files that declare the named fn, without a built ledger.
+
+    Respects the impl/trait owner when `file::Owner::fn` gives one; `file::fn` matches any fn of that name
+    in `file`. Returns a dict with `rows`, `errors`, `warnings`, and `stale_baseline`.
+    """
+    checking_all = not paths
+    tsv_paths = [Path(p) for p in paths] if paths else (sorted(MAP_DIR.glob("*.tsv")) if MAP_DIR.is_dir() else [])
+    root_resolved = ROOT.resolve()
+
+    def rel_tsv(p):
+        resolved = p.resolve()
+        try:
+            return resolved.relative_to(root_resolved).as_posix()
+        except ValueError:
+            return p.as_posix()
+
+    parsed_rows = []
+    files_needed = set()
+    checked_files = set()
+    for path in tsv_paths:
+        src_file = rel_tsv(path)
+        checked_files.add(src_file)
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            parts = [x.strip() for x in line.split("\t")] + ["", "", ""]
+            vanilla, verdict, where = parts[0], parts[1], parts[2]
+            parsed_rows.append((src_file, n, vanilla, verdict, where))
+            if verdict in ("port", "inline"):
+                file_, sep, rest = where.partition("::")
+                if sep and file_ and rest and (ROOT / file_).is_file():
+                    files_needed.add(file_)
+
+    decls_by_file = {}
+    if files_needed:
+        work = [(str(ROOT), f) for f in sorted(files_needed)]
+        worker_count = jobs if jobs is not None else (os.cpu_count() or 1)
+        if len(work) >= 32 and worker_count > 1:
+            with ProcessPoolExecutor(max_workers=worker_count) as ex:
+                for rel_path, decls in ex.map(_parse_rust_decls_at, work):
+                    decls_by_file[rel_path] = decls
+        else:
+            for item in work:
+                rel_path, decls = _parse_rust_decls_at(item)
+                decls_by_file[rel_path] = decls
+
+    baseline = read_stale_baseline(baseline_path)
+    matched_baseline = set()
+    errors, warnings = [], []
+
+    def record(src_file, line_no, vanilla, where, problem):
+        key_tuple = (src_file, vanilla, where)
+        item = {"src": f"{src_file}:{line_no}", "file": src_file, "line": line_no,
+                "vanilla": vanilla, "where": where, "problem": problem}
+        if key_tuple in baseline:
+            matched_baseline.add(key_tuple)
+            warnings.append(item)
+        else:
+            errors.append(item)
+
+    for src_file, n, vanilla, verdict, where in parsed_rows:
+        valid_verdict = (
+            verdict in ("port", "inline", "missing", "home")
+            or (verdict.startswith("skip:") and verdict[5:] in SKIP_REASONS)
+        )
+        if not valid_verdict:
+            record(src_file, n, vanilla, where, f"unknown verdict {verdict!r}")
+            continue
+        if verdict == "home":
+            files_ = [f.strip() for f in where.split(",") if f.strip()]
+            if not files_:
+                record(src_file, n, vanilla, where, "empty home file list")
+                continue
+            bad = [f for f in files_ if not (ROOT / f).is_file()]
+            if bad:
+                record(src_file, n, vanilla, where, "missing file " + ", ".join(bad))
+            continue
+        if verdict not in ("port", "inline"):
+            continue
+        file_, sep, rest = where.partition("::")
+        if not sep or not file_ or not rest:
+            record(src_file, n, vanilla, where, f"malformed where {where!r}")
+            continue
+        owner, _, fname = rest.rpartition("::")
+        if not fname:
+            record(src_file, n, vanilla, where, f"malformed where {where!r}")
+            continue
+        if not (ROOT / file_).is_file():
+            record(src_file, n, vanilla, where, f"missing file {file_}")
+            continue
+        decls = decls_by_file.get(file_, set())
+        if owner:
+            if (owner, fname) not in decls:
+                actual_owners = sorted({ow for ow, fn in decls if fn == fname})
+                if actual_owners:
+                    found = ", ".join(ow or "<free>" for ow in actual_owners)
+                    record(src_file, n, vanilla, where, f"no fn {owner}::{fname} in {file_} (found under: {found})")
+                else:
+                    record(src_file, n, vanilla, where, f"no fn {fname} in {file_}")
+        else:
+            if not any(fn == fname for _, fn in decls):
+                record(src_file, n, vanilla, where, f"no fn {fname} in {file_}")
+
+    stale_baseline = []
+    for entry in sorted(baseline):
+        if (checking_all or entry[0] in checked_files) and entry not in matched_baseline:
+            stale_baseline.append({"file": entry[0], "vanilla": entry[1], "where": entry[2]})
+
+    return {
+        "rows": len(parsed_rows),
+        "errors": errors,
+        "warnings": warnings,
+        "stale_baseline": stale_baseline,
+    }
+
+
+def cmd_map_rust_check(paths, baseline=None, no_baseline=False, as_json=False, jobs=None):
+    baseline_path = None if no_baseline else (Path(baseline) if baseline else (MAP_STALE_BASELINE if MAP_STALE_BASELINE.is_file() else None))
+    result = check_port_map_rust(paths, baseline_path=baseline_path, jobs=jobs)
+    if as_json:
+        print(json.dumps(result, indent=1))
+    else:
+        for w in result["warnings"]:
+            print(f"warning: {w['src']} {w['vanilla']}: {w['problem']} (known stale)", file=sys.stderr)
+        for e in result["errors"]:
+            print(f"error: {e['src']} {e['vanilla']}: {e['problem']}", file=sys.stderr)
+        for s in result["stale_baseline"]:
+            print(f"error: stale baseline entry (now passes or removed): {s['file']}\t{s['vanilla']}\t{s['where']}",
+                  file=sys.stderr)
+        print(f"{result['rows']} rows checked: {len(result['errors'])} errors, "
+              f"{len(result['warnings'])} known-stale warnings, "
+              f"{len(result['stale_baseline'])} stale baseline entries.")
+    return 1 if (result["errors"] or result["stale_baseline"]) else 0
+
+
 def cmd_map_check(led, paths):
     """Check verdict-map files against the last build without rebuilding: every class, method and fn a row
     names must exist (several people can check their own files at once)."""
@@ -2857,8 +3150,7 @@ def cmd_map_check(led, paths):
                 continue
             head, _, last = name.rpartition(".")
             cls_q, meth = (head, last) if head and (last[:1].islower() or last.startswith("<")) else (name, None)
-            q = cls_q.replace(".", "$")
-            cands = [p for p in classes if p.endswith("/" + q) or p.rsplit("/", 1)[-1] == q]
+            cands = match_classes(led, cls_q)
             where_ok = True
             if verdict in ("port", "inline"):
                 file_, _, rest = where.partition("::")
@@ -3025,8 +3317,14 @@ def main():
     g.add_argument("--package")
     g.add_argument("--limit", type=int, default=50)
     sub.add_parser("report")
-    mc = sub.add_parser("map-check", help="check verdict-map files against the last build, without rebuilding")
-    mc.add_argument("paths", nargs="+")
+    mc = sub.add_parser("map-check", parents=[query_flags],
+                        help="check verdict-map files against the last build, or against Rust files alone (--rust-only)")
+    mc.add_argument("paths", nargs="*", help="verdict-map .tsv files (default: tools/port_map/*.tsv)")
+    mc.add_argument("--rust-only", action="store_true",
+                    help="verify each row's Rust file exists and declares the named fn, without a built ledger")
+    mc.add_argument("--baseline", help="known-stale baseline file (default: tools/port_map/known-stale.txt if present)")
+    mc.add_argument("--no-baseline", action="store_true", help="ignore the known-stale baseline and fail on every problem")
+    mc.add_argument("--jobs", type=int, default=os.cpu_count())
     t = sub.add_parser("todo", parents=[query_flags], help="the next methods with no answer, for the verdict map (tools/port_map)")
     t.add_argument("--package", help="e.g. world/entity/animal")
     t.add_argument("--limit", type=int, default=150, help="about this many methods, whole classes at a time")
@@ -3060,6 +3358,9 @@ def main():
               + ", ".join(f"{k} {v}" for k, v in Counter(gg['kind'] for gg in led['gaps']).most_common())
               + f" -> {LEDGER}")
         return
+    if args.cmd == "map-check" and args.rust_only:
+        sys.exit(cmd_map_rust_check(args.paths, baseline=args.baseline, no_baseline=args.no_baseline,
+                                    as_json=args.json, jobs=args.jobs))
     led = load()
     if args.cmd == "where":
         cmd_where(led, args.query, args.json)
@@ -3080,7 +3381,7 @@ def main():
     elif args.cmd == "diff":
         cmd_diff(led, args.other, args.json)
     elif args.cmd == "map-check":
-        cmd_map_check(led, args.paths)
+        cmd_map_check(led, args.paths or [str(p) for p in sorted(MAP_DIR.glob("*.tsv"))])
     elif args.cmd == "todo":
         cmd_todo(led, args.package, args.limit, args.after, args.json)
     elif args.cmd == "check":

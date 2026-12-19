@@ -1,0 +1,3 @@
+# The dragon boss bar divides by the live max health, using prepared vanilla resources.
+# PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::dragon_boss_bar_name_tests::the_dragon_boss_bar_divides_by_the_live_max_health lib daily resources

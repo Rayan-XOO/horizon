@@ -5,7 +5,7 @@
 //! here; the window drains the queue every frame (`Minecraft.execute`).
 //! `SystemToast.addOrUpdate` makes a repeat reset the toast it already shows,
 //! so only the newest chunk of each kind is kept.
-use crate::{lang, save, toasts::SystemToast};
+use crate::{save, text::Text, toasts::SystemToast};
 use std::{path::Path, sync::Mutex};
 
 /// What the window has still to toast.
@@ -17,12 +17,14 @@ pub struct Pending {
     pub load_failure: Option<(i32, i32)>,
     /// `SystemToast.onChunkSaveFailure`: the newest chunk.
     pub save_failure: Option<(i32, i32)>,
+    pub storage_failure: bool,
 }
 
 static PENDING: Mutex<Pending> = Mutex::new(Pending {
     low_disk_space: false,
     load_failure: None,
     save_failure: None,
+    storage_failure: false,
 });
 
 impl Pending {
@@ -68,6 +70,16 @@ pub fn report_save_failure(dir: &Path, x: i32, z: i32, error: &dyn std::fmt::Dis
     with(|p| p.save_failed(x, z, low));
 }
 
+/// The native backend calls this once, when it first disables writes for the world.
+pub fn report_storage_failure(reason: &str) -> String {
+    let message = format!(
+        "Native chunk storage failed. Chunk, entity, POI and world saves are disabled until you reopen the world. Individual disconnects still save player files, but autosave and shutdown do not: {reason}"
+    );
+    log::error!("{message}");
+    with(|pending| pending.storage_failure = true);
+    message
+}
+
 /// `Minecraft.sendLowDiskSpaceWarning`: a server's `ClientboundLowDiskSpaceWarningPacket`
 /// (`ClientPacketListener.handleLowDiskSpaceWarning`) toasts like the local report.
 pub fn report_low_disk_space() {
@@ -88,8 +100,8 @@ fn red() -> u32 {
 /// `SystemToast.onLowDiskSpace` (`SystemToastId.LOW_DISK_SPACE`: ten seconds).
 pub fn low_disk_space_toast() -> SystemToast {
     SystemToast::new(
-        lang::tr("chunk.toast.lowDiskSpace", &[]),
-        Some(lang::tr("chunk.toast.lowDiskSpace.description", &[])),
+        Text::tr("chunk.toast.lowDiskSpace", &[]),
+        Some(Text::tr("chunk.toast.lowDiskSpace.description", &[])),
     )
     .with_display_time(SystemToast::LONG_DISPLAY_TIME)
 }
@@ -98,8 +110,8 @@ fn chunk_toast(key: &str, x: i32, z: i32) -> SystemToast {
     // `Component.translationArg(ChunkPos)` is `ChunkPos.toString`.
     let pos = format!("[{x}, {z}]");
     SystemToast::new(
-        lang::tr(key, &[&pos]),
-        Some(lang::tr("chunk.toast.checkLog", &[])),
+        Text::tr(key, &[&pos]),
+        Some(Text::tr("chunk.toast.checkLog", &[])),
     )
     .with_title_color(red())
 }
@@ -112,6 +124,15 @@ pub fn load_failure_toast(x: i32, z: i32) -> SystemToast {
 /// `SystemToast.onChunkSaveFailure`.
 pub fn save_failure_toast(x: i32, z: i32) -> SystemToast {
     chunk_toast("chunk.toast.saveFailure", x, z)
+}
+
+pub fn storage_failure_toast() -> SystemToast {
+    SystemToast::new(
+        Text::tr("horizon.storage.failed", &[]),
+        Some(Text::tr("horizon.storage.reopen", &[])),
+    )
+    .with_title_color(red())
+    .with_display_time(SystemToast::LONG_DISPLAY_TIME)
 }
 
 #[cfg(test)]
@@ -132,6 +153,7 @@ mod tests {
                 low_disk_space: false,
                 load_failure: Some((3, 4)),
                 save_failure: Some((5, 6)),
+                storage_failure: false,
             }
         );
         // A later failure on a full disk raises the warning, and one with
@@ -144,6 +166,7 @@ mod tests {
                 low_disk_space: true,
                 load_failure: Some((9, 10)),
                 save_failure: Some((7, 8)),
+                storage_failure: false,
             }
         );
     }

@@ -1,7 +1,12 @@
 //! `ToastManager`'s slide, shared by the game's toasts and the title
 //! screens' system toasts.
 use crate::hud::{HudAtlas, HudBatch};
+use crate::text::Text;
 use std::time::Instant;
+
+/// `SystemToast.LINE_SPACING` and `MARGIN`, in GUI px.
+const LINE_SPACING: f32 = 12.0;
+const MARGIN: f32 = 10.0;
 
 /// `ToastManager.ToastInstance`: slides a toast in and out over 600 ms,
 /// eased by the square, and counts how long it has been fully shown.
@@ -65,8 +70,8 @@ pub struct SystemToast {
     pub slide: Slide,
     /// `ToastInstance.firstSlotIndex`: its 32-pixel slot once shown.
     pub slot: Option<usize>,
-    title: String,
-    message: Option<String>,
+    pub title: Text,
+    pub message: Option<Text>,
     /// `changed`: the next update takes its time as `lastChanged`.
     changed: bool,
     last_changed: i64,
@@ -77,11 +82,13 @@ pub struct SystemToast {
     title_color: u32,
 }
 impl SystemToast {
+    /// `SystemToast.MAX_LINE_SIZE`: the title and message wrap at 200 GUI px.
+    const MAX_LINE_SIZE: f32 = 200.0;
     /// `SystemToastId.displayTime`'s default, in milliseconds.
     const DISPLAY_TIME: f64 = 5000.0;
     /// `SystemToastId.LOW_DISK_SPACE`'s and `UNSECURE_SERVER_WARNING`'s display time.
     pub const LONG_DISPLAY_TIME: f64 = 10000.0;
-    pub fn new(title: String, message: Option<String>) -> Self {
+    pub fn new(title: Text, message: Option<Text>) -> Self {
         Self {
             slide: Slide::default(),
             slot: None,
@@ -105,13 +112,27 @@ impl SystemToast {
         self
     }
     /// `reset`: new text, and the display time starts again.
-    pub fn reset(&mut self, title: String, message: Option<String>) {
+    pub fn reset(&mut self, title: Text, message: Option<Text>) {
         self.title = title;
         self.message = message;
         self.changed = true;
     }
     pub fn display_time(&self) -> f64 {
         self.display_time
+    }
+    /// `addOrUpdate` with a token whose display time is the caller's to change.
+    pub fn set_display_time(&mut self, ms: f64) {
+        self.display_time = ms;
+    }
+    /// `Toast.occupiedSlotCount`: the 32-pixel slots its height covers.
+    pub fn slot_count(&self, atlas: &HudAtlas) -> usize {
+        let rows = |text: &Text| atlas.font.split_formatted(text, Self::MAX_LINE_SIZE).len();
+        let height = Self::height(rows(&self.title), self.message.as_ref().map_or(0, rows));
+        (height / 32.0).ceil().max(1.0) as usize
+    }
+    /// `SystemToast.height` for this many title and message rows.
+    fn height(title: usize, message: usize) -> f32 {
+        2.0 * MARGIN + (title as f32 - 1.0) * LINE_SPACING + message.max(1) as f32 * LINE_SPACING
     }
     /// `addOrUpdate` on a toast that is still shown: `reset` to `other`'s text.
     pub fn reset_from(&mut self, other: SystemToast) {
@@ -134,60 +155,73 @@ impl SystemToast {
         })
     }
     /// `extractRenderState` at `y`, in from the right edge by the visible
-    /// portion (`Toast.xPos`).
+    /// portion (`Toast.xPos`): the title and message wrap at 200 GUI px
+    /// (`splitToLength`), and the background is as tall as their rows.
     pub fn draw(&self, atlas: &HudAtlas, batch: &mut HudBatch, y: f32) {
-        let width = std::iter::once(&self.title)
-            .chain(&self.message)
-            .map(|line| HudBatch::text_width(atlas, line))
-            .fold(0.0, f32::max)
+        // `Font.split` uses the formatted splitter, which keeps no row for empty text.
+        let title = atlas.font.split_formatted(&self.title, Self::MAX_LINE_SIZE);
+        let message = self.message.as_ref().map_or_else(Vec::new, |message| {
+            atlas.font.split_formatted(message, Self::MAX_LINE_SIZE)
+        });
+        let width = title
+            .iter()
+            .chain(&message)
+            .map(|line| atlas.font.width_text(line))
+            // `SystemToast.recalculateWidth`: an empty stream uses 200, not 0.
+            .reduce(f32::max)
+            .unwrap_or(Self::MAX_LINE_SIZE)
             .ceil()
             .max(160.0)
             + 30.0;
+        let height = Self::height(title.len(), message.len());
         let x = batch.width - width * self.slide.portion;
-        background(atlas, batch, x, y, width);
+        crate::ui::blit_sprite(
+            batch,
+            atlas,
+            "gui/sprites/toast/system",
+            x,
+            y,
+            width,
+            height,
+            u32::MAX,
+        );
         let yellow = self.title_color;
-        match &self.message {
-            Some(message) => {
-                batch.text(atlas, &self.title, x + 18.0, y + 7.0, yellow, false);
-                batch.text(atlas, message, x + 18.0, y + 19.0, u32::MAX, false);
+        if message.is_empty() {
+            for (i, line) in title.iter().enumerate() {
+                batch.text_styled(
+                    atlas,
+                    line,
+                    x + 18.0,
+                    y + 12.0 + LINE_SPACING * i as f32,
+                    yellow,
+                    false,
+                );
             }
-            None => {
-                batch.text(atlas, &self.title, x + 18.0, y + 12.0, yellow, false);
+        } else {
+            for (i, line) in title.iter().enumerate() {
+                batch.text_styled(
+                    atlas,
+                    line,
+                    x + 18.0,
+                    y + 7.0 + LINE_SPACING * i as f32,
+                    yellow,
+                    false,
+                );
+            }
+            let message_top = y + 7.0 + LINE_SPACING * title.len() as f32;
+            for (i, line) in message.iter().enumerate() {
+                batch.text_styled(
+                    atlas,
+                    line,
+                    x + 18.0,
+                    message_top + LINE_SPACING * i as f32,
+                    u32::MAX,
+                    false,
+                );
             }
         }
     }
 }
-/// SystemToast's 32-pixel background keeps the notice icon and borders intact.
-pub fn background(atlas: &HudAtlas, batch: &mut HudBatch, x: f32, y: f32, width: f32) {
-    let Some(rect) = atlas.sprites.get("gui/sprites/toast/system").copied() else {
-        return;
-    };
-    let source_x = [0.0, 17.0, rect.w as f32 - 4.0, rect.w as f32];
-    let target_x = [x, x + 17.0, x + width - 4.0, x + width];
-    for col in 0..3 {
-        for (sy, sh, y, h) in [
-            (0.0, 28.0, y, 28.0),
-            (rect.h as f32 - 4.0, 4.0, y + 28.0, 4.0),
-        ] {
-            let mut piece = rect;
-            let du = (rect.u1 - rect.u0) / rect.w as f32;
-            let dv = (rect.v1 - rect.v0) / rect.h as f32;
-            piece.u0 = rect.u0 + source_x[col] * du;
-            piece.u1 = rect.u0 + source_x[col + 1] * du;
-            piece.v0 = rect.v0 + sy * dv;
-            piece.v1 = rect.v0 + (sy + sh) * dv;
-            batch.rect_uv(
-                target_x[col],
-                y,
-                target_x[col + 1] - target_x[col],
-                h,
-                piece,
-                u32::MAX,
-            );
-        }
-    }
-}
-
 /// `NowPlayingToast`'s `musicNoteColorTick`, `lastMusicNoteColorChange` and
 /// `musicNoteColor`: the notes change colour every 25 ms, while a song plays.
 pub struct MusicNotes {
@@ -248,6 +282,8 @@ fn music_note_color(tick: i32) -> u32 {
 /// (scaled by the Notification Time option).
 #[derive(Default)]
 pub struct NowPlayingToast {
+    pub title: Text,
+    pub description: Option<Text>,
     slide: Slide,
     /// `updateToast`: `showToast` sets it, `onFinishedRendering` clears it.
     update_toast: bool,
@@ -290,28 +326,45 @@ impl NowPlayingToast {
     }
     /// `ToastInstance.extractRenderState` with `Toast.xPos`: nothing once it
     /// has slid out.
-    pub fn draw(&self, atlas: &HudAtlas, batch: &mut HudBatch, song: &str, notes: &MusicNotes) {
+    pub fn draw(&self, atlas: &HudAtlas, batch: &mut HudBatch, notes: &MusicNotes) {
         if self.finished {
             return;
         }
-        let width = Self::width(atlas, song);
-        draw_now_playing(
+        let width = Self::width(atlas, &self.title).max(
+            self.description
+                .as_ref()
+                .map_or(0.0, |text| Self::width(atlas, text)),
+        );
+        let x = width * self.slide.portion - width;
+        draw_now_playing_text(
             atlas,
             batch,
-            width * self.slide.portion - width,
-            song,
+            [x, width],
+            &self.title,
+            self.description.as_ref(),
             notes.color,
         );
     }
     /// `NowPlayingToast.getWidth`.
-    fn width(atlas: &HudAtlas, song: &str) -> f32 {
-        30.0 + HudBatch::text_width(atlas, song).ceil() + 7.0
+    fn width(atlas: &HudAtlas, song: &Text) -> f32 {
+        30.0 + atlas.font.width_text(song).ceil() + 7.0
     }
 }
 /// `NowPlayingToast.extractToast` at `x` on the top row: the background, the
 /// music notes in `notes` (ARGB) and the song's name in light grey.
-pub fn draw_now_playing(atlas: &HudAtlas, batch: &mut HudBatch, x: f32, song: &str, notes: u32) {
+pub fn draw_now_playing(atlas: &HudAtlas, batch: &mut HudBatch, x: f32, song: &Text, notes: u32) {
     let width = NowPlayingToast::width(atlas, song);
+    draw_now_playing_text(atlas, batch, [x, width], song, None, notes);
+}
+fn draw_now_playing_text(
+    atlas: &HudAtlas,
+    batch: &mut HudBatch,
+    placement: [f32; 2],
+    title: &Text,
+    description: Option<&Text>,
+    notes: u32,
+) {
+    let [x, width] = placement;
     // `toast/now_playing`: a nine slice of 160 by 32 with a border of 4, here 30 high.
     if let Some(rect) = atlas.sprites.get("gui/sprites/toast/now_playing").copied() {
         let (du, dv) = (
@@ -353,5 +406,97 @@ pub fn draw_now_playing(atlas: &HudAtlas, batch: &mut HudBatch, x: f32, song: &s
         );
     }
     // DyeColor.LIGHT_GRAY.getTextColor, at 15 - 9 / 2.
-    batch.text(atlas, song, x + 30.0, 11.0, 0xFFD3_D3D3, true);
+    batch.text_styled(
+        atlas,
+        title,
+        x + 30.0,
+        if description.is_some() { 5.0 } else { 11.0 },
+        0xFFD3_D3D3,
+        true,
+    );
+    if let Some(description) = description {
+        batch.text_styled(atlas, description, x + 30.0, 17.0, 0xFFD3_D3D3, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::Rect;
+
+    /// `SystemToast.recalculateWidth`: no split rows uses 200 px before the
+    /// 30-px margin. `height` still removes the absent title row.
+    #[test]
+    fn an_empty_toast_uses_vanillas_fallback_width() {
+        let mut atlas = HudAtlas::fonts(&crate::resource_source::ResourceSource::indexed(
+            Default::default(),
+        ))
+        .unwrap();
+        atlas.sprites.insert(
+            "gui/sprites/toast/system".into(),
+            Rect {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 1.0,
+                v1: 1.0,
+                w: 160,
+                h: 64,
+            },
+        );
+        for message in [None, Some(Text::empty())] {
+            let mut batch = HudBatch::scratch([1000, 500]);
+            let toast = SystemToast::new(Text::empty(), message);
+            toast.draw(&atlas, &mut batch, 0.0);
+            let extent = |axis: usize| {
+                batch
+                    .vertices
+                    .iter()
+                    .map(|v| v.pos[axis])
+                    .fold(f32::MIN, f32::max)
+            };
+            assert_eq!((extent(0) - batch.width, extent(1)), (230.0, 20.0));
+        }
+    }
+
+    /// `SystemToast.splitToLength`: a title or message wider than 200 GUI px
+    /// wraps, the toast grows a 12-px row per line (`height`), and its width
+    /// follows the wrapped line rather than the whole text.
+    #[test]
+    fn a_long_message_wraps_and_grows_the_toast() {
+        let mut atlas = HudAtlas::build(&crate::resource_source::ResourceSource::indexed(
+            Default::default(),
+        ))
+        .unwrap();
+        atlas.sprites.insert(
+            "gui/sprites/toast/system".into(),
+            Rect {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 1.0,
+                v1: 1.0,
+                w: 160,
+                h: 64,
+            },
+        );
+        let mut batch = HudBatch::scratch([1000, 500]);
+        let right = batch.width;
+        let toast = SystemToast::new(
+            Text::literal("Chunk save failure"),
+            Some(Text::literal(
+                "the quick brown fox jumps over the lazy dog ".repeat(6),
+            )),
+        );
+        toast.draw(&atlas, &mut batch, 0.0);
+        let extent = |axis: usize| {
+            batch
+                .vertices
+                .iter()
+                .map(|v| v.pos[axis])
+                .fold(f32::MIN, f32::max)
+        };
+        let width = extent(0) - right;
+        let height = extent(1);
+        assert!(height > 32.0, "the wrapped message adds rows: {height}");
+        assert!(width <= 230.0, "the widest line is wrapped: {width}");
+    }
 }

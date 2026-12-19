@@ -7,8 +7,96 @@ use horizon_shaders::render_stage;
 use wgpu::TextureFormat as T;
 
 #[test]
-#[ignore = "requires an offscreen graphics adapter; run explicitly"]
+#[ignore = "daily"]
+fn block_text_offset_wins_but_discard_reveals_outline_in_final() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let gpu = Gpu::new().expect("a GPU");
+    let mut vertices = Vec::new();
+    // The fill is one depth step behind the outline: only the polygon offset wins.
+    for (layer, z) in [
+        (0, 0.0),
+        (crate::block_entity_render::SIGN_OFFSET, 0.0000002),
+    ] {
+        for [x, y] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+            vertices.push(Vertex {
+                pos: [x, y, z],
+                layer,
+                color: u32::MAX,
+                ..bytemuck::Zeroable::zeroed()
+            });
+        }
+    }
+    let files = vec![
+        ("final.vsh".into(), VERTEX.into()),
+        ("final.fsh".into(), "#version 120\nuniform sampler2D colortex1; varying vec2 uv; void main(){gl_FragColor=texture2D(colortex1,uv);}".into()),
+        ("gbuffers_block.vsh".into(), "#version 120\nvarying float fill; void main(){gl_Position=gl_Vertex; fill=gl_Vertex.z;}".into()),
+        ("gbuffers_block.fsh".into(), "#version 120\n/* DRAWBUFFERS:1 */\nuniform int blockEntityId; varying float fill; void main(){if(blockEntityId!=17 || (fill>0.0 && gl_FragCoord.x>=8.0))discard;gl_FragData[0]=fill>0.0?vec4(1,0,0,1):vec4(0,0,1,1);}".into()),
+        ("shaders.properties".into(), "blend.gbuffers_block=off\n".into()),
+    ];
+    let color = gpu.texture(T::Rgba8Unorm);
+    let depth = gpu.texture(T::Depth32Float);
+    let mut input = super::super::pack_entities::inputs();
+    input.body = "hz_Vertex=vec4(hz_v_pos,1.0); hz_Color=vec4(1.0);".into();
+    let mut post = gpu.load(
+        files,
+        World {
+            atlas: None,
+            material_maps: None,
+            lightmap: color.clone(),
+            terrain: None,
+            block_ids: &[],
+            sprite_rects: &[],
+            celestial: None,
+            gui_size: SIZE,
+            clouds: None,
+            weather: false,
+            hand: false,
+        },
+        horizon_shaders::GameInputs {
+            entities: Some(input),
+            ..Default::default()
+        },
+    );
+    let hud = HudBatch::scratch(SIZE);
+    gpu.clear(&color, &depth, 0.);
+    let mut rest = Vec::new();
+    post.prepare_entities(
+        &gpu.device,
+        &gpu.queue,
+        &vertices,
+        &[EntitySpan {
+            stage: render_stage("BLOCK_ENTITIES"),
+            id: 17,
+            ..Default::default()
+        }],
+        [0.; 4],
+        [0.; 4],
+        &mut rest,
+        None,
+        (&[], &[]),
+    );
+    assert!(rest.is_empty());
+    let pixels = gpu.render(
+        &mut post,
+        &color,
+        &depth,
+        &fixture_frame(&hud),
+        &mut |_, _, _, _, _| {},
+    );
+    eprintln!(
+        "block program colortex1: fill={:?} discarded={:?}",
+        pixels[4], pixels[12]
+    );
+    for row in pixels.as_chunks::<{ SIZE[0] as usize }>().0 {
+        assert!(row[..8].iter().all(|p| *p == [255, 0, 0, 255]));
+        assert!(row[8..].iter().all(|p| *p == [0, 0, 255, 255]));
+    }
+}
+
+#[test]
+#[ignore = "daily"]
 fn authored_material_programs_render_and_legacy_draws_stay_unsplit() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let gpu = Gpu::new().expect("an executed adapter is required for this control");
     let mut vertices = Vec::new();
     for (i, layer) in [0, OIT_ENTITY, 0, TRANSLUCENT_PARTICLE_OVERLAY]
@@ -90,7 +178,7 @@ fn authored_material_programs_render_and_legacy_draws_stay_unsplit() {
                 ..Default::default()
             },
         );
-        let hud = HudBatch::new(SIZE);
+        let hud = HudBatch::scratch(SIZE);
         for frame in 0..2 {
             gpu.clear(&color, &depth, 0.0);
             let mut rest = Vec::new();
@@ -113,7 +201,7 @@ fn authored_material_programs_render_and_legacy_draws_stay_unsplit() {
                 &color,
                 &depth,
                 &fixture_frame(&hud),
-                &mut |_, _, _, _| {},
+                &mut |_, _, _, _, _| {},
             );
             // Early opaque draws are halved by deferred. Late variants blend alpha 1/2
             // over world clear 1/16 halved by deferred, giving 1/64 + color/2.

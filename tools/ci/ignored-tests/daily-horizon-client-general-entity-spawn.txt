@@ -1,0 +1,7 @@
+horizon-client game::general::spawn_tests::a_spawned_general_entity_joins_and_ticks_with_its_motion lib daily resources
+horizon-client game::general::spawn_tests::a_part_tick_spawns_a_general_entity_that_keeps_its_attachment_state lib daily resources
+horizon-client game::general::spawn_tests::a_spawned_general_entity_saves_and_loads_by_its_save_policy lib daily resources
+horizon-client game::general::spawn_tests::a_living_spawn_makes_a_mob_with_its_motion lib daily resources
+horizon-client game::general::spawn_tests::an_entity_spawn_refuses_wrong_kinds_and_bad_input lib daily resources
+horizon-client game::general::spawn_tests::a_general_spawn_a_mod_keeps_out_answers_none lib daily resources
+horizon-client game::entity_initialization::tests::a_panicking_constructor_leaves_no_holder_active lib daily resources

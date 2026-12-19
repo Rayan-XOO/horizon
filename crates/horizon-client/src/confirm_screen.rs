@@ -230,11 +230,95 @@ impl Choice {
     }
 }
 
+/// A confirm screen's laid-out text (title, message, extra warning lines) and
+/// button corners; the whole column centred (ConfirmScreen.init).
+pub struct ConfirmLayout {
+    pub lines: Vec<(Text, f32, f32)>,
+    pub buttons: Vec<(f32, f32)>,
+}
+/// `ConfirmScreen.init`: title, message wrapped to `width - 50` (15 rows at
+/// most), the extra lines, then a button row `spacing` 4 with `paddingTop` 16.
+pub fn confirm_layout(
+    font: &Font,
+    (w, h): (f32, f32),
+    title: &Text,
+    message: &Text,
+    extra: &[Text],
+    button_widths: &[f32],
+) -> ConfirmLayout {
+    let message: Vec<Text> = font
+        .split_lines(message, w - 50.0)
+        .into_iter()
+        .take(15)
+        .map(|(line, _)| line)
+        .collect();
+    // LinearLayout vertical spacing 8; the button row's children pad 16 on top.
+    let extra_h = 17.0 * extra.len() as f32;
+    let mh = 9.0 * message.len() as f32;
+    let total = 9.0 + 8.0 + mh + extra_h + 8.0 + 16.0 + 20.0;
+    let mut y = ((h - total) / 2.0).trunc();
+    let mut lines = Vec::new();
+    let mut push = |line: &Text, at: f32| {
+        let lw = font.width_text(line);
+        lines.push((line.clone(), ((w - lw) / 2.0).trunc(), at));
+    };
+    push(title, y);
+    y += 17.0;
+    for line in &message {
+        push(line, y);
+        y += 9.0;
+    }
+    for line in extra {
+        y += 8.0;
+        push(line, y);
+        y += 9.0;
+    }
+    let row_w: f32 = button_widths.iter().sum::<f32>() + 4.0 * (button_widths.len() - 1) as f32;
+    let by = y + 8.0 + 16.0;
+    let mut bx = ((w - row_w) / 2.0).trunc();
+    let buttons = button_widths
+        .iter()
+        .map(|bw| {
+            let p = (bx, by);
+            bx += bw + 4.0;
+            p
+        })
+        .collect();
+    ConfirmLayout { lines, buttons }
+}
+/// `ConfirmLinkScreen`'s text and its three 100-wide buttons (yes, copy, no).
+pub fn confirm_link_layout(
+    atlas: &HudAtlas,
+    size: (f32, f32),
+    url: &str,
+    trusted: bool,
+) -> ConfirmLayout {
+    // ConfirmLinkScreen: `chat.link.confirm` (`confirmTrusted` when trusted),
+    // the link as the message, and for an untrusted link `chat.link.warning`
+    // in its red (0xFFCCCC).
+    let warning = [Text::translate("chat.link.warning", &[]).with_color(0xFFCCCC)];
+    confirm_layout(
+        &atlas.font,
+        size,
+        &Text::translate(
+            if trusted {
+                "chat.link.confirmTrusted"
+            } else {
+                "chat.link.confirm"
+            },
+            &[],
+        ),
+        &Text::literal(url.to_owned()),
+        if trusted { &[] } else { &warning },
+        &[100.0; 3],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hud::Rect;
-    use std::{collections::HashMap, path::Path};
+    use std::collections::HashMap;
 
     fn font() -> Font {
         // The missing-glyph metrics let these tests run without game assets.
@@ -247,7 +331,7 @@ mod tests {
             h: 1,
         };
         Font::load(
-            Path::new("/nonexistent-horizon-confirm-test-resources"),
+            &horizon_assets::resource_source::ResourceSource::default(),
             &HashMap::new(),
             &[],
             (1, 1),
@@ -274,7 +358,10 @@ mod tests {
     #[test]
     fn only_the_button_declared_no_gets_its_job() {
         use crate::widgets::{self, Action, DeclaredAction};
-        let atlas = HudAtlas::build(Path::new("/nonexistent/horizon-test-assets")).unwrap();
+        let atlas = HudAtlas::build(&crate::resource_source::ResourceSource::indexed(
+            Default::default(),
+        ))
+        .unwrap();
         let (title, message) = (Text::literal("Title"), Text::literal("Message"));
         let labels = [
             Text::literal("Yes"),
@@ -283,7 +370,7 @@ mod tests {
         ];
         let drawn = |frame: u64, draw: &dyn Fn(&mut HudBatch)| {
             widgets::set_action_screen(7);
-            draw(&mut HudBatch::new([480, 270]));
+            draw(&mut HudBatch::scratch([480, 270]));
             widgets::end_frame(frame);
             widgets::last_actions(7)
         };

@@ -174,6 +174,9 @@ public final class VanillaSceneMotionOracle {
         Integer statisticsFlags;
         Object sprintController;
         Pose scenePose=Pose.STANDING;
+        // The "passenger" operation's answer to isPassenger outside a
+        // statistics_context query (there only the query flags answer).
+        boolean scenePassenger;
         @Override public Pose getPose(){return scenePose;}
         @Override public void setPose(Pose pose){if(scenePose!=pose){scenePose=pose;super.refreshDimensions();}}
         public boolean fitPose(Pose pose){return super.canPlayerFitWithinBlocksAndEntitiesWhen(pose);}
@@ -211,7 +214,7 @@ public final class VanillaSceneMotionOracle {
         @Override public BlockPos blockPosition(){return BlockPos.containing(position());}
         @Override public BlockState getInBlockState(){return level().getBlockState(blockPosition());}
         @Override public ItemStack getMainHandItem(){return ItemStack.EMPTY;}
-        @Override public boolean isPassenger(){return statisticsFlags!=null&&statFlag(0);}
+        @Override public boolean isPassenger(){return statisticsFlags!=null?statFlag(0):scenePassenger;}
         @Override public boolean isSwimming(){return statisticsFlags!=null?statFlag(1):super.isSwimming();}
         // LocalPlayer.isUnderWater: the resident player is the local one.
         @Override public boolean isUnderWater(){return wasUnderwater;}
@@ -392,7 +395,9 @@ public final class VanillaSceneMotionOracle {
                 write(field(Entity.class,"finalMovementsThisTick"),p,new ArrayList<>());write(field(Entity.class,"visitedBlocks"),p,new it.unimi.dsi.fastutil.longs.LongOpenHashSet());
                 write(field(Entity.class,"insideEffectCollector"),p,new net.minecraft.world.entity.InsideBlockEffectApplier.StepBasedCollector());
                 write(field(Entity.class,"fluidInteraction"),p,new net.minecraft.world.entity.EntityFluidInteraction(Set.of(net.minecraft.tags.FluidTags.WATER,net.minecraft.tags.FluidTags.LAVA)));
-                write(field(Entity.class,"random"),p,level.rng);field(Entity.class,"firstTick").setBoolean(p,true);
+                // Keep Entity.random independent: splash and swim pitches must not spend level draws.
+                var entityRandom=net.minecraft.util.RandomSource.create(~0L);
+                write(field(Entity.class,"random"),p,entityRandom);field(Entity.class,"firstTick").setBoolean(p,true);
                 write(history,p,new ArrayDeque<>());write(support,p,Optional.empty());write(last,p,Optional.empty());write(stuck,p,Vec3.ZERO);write(abilities,p,new Abilities());
                 write(field(ServerPlayer.class,"shoulderEntityLeft"),p,new net.minecraft.nbt.CompoundTag());write(field(ServerPlayer.class,"shoulderEntityRight"),p,new net.minecraft.nbt.CompoundTag());
                 p.connection=(Connection)allocate.invoke(unsafe,Connection.class);
@@ -411,6 +416,7 @@ public final class VanillaSceneMotionOracle {
                 for(var value:row.getAsJsonArray("ops")){
                     var op=value.getAsJsonObject();switch(op.get("mode").getAsString()){
                         case "shift"->p.setShiftKeyDown(op.get("value").getAsBoolean());
+                        case "passenger"->p.scenePassenger=op.get("value").getAsBoolean();
                         case "pose_tick"->p.poseTick();
                         case "refresh_dimensions"->p.refreshDimensions();
                         case "refresh_attributes"->p.attributeTick();
@@ -441,7 +447,7 @@ public final class VanillaSceneMotionOracle {
                             try{var delta=VanillaSceneCollisionOracle.vector(op.get("value"));p.checkMovementStatistics(delta.x,delta.y,delta.z);}
                             finally{p.statisticsFlags=null;p.getAbilities().invulnerable=false;}
                         }
-                        case "seed"->level.rng.setSeed(op.get("value").getAsLong());
+                        case "seed"->{long seed=op.get("value").getAsLong();level.rng.setSeed(seed);entityRandom.setSeed(~seed);}
                         case "impulse"->p.setIgnoreFallDamageFromCurrentImpulse(op.get("ignore").getAsBoolean(),op.get("value").isJsonNull()?null:VanillaSceneCollisionOracle.vector(op.get("value")));
                         case "block","fill"->{var v=op.getAsJsonArray("position");var to=op.has("to")?op.getAsJsonArray("to"):v;var state=VanillaSceneCollisionOracle.state(op.get("name").getAsString());if(op.has("properties"))for(var property:op.getAsJsonObject("properties").entrySet())state=VanillaSceneCollisionOracle.property(state,state.getBlock().getStateDefinition().getProperty(property.getKey()),property.getValue().getAsString());
                             for(int x=v.get(0).getAsInt();x<=to.get(0).getAsInt();x++)for(int y=v.get(1).getAsInt();y<=to.get(1).getAsInt();y++)for(int z=v.get(2).getAsInt();z<=to.get(2).getAsInt();z++){var pos=new BlockPos(x,y,z);level.chunks.get(key(pos.getX()>>4,pos.getZ()>>4)).write(pos,Block.getId(state));}}

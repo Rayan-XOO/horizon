@@ -1,0 +1,1 @@
+horizon-client-lib mobs::panda::eat_event_tests::clearing_ground_food_posts_an_eat_game_event lib daily resources

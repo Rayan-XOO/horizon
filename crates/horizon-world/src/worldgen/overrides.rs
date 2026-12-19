@@ -7,7 +7,7 @@
 //! The prepared bundles are the built-in pack, so the packs above it are
 //! entries that replace or join a bundle's (`GeneratorData::load_with`).
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::OnceLock};
 
 /// The bundle of `dimension/<id>.json` level stems. Nothing prepared has
 /// it: a pack's level stem stands in for the world preset's.
@@ -15,10 +15,15 @@ pub const DIMENSIONS: &str = "dimensions";
 /// The bundle of `dimension_type/<id>.json` dimension types. Nothing
 /// prepared has it: the vanilla types' are `LevelHeight::vanilla`.
 pub const DIMENSION_TYPES: &str = "dimension_types";
+/// The bundle of `worldgen/noise_settings/<id>.json` noise generator settings.
+pub const NOISE_SETTINGS: &str = "settings";
+/// The bundle and pack folder of world presets.
+pub const WORLD_PRESETS: &str = "world_presets";
+pub const WORLD_PRESET_FOLDER: &str = "worldgen/world_preset";
 
 /// Pack folders (`data/<ns>/<kind>/`) the chunk generator reads, and the
 /// bundle each joins.
-const KINDS: [(&str, &str); 16] = [
+const KINDS: [(&str, &str); 17] = [
     ("dimension", DIMENSIONS),
     ("dimension_type", DIMENSION_TYPES),
     ("worldgen/biome", "biomes"),
@@ -30,20 +35,22 @@ const KINDS: [(&str, &str); 16] = [
     ("worldgen/material_condition", "conditions"),
     ("worldgen/material_rule", "rules"),
     ("worldgen/noise", "noises"),
-    ("worldgen/noise_settings", "settings"),
+    ("worldgen/noise_settings", NOISE_SETTINGS),
     ("worldgen/placed_feature", "placed_features"),
     ("worldgen/processor_list", "processor_lists"),
     ("worldgen/structure", "structures"),
     ("worldgen/structure_set", "structure_sets"),
     ("worldgen/template_pool", "template_pools"),
+    (WORLD_PRESET_FOLDER, WORLD_PRESETS),
 ];
 /// Tag folders the chunk generator reads, and the tag bundle each joins.
-const TAG_KINDS: [(&str, &str); 3] = [
+const TAG_KINDS: [(&str, &str); 4] = [
     ("tags/block", "block_tags"),
     ("tags/fluid", "fluid_tags"),
     ("tags/worldgen/biome", "biome_tags"),
+    ("tags/worldgen/carver", "carver_tags"),
 ];
-/// The pack folders `add_file` looks at, in walk order.
+/// The pack folders the worldgen resolver reads, in walk order.
 pub const PACK_KINDS: [&str; 5] = [
     "dimension",
     "dimension_type",
@@ -51,6 +58,54 @@ pub const PACK_KINDS: [&str; 5] = [
     "tags",
     "worldgen",
 ];
+
+#[cfg(test)]
+use horizon_core::level_id::valid_level_id;
+
+/// A level a mod registered at startup: a level stem and a dimension type
+/// that sit below every data pack, which can replace either.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModDimension {
+    pub id: String,
+    /// The level stem's JSON text.
+    pub stem: String,
+    /// The fields of its dimension type the mod sets, as JSON text: the rest
+    /// are the overworld's.
+    pub dimension_type: String,
+    /// The sea level the mod gives the level, for a chunk generator whose terrain has none to
+    /// read (`stem_sea_level`); the noise settings' win for the noise generator.
+    pub sea_level: Option<i32>,
+}
+
+static MOD_DIMENSIONS: OnceLock<Vec<ModDimension>> = OnceLock::new();
+
+/// Hands the mods' levels to the engine, once at startup, before any world
+/// opens. The first table stays.
+pub fn install_mod_dimensions(dimensions: Vec<ModDimension>) -> Result<(), Vec<ModDimension>> {
+    MOD_DIMENSIONS.set(dimensions)
+}
+
+/// The levels the mods registered; empty before they are installed.
+pub fn mod_dimensions() -> &'static [ModDimension] {
+    MOD_DIMENSIONS.get().map_or(&[], Vec::as_slice)
+}
+
+/// The sea level a level stem's noise generator builds its terrain at: its `settings`
+/// (`NoiseGeneratorSettings.seaLevel`), a noise settings id that `read` resolves to its JSON or the
+/// settings inline. None for any other generator, whose terrain has no sea level to read, and for
+/// settings `read` cannot find.
+pub fn stem_sea_level(stem: &Value, read: &dyn Fn(&str) -> Option<Value>) -> Option<i32> {
+    let generator = &stem["generator"];
+    if generator["type"].as_str() != Some("minecraft:noise") {
+        return None;
+    }
+    let settings = match &generator["settings"] {
+        Value::String(id) => read(id)?,
+        inline @ Value::Object(_) => inline.clone(),
+        _ => return None,
+    };
+    i32::try_from(settings["sea_level"].as_i64()?).ok()
+}
 
 /// `ns:path` for a pack file `data/<ns>/<kind>/<path>.json`.
 fn resource_id(file: &str, kind: &str) -> Option<String> {
@@ -123,7 +178,7 @@ impl LevelHeight {
             && height % 16 == 0
             && height >= 16
             && min_y >= -2032
-            && min_y + height <= 2032
+            && i64::from(min_y) + i64::from(height) <= 2032
             && (0..=height).contains(&logical_height);
         valid.then_some(Self {
             min_y,
@@ -152,25 +207,27 @@ impl LevelHeight {
 /// Replacement and added bundle entries, and tag files, from data packs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct WorldgenOverrides {
+    templates: BTreeMap<String, horizon_assets::resource_source::Resource>,
     /// Bundle name → id → the highest pack's JSON text for it.
     entries: BTreeMap<String, BTreeMap<String, String>>,
     /// Tag bundle name → (tag id, pack id, tag file text), lowest pack first.
     tags: BTreeMap<String, Vec<(String, String, String)>>,
-    /// Template id → the highest pack's `.nbt` file.
-    templates: BTreeMap<String, Arc<[u8]>>,
 }
 impl WorldgenOverrides {
+    /// Lazy gzip NBT entries, retaining their source generation for cache identity.
+    pub fn templates(&self) -> &BTreeMap<String, horizon_assets::resource_source::Resource> {
+        &self.templates
+    }
+    pub fn set_template(
+        &mut self,
+        id: String,
+        resource: horizon_assets::resource_source::Resource,
+    ) {
+        self.templates.insert(id, resource);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.tags.is_empty() && self.templates.is_empty()
-    }
-    /// A pack's structure template: called for packs from the lowest to the
-    /// highest, so the last call for an id wins.
-    pub fn set_template(&mut self, id: &str, nbt: Vec<u8>) {
-        self.templates.insert(id.to_owned(), nbt.into());
-    }
-    /// The structure templates packs give, by id.
-    pub fn templates(&self) -> &BTreeMap<String, Arc<[u8]>> {
-        &self.templates
     }
     /// A pack's file for `id` in `bundle`: called for packs from the lowest
     /// to the highest, so the last call for an id wins.
@@ -179,6 +236,39 @@ impl WorldgenOverrides {
             .entry(bundle.to_owned())
             .or_default()
             .insert(id.to_owned(), json);
+    }
+    /// A mod's level: called before any pack's file, so a pack's replaces it.
+    pub fn add_mod_dimension(&mut self, dimension: &ModDimension) {
+        self.set(DIMENSIONS, &dimension.id, dimension.stem.clone());
+        self.set(
+            DIMENSION_TYPES,
+            &dimension.id,
+            dimension.dimension_type.clone(),
+        );
+    }
+    /// Drops entries, tags, and structure templates from lower layers that
+    /// `filter` hides (`MultiPackResourceManager` / `FallbackResourceManager`).
+    pub fn hide_lower(&mut self, filter: &crate::pack_filter::PackFilter) {
+        self.templates
+            .retain(|id, _| !filter.hides_resource("structure", id, ".nbt"));
+        for (kind, bundle) in KINDS {
+            let Some(entries) = self.entries.get_mut(bundle) else {
+                continue;
+            };
+            entries.retain(|id, _| !filter.hides_resource(kind, id, ".json"));
+            if entries.is_empty() {
+                self.entries.remove(bundle);
+            }
+        }
+        for (kind, bundle) in TAG_KINDS {
+            let Some(tags) = self.tags.get_mut(bundle) else {
+                continue;
+            };
+            tags.retain(|(id, _, _)| !filter.hides_resource(kind, id, ".json"));
+            if tags.is_empty() {
+                self.tags.remove(bundle);
+            }
+        }
     }
     /// A pack's tag file for the tag `id` in the tag bundle `bundle`, in
     /// pack order.
@@ -224,6 +314,37 @@ impl WorldgenOverrides {
         } else {
             PackFile::Other
         }
+    }
+    /// `DedicatedServerProperties.WorldDimensionData.create`: look up the
+    /// requested id in the selected registry, then the legacy aliases, then
+    /// normal (or the first available preset if vanilla is not selected).
+    /// Returns the resolved id, its JSON, and whether it was a fallback.
+    pub fn resolve_world_preset<'a>(
+        &'a self,
+        bundled: &'a BTreeMap<String, String>,
+        level_type: &str,
+    ) -> Option<(&'a str, &'a str, bool)> {
+        let packed = self.entries.get(WORLD_PRESETS);
+        let get = |id: &str| {
+            packed
+                .and_then(|entries| entries.get_key_value(id))
+                .or_else(|| bundled.get_key_value(id))
+        };
+        let id = horizon_core::identifier::Identifier::parse(level_type)
+            .ok()
+            .map(|id| id.to_string());
+        let selected = id.as_deref().and_then(get).or_else(|| match level_type {
+            "default" => get("minecraft:normal"),
+            "largebiomes" => get("minecraft:large_biomes"),
+            _ => None,
+        });
+        if let Some((id, json)) = selected {
+            return Some((id, json, false));
+        }
+        let (id, json) = get("minecraft:normal")
+            .or_else(|| packed.and_then(BTreeMap::first_key_value))
+            .or_else(|| bundled.first_key_value())?;
+        Some((id, json, true))
     }
     /// After the last pack: leaves out the packs' new biomes (`known` says
     /// which the game has), and what names them names the rest without
@@ -296,6 +417,42 @@ impl WorldgenOverrides {
             None => Value::String(level.to_owned()),
         };
         LevelHeight::of_type(&ty, types)
+    }
+    /// The id and JSON of the dimension type a mod or a pack gave `level`, resolved as `level_height`
+    /// does: None when the level takes a vanilla type no pack changed.
+    pub fn level_type_json(&self, level: &str) -> Option<(String, Value)> {
+        let none = BTreeMap::new();
+        let types = self.entries.get(DIMENSION_TYPES).unwrap_or(&none);
+        let ty = match self.entries.get(DIMENSIONS).and_then(|d| d.get(level)) {
+            Some(stem) => serde_json::from_str::<Value>(stem).ok()?["type"].clone(),
+            None => Value::String(level.to_owned()),
+        };
+        match &ty {
+            Value::String(id) => Some((
+                id.clone(),
+                serde_json::from_str::<Value>(types.get(id)?).ok()?,
+            )),
+            inline @ Value::Object(_) => Some((level.to_owned(), inline.clone())),
+            _ => None,
+        }
+    }
+    /// The dimension type a mod or a pack gave `level`, resolved as `level_height` does: a built-in
+    /// type's facts with the fields the pack's JSON names over them. An explicit stem may also
+    /// choose an unchanged built-in type. None without a stem or type override, and an error
+    /// when a field the game reads is refused.
+    pub fn level_facts(
+        &self,
+        level: &str,
+    ) -> Option<Result<crate::dimension_type::DimensionFacts, String>> {
+        use crate::dimension_type::DimensionFacts;
+        let Some((id, json)) = self.level_type_json(level) else {
+            let stem = self.entries.get(DIMENSIONS)?.get(level)?;
+            let stem: Value = serde_json::from_str(stem).ok()?;
+            return Some(Ok(DimensionFacts::vanilla(stem["type"].as_str()?)?.clone()));
+        };
+        // A pack's type for a vanilla id changes that type; any other starts from the Overworld's.
+        let base = DimensionFacts::base_for_type(&id);
+        Some(DimensionFacts::patched(base, &id, &json))
     }
     /// The `sea_level` of the noise settings these packs give the vanilla level `level`: those its
     /// pack stem names (inline, or a pack's own file), else the preset's (`minecraft:overworld`,
@@ -408,6 +565,42 @@ impl WorldgenOverrides {
 
 #[cfg(test)]
 mod tests {
+
+    /// A level's id is a folder under the world: nothing may climb out of it or name nothing.
+    #[test]
+    fn level_ids_must_be_safe_folder_names() {
+        for id in [
+            "test:pocket",
+            "test:a/b",
+            "test:deep/pocket-1.x",
+            "my_mod.2:a_b/c-d",
+        ] {
+            assert!(valid_level_id(id), "{id}");
+        }
+        for id in [
+            "test:../minecraft/overworld",
+            "test:a/../../b",
+            "test:a/../b",
+            "test:/abs",
+            "test:trailing/",
+            "test:a//b",
+            "test:.",
+            "test:..",
+            "test:./a",
+            "test:",
+            ":pocket",
+            "..:pocket",
+            ".:pocket",
+            "pocket",
+            "test:Pocket",
+            "test:my pocket",
+            "test:a\\b",
+            "te st:pocket",
+            "test:a:b",
+        ] {
+            assert!(!valid_level_id(id), "{id}");
+        }
+    }
     use super::*;
     #[test]
     fn a_template_id_comes_from_a_structure_nbt_file_only() {
@@ -497,7 +690,7 @@ mod tests {
         );
         assert_eq!(
             add("data/minecraft/worldgen/world_preset/normal.json", "{}"),
-            PackFile::NotRead("worldgen/world_preset".into())
+            PackFile::Read
         );
         assert_eq!(add("data/p/function/f.mcfunction", ""), PackFile::Other);
         assert_eq!(
@@ -513,8 +706,40 @@ mod tests {
         assert_eq!(get("carvers"), [("minecraft:cave", "6")]);
         assert_eq!(get("features"), [("minecraft:water_delta", "7")]);
         assert_eq!(get("state_providers"), [("p:stony_cliffs", "8")]);
+        assert_eq!(get(WORLD_PRESETS), [("minecraft:normal", "{}")]);
         assert_eq!(get("structures"), []);
         assert_eq!(o.tags("biome_tags").count(), 1);
+    }
+
+    #[test]
+    fn dedicated_presets_use_pack_priority_and_keep_legacy_names() {
+        let bundled = BTreeMap::from([
+            ("minecraft:normal".into(), "bundled normal".into()),
+            (
+                "minecraft:large_biomes".into(),
+                "bundled large biomes".into(),
+            ),
+        ]);
+        let mut presets = WorldgenOverrides::default();
+        presets.set(WORLD_PRESETS, "minecraft:normal", "pack normal".into());
+        presets.set(WORLD_PRESETS, "test:sky/islands", "lower pack".into());
+        presets.set(WORLD_PRESETS, "test:sky/islands", "higher pack".into());
+        for (level_type, id, record, fallback) in [
+            ("test:sky/islands", "test:sky/islands", "higher pack", false),
+            ("default", "minecraft:normal", "pack normal", false),
+            (
+                "largebiomes",
+                "minecraft:large_biomes",
+                "bundled large biomes",
+                false,
+            ),
+            ("missing", "minecraft:normal", "pack normal", true),
+        ] {
+            assert_eq!(
+                presets.resolve_world_preset(&bundled, level_type),
+                Some((id, record, fallback))
+            );
+        }
     }
 
     #[test]
@@ -637,5 +862,189 @@ mod tests {
             r#"{"generator":{"type":"minecraft:flat"}}"#.into(),
         );
         assert_eq!(o.level_sea_level("minecraft:the_nether"), None);
+    }
+}
+
+#[cfg(test)]
+mod level_facts_tests {
+    use super::*;
+
+    #[test]
+    fn a_stem_can_choose_a_different_builtin_dimension_type() {
+        let mut overrides = WorldgenOverrides::default();
+        overrides.set(
+            DIMENSIONS,
+            "minecraft:overworld",
+            r#"{"type":"minecraft:the_nether"}"#.into(),
+        );
+        let facts = overrides
+            .level_facts("minecraft:overworld")
+            .unwrap()
+            .unwrap();
+        assert_eq!(facts.id, "minecraft:the_nether");
+        assert!(facts.fast_lava && facts.respawn_anchor_works);
+        assert_eq!(facts.height.height, 256);
+        overrides.set(DIMENSION_TYPES, "minecraft:the_nether", r#"{"min_y":0,"height":256,"logical_height":128,"has_ceiling":true,"has_skylight":false,"ambient_light":0.5}"#.into());
+        assert_eq!(
+            overrides
+                .level_facts("minecraft:overworld")
+                .unwrap()
+                .unwrap()
+                .ambient_light,
+            0.5
+        );
+    }
+
+    #[test]
+    fn a_mods_level_takes_the_fields_it_set_over_the_overworlds() {
+        let mut o = WorldgenOverrides::default();
+        o.add_mod_dimension(&ModDimension {
+            id: "test:pocket".into(),
+            stem: r#"{"type":"test:pocket"}"#.into(),
+            dimension_type: r#"{"min_y":-64,"height":384,"coordinate_scale":2.0,
+                "attributes":{"minecraft:gameplay/water_evaporates":true}}"#
+                .into(),
+            sea_level: None,
+        });
+        let facts = o.level_facts("test:pocket").unwrap().unwrap();
+        assert_eq!(facts.coordinate_scale, 2.0);
+        assert!(facts.water_evaporates && !facts.fast_lava);
+        // a level on a vanilla type no pack changed has nothing of its own
+        assert!(o.level_facts("minecraft:the_nether").is_none());
+    }
+
+    #[test]
+    fn a_packs_type_for_a_vanilla_id_changes_that_vanilla_type() {
+        let mut o = WorldgenOverrides::default();
+        o.set(
+            DIMENSION_TYPES,
+            "minecraft:the_nether",
+            r#"{"min_y":0,"height":256,"logical_height":128,"has_ceiling":true,"has_skylight":false,"ambient_light":0.5}"#.into(),
+        );
+        let facts = o.level_facts("minecraft:the_nether").unwrap().unwrap();
+        assert_eq!(facts.ambient_light, 0.5);
+        // the rest stays the Nether's, not the Overworld's
+        assert!(facts.fast_lava && facts.respawn_anchor_works);
+        assert_eq!(facts.coordinate_scale, 8.0);
+    }
+
+    #[test]
+    fn a_packs_cloud_attributes_reach_level_facts() {
+        use serde_json::json;
+
+        let mut overrides = WorldgenOverrides::default();
+        assert!(overrides.level_facts("minecraft:overworld").is_none());
+        assert_eq!(
+            overrides.add_file("file/p", "data/test/dimension/pocket.json", || {
+                Some(r#"{"type":"test:pocket"}"#.into())
+            }),
+            PackFile::Read
+        );
+
+        for (attributes, expected) in [
+            (
+                json!({
+                    "minecraft:visual/cloud_height": 72.5,
+                    "minecraft:visual/cloud_color": "#00ffffff",
+                }),
+                (72.5, 0.0),
+            ),
+            (json!({"minecraft:visual/cloud_color": -1}), (192.33, 1.0)),
+            (
+                json!({
+                    "minecraft:visual/cloud_height": {"modifier": "add", "argument": 4},
+                    "minecraft:visual/cloud_color": [1.0, 1.0, 1.0, 0.5],
+                }),
+                (192.33_f32 + 4.0, 0.5),
+            ),
+            (json!({"visual/cloud_height": 80}), (80.0, 0.8)),
+        ] {
+            let fixture = json!({"min_y": -64, "height": 384, "attributes": attributes});
+            assert_eq!(
+                overrides.add_file("file/p", "data/test/dimension_type/pocket.json", || {
+                    Some(fixture.to_string())
+                }),
+                PackFile::Read
+            );
+            let facts = overrides.level_facts("test:pocket").unwrap().unwrap();
+            assert_eq!(
+                (facts.cloud_height, facts.cloud_color_alpha),
+                expected,
+                "{fixture}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_the_game_refuses_is_reported() {
+        let mut o = WorldgenOverrides::default();
+        o.add_mod_dimension(&ModDimension {
+            id: "test:bad".into(),
+            stem: r#"{"type":"test:bad"}"#.into(),
+            dimension_type: r#"{"min_y":0,"height":64,"skybox":"moon"}"#.into(),
+            sea_level: None,
+        });
+        assert!(o.level_facts("test:bad").unwrap().is_err());
+    }
+
+    #[test]
+    fn hide_lower_drops_matching_entries_tags_and_templates() {
+        let mut o = WorldgenOverrides::default();
+        o.set(NOISE_SETTINGS, "test:hidden", "{}".into());
+        o.set(NOISE_SETTINGS, "test:kept", "{}".into());
+        o.set(DIMENSIONS, "test:hidden", "{}".into());
+        o.set(DIMENSION_TYPES, "test:hidden", "{}".into());
+        o.add_tag("biome_tags", "test:hidden", "file/a", "{}".into());
+        o.add_tag("biome_tags", "test:kept", "file/a", "{}".into());
+
+        let filter = crate::pack_filter::PackFilter::from_meta(
+            "file/b",
+            &serde_json::json!({
+                "filter": {
+                    "block": [
+                        {"namespace": "^test$", "path": "^worldgen/noise_settings/hidden\\.json$"},
+                        {"namespace": "^test$", "path": "^dimension/hidden\\.json$"},
+                        {"namespace": "^test$", "path": "^dimension_type/hidden\\.json$"},
+                        {"namespace": "^test$", "path": "^tags/worldgen/biome/hidden\\.json$"}
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        o.hide_lower(&filter);
+
+        assert_eq!(
+            o.entries(NOISE_SETTINGS).collect::<Vec<_>>(),
+            [("test:kept", "{}")]
+        );
+        assert_eq!(o.entries(DIMENSIONS).count(), 0);
+        assert_eq!(o.entries(DIMENSION_TYPES).count(), 0);
+        assert_eq!(
+            o.tags("biome_tags").collect::<Vec<_>>(),
+            [("test:kept", "file/a", "{}")]
+        );
+    }
+}
+
+#[cfg(test)]
+mod stem_sea_level_tests {
+    use super::stem_sea_level;
+    use serde_json::json;
+
+    /// The sea level is the noise settings', named by id or inline; another generator has none.
+    #[test]
+    fn a_noise_stem_reads_its_settings_sea_level() {
+        let read = |id: &str| (id == "test:high").then(|| json!({"sea_level": 120}));
+        let named = |settings: &str| json!({"generator": {"type": "minecraft:noise", "settings": settings}});
+        assert_eq!(stem_sea_level(&named("test:high"), &read), Some(120));
+        assert_eq!(stem_sea_level(&named("test:absent"), &read), None);
+        let inline = json!({"generator": {
+            "type": "minecraft:noise", "settings": {"sea_level": -16},
+        }});
+        assert_eq!(stem_sea_level(&inline, &read), Some(-16));
+        let flat = json!({"generator": {"type": "minecraft:flat", "settings": {"sea_level": 5}}});
+        assert_eq!(stem_sea_level(&flat, &read), None);
+        let bad = json!({"generator": {"type": "minecraft:noise", "settings": {"sea_level": "x"}}});
+        assert_eq!(stem_sea_level(&bad, &read), None);
     }
 }

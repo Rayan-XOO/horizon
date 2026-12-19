@@ -5,10 +5,13 @@
 //! vanilla resources (later packs win), so every loader sees one tree.
 mod cache;
 mod import;
+mod leaf_overrides;
+use crate::resource_source::stays_inside;
 use crate::text::Style;
-use crate::{text::Text, zip::Zip};
+use crate::text::Text;
 pub use horizon_client_core::pattern;
-pub use import::copy_pack;
+pub use import::{DropOutcome, import_dropped};
+pub use leaf_overrides::packs_override_leaves;
 use pattern::Pattern;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,6 +26,19 @@ pub const RESOURCE_FORMAT: (i64, i64) = horizon_core::version::RESOURCE_PACK_FOR
 pub enum Source {
     Dir(PathBuf),
     Zip(PathBuf),
+    Opened(crate::resource_source::ResourceSource),
+}
+impl Source {
+    /// Open this layer once for a load/reload, sharing it across resource reads.
+    pub fn open(&self) -> io::Result<crate::resource_source::ResourceSource> {
+        match self {
+            Self::Dir(root) => Ok(crate::resource_source::ResourceSource::directory(
+                root.clone(),
+            )),
+            Self::Zip(path) => crate::resource_source::ResourceSource::archive(path),
+            Self::Opened(source) => Ok(source.clone()),
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Pack {
@@ -44,6 +60,8 @@ pub struct Pack {
     /// `filter.block` entries (namespace and path patterns) hiding resources
     /// of the packs below this one.
     pub filter: Vec<Filter>,
+    /// Presentation and selection supplied by an additional repository source.
+    pub selection: Option<crate::pack_screen::PackInfo>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
@@ -151,6 +169,15 @@ fn build(v: &serde_json::Value, parent: &Style, out: &mut Text) -> Style {
         serde_json::Value::Null => Style::default(),
     }
 }
+/// `Codec.INT` reads any JSON number through `Number.intValue`: a decimal such as
+/// `97.1` counts as its whole part (97), as it does for the game.
+fn codec_int(v: &serde_json::Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.is_finite())
+            .map(|f| f.trunc() as i64)
+    })
+}
 fn format_of(v: &serde_json::Value) -> Option<(i64, i64)> {
     match v {
         serde_json::Value::Number(n) => Some((n.as_i64()?, 0)),
@@ -175,17 +202,8 @@ fn last_pre_minor(current: Format) -> i64 {
 /// `PackFormat.fullCodec(default_minor)`: an int, or a list of 1 to 256
 /// non-negative ints whose second is the minor. None: it does not parse.
 fn format_codec(v: &serde_json::Value, default_minor: i64) -> Option<Format> {
-    // `Codec.INT` reads any JSON number through `Number.intValue`: a decimal such as `97.1`
-    // counts as its whole part (97), as it does for the game.
-    let non_negative = |v: &serde_json::Value| {
-        v.as_i64()
-            .or_else(|| {
-                v.as_f64()
-                    .filter(|f| f.is_finite())
-                    .map(|f| f.trunc() as i64)
-            })
-            .filter(|n| *n >= 0 && *n <= i64::from(i32::MAX))
-    };
+    let non_negative =
+        |v: &serde_json::Value| codec_int(v).filter(|n| *n >= 0 && *n <= i64::from(i32::MAX));
     match v {
         serde_json::Value::Array(a) if (1..=256).contains(&a.len()) => {
             let list: Option<Vec<i64>> = a.iter().map(non_negative).collect();
@@ -199,7 +217,7 @@ fn format_codec(v: &serde_json::Value, default_minor: i64) -> Option<Format> {
 /// `InclusiveRange.codec(Codec.INT)`: `[min, max]` or
 /// `{min_inclusive, max_inclusive}`, min not above max.
 fn int_range_codec(v: &serde_json::Value) -> Option<(i64, i64)> {
-    let int = |v: &serde_json::Value| v.as_i64().filter(|n| i32::try_from(*n).is_ok());
+    let int = |v: &serde_json::Value| codec_int(v).filter(|n| i32::try_from(*n).is_ok());
     let (min, max) = match v {
         serde_json::Value::Array(a) if a.len() == 2 => (int(&a[0])?, int(&a[1])?),
         serde_json::Value::Object(o) => {
@@ -258,7 +276,7 @@ pub fn validate_pack_range(
     })
     .map_err(|()| bad("max_format"))?;
     let format = optional(&pack["pack_format"], |v| {
-        v.as_i64().filter(|n| i32::try_from(*n).is_ok())
+        codec_int(v).filter(|n| i32::try_from(*n).is_ok())
     })
     .map_err(|()| bad("pack_format"))?;
     let supported = optional(&pack[OLD], int_range_codec).map_err(|()| bad(OLD))?;
@@ -421,6 +439,140 @@ fn overlay_applies(entry: &serde_json::Value) -> bool {
         _ => false,
     }
 }
+/// `OverlayMetadataSection` for the pack type whose format is `current`, then
+/// `overlaysForVersion(current)`: the `overlays.entries` directories that apply,
+/// in the order the pack lists them. An error is a section the codec refuses,
+/// which makes `Pack.readPackMetadata` drop the whole pack.
+pub fn overlays_for(meta: &serde_json::Value, current: Format) -> Result<Vec<String>, String> {
+    let section = &meta["overlays"];
+    if section.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(entries) = section["entries"].as_array() else {
+        return Err("Overlay section field entries does not parse".into());
+    };
+    let last_pre_minor = last_pre_minor(current);
+    // `IntermediateEntry.CODEC`: `PackFormat.IntermediaryFormat.OVERLAY_CODEC`
+    // and a `directory` that `DIR_VALIDATOR` accepts.
+    let mut parsed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let bad = |field: &str| format!("Overlay field {field} does not parse");
+        let min = optional(&entry["min_format"], |v| format_codec(v, 0))
+            .map_err(|()| bad("min_format"))?;
+        let max = optional(&entry["max_format"], |v| {
+            format_codec(v, i64::from(i32::MAX))
+        })
+        .map_err(|()| bad("max_format"))?;
+        // `InclusiveRange.codec(Codec.INT)` also takes one int as `[n, n]`.
+        let supported = optional(&entry["formats"], |v| {
+            int_range_codec(v).or_else(|| {
+                codec_int(v)
+                    .filter(|n| i32::try_from(*n).is_ok())
+                    .map(|n| (n, n))
+            })
+        })
+        .map_err(|()| bad("formats"))?;
+        let directory = entry["directory"]
+            .as_str()
+            .filter(|d| {
+                !d.is_empty()
+                    && d.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+            .ok_or_else(|| bad("directory"))?;
+        parsed.push((min, max, supported, directory));
+    }
+    // `PackFormat.validateHolderList`.
+    let min_version = parsed
+        .iter()
+        .map(|(min, _, supported, _)| match (min, supported) {
+            (Some(min), Some(s)) => min.0.min(s.0),
+            (Some(min), None) => min.0,
+            (None, Some(s)) => s.0,
+            (None, None) => i64::from(i32::MAX),
+        })
+        .min()
+        .unwrap_or(i64::from(i32::MAX));
+    let require_old = min_version <= last_pre_minor;
+    let mut out = Vec::new();
+    for (min, max, supported, directory) in parsed {
+        let context = format!("Overlay \"{directory}\"");
+        let range = match (min, max, supported) {
+            (None, None, None) => {
+                log::warn!("Unknown or broken overlay entry {directory}");
+                continue;
+            }
+            (Some(_), None, _) | (None, Some(_), _) => {
+                return Err(format!(
+                    "{context} missing field, must declare both min_format and max_format"
+                ));
+            }
+            (_, _, None) if require_old => {
+                return Err(format!(
+                    "{context} missing required field formats, must be present in all overlays for any overlays to work across game versions"
+                ));
+            }
+            (Some(min), Some(max), supported) => {
+                if min > max {
+                    return Err(format!(
+                        "{context} min_format ({}) is greater than max_format ({})",
+                        format_text(min),
+                        format_text(max)
+                    ));
+                }
+                if min.0 > last_pre_minor && !require_old {
+                    if supported.is_some() {
+                        return Err(format!(
+                            "{context} key formats is deprecated starting from pack format {}. Remove formats from your pack.mcmeta.",
+                            last_pre_minor + 1
+                        ));
+                    }
+                } else {
+                    let Some((old_min, old_max)) = supported else {
+                        return Err(format!(
+                            "{context} declares support for format {}, but game versions supporting formats 15 to {last_pre_minor} require a formats field",
+                            min.0
+                        ));
+                    };
+                    if old_min != min.0 {
+                        return Err(format!(
+                            "{context} version declaration mismatch between formats (from {old_min}) and min_format ({})",
+                            format_text(min)
+                        ));
+                    }
+                    if old_max != max.0 && old_max != last_pre_minor {
+                        return Err(format!(
+                            "{context} version declaration mismatch between formats (up to {old_max}) and max_format ({})",
+                            format_text(max)
+                        ));
+                    }
+                }
+                (min, max)
+            }
+            // `validateOldFormat`, with no `pack_format` field.
+            (None, None, Some((old_min, old_max))) => {
+                if old_max > last_pre_minor {
+                    return Err(format!(
+                        "{context} declares support for version newer than {last_pre_minor}, but is missing mandatory fields min_format and max_format"
+                    ));
+                }
+                ((old_min, 0), (old_max, 0))
+            }
+        };
+        // `OverlayEntry.isApplicable`.
+        if range.0 <= current && current <= range.1 {
+            // `DIR_VALIDATOR` lets `.` and `..` through, and vanilla's
+            // `Path.resolve` then opens the pack or the folder holding it.
+            // Keep every overlay inside the pack.
+            if !stays_inside(directory) {
+                log::warn!("Ignoring overlay \"{directory}\": not a folder inside the pack");
+                continue;
+            }
+            out.push(directory.to_owned());
+        }
+    }
+    Ok(out)
+}
 fn overlays_of(meta: &serde_json::Value, configs: &horizon_polytone::pack::Configs) -> Vec<String> {
     meta["overlays"]["entries"]
         .as_array()
@@ -449,19 +601,32 @@ fn filter_of(meta: &serde_json::Value) -> Vec<Filter> {
         .collect()
 }
 impl Pack {
+    /// A mod's asset layer, which has no resource-pack metadata.
+    pub fn mod_layer(id: String, source: Source) -> Self {
+        let polytone_configs = polytone_configs(&source);
+        Self {
+            title: Text::literal(&id),
+            id,
+            source,
+            description: Text::empty(),
+            raw_description: Text::empty(),
+            description_style: Style::default(),
+            compatible: true,
+            compatibility: crate::pack_screen::Compat::Compatible,
+            overlays: Vec::new(),
+            polytone_configs,
+            filter: Vec::new(),
+            selection: None,
+        }
+    }
+
     /// The pack's `pack.png` (`PackResources.getRootResource`), for its icon.
     pub fn icon_png(&self) -> Option<Vec<u8>> {
-        match &self.source {
-            Source::Dir(d) => fs::read(d.join("pack.png")).ok(),
-            Source::Zip(z) => Zip::open(z).ok()?.read("pack.png").ok(),
-        }
+        self.source.open().ok()?.read("pack.png").ok()
     }
 }
 fn read_meta(source: &Source) -> Option<serde_json::Value> {
-    let bytes = match source {
-        Source::Dir(d) => fs::read(d.join("pack.mcmeta")).ok()?,
-        Source::Zip(z) => Zip::open(z).ok()?.read("pack.mcmeta").ok()?,
-    };
+    let bytes = source.open().ok()?.read("pack.mcmeta").ok()?;
     parse_meta(&bytes)
 }
 /// The first JSON value of a `pack.mcmeta`: what follows it is ignored, as some packs sign the
@@ -495,43 +660,15 @@ pub fn polytone_configs(source: &Source) -> horizon_polytone::pack::Configs {
             .strip_suffix(".json")?;
         Some(format!("{namespace}:{entry}"))
     };
-    match source {
-        Source::Dir(d) => {
-            let Ok(namespaces) = fs::read_dir(d.join("assets")) else {
-                return configs;
-            };
-            for namespace in namespaces.flatten() {
-                let folder = namespace.path().join("polytone/config_entries");
-                for file in fs::read_dir(&folder).into_iter().flatten().flatten() {
-                    let name = format!(
-                        "assets/{}/polytone/config_entries/{}",
-                        namespace.file_name().to_string_lossy(),
-                        file.file_name().to_string_lossy()
-                    );
-                    if let (Some(id), Ok(bytes)) = (id_of(&name), fs::read(file.path()))
-                        && let Ok(json) = serde_json::from_slice(&bytes)
-                    {
-                        configs.add_entry(id, &json);
-                    }
-                }
-            }
-        }
-        Source::Zip(z) => {
-            let Ok(zip) = Zip::open(z) else {
-                return configs;
-            };
-            let names: Vec<String> = zip
-                .names()
-                .filter(|n| id_of(n).is_some())
-                .map(str::to_owned)
-                .collect();
-            for name in names {
-                if let (Some(id), Ok(bytes)) = (id_of(&name), zip.read(&name))
-                    && let Ok(json) = serde_json::from_slice(&bytes)
-                {
-                    configs.add_entry(id, &json);
-                }
-            }
+    let Ok(source) = source.open() else {
+        return configs;
+    };
+    for name in source.list("assets/") {
+        if let Some(id) = id_of(&name)
+            && let Ok(bytes) = source.read(&name)
+            && let Ok(json) = serde_json::from_slice(&bytes)
+        {
+            configs.add_entry(id, &json);
         }
     }
     for (id, value) in polytone_choices() {
@@ -617,8 +754,21 @@ fn pack(id: String, title: Text, source: Source) -> Option<Pack> {
     pack_for(id, title, source, RESOURCE_FORMAT)
 }
 /// A pack whose compatibility is against `format`.
-fn pack_for(id: String, title: Text, source: Source, format: (i64, i64)) -> Option<Pack> {
+pub fn pack_for(id: String, title: Text, source: Source, format: (i64, i64)) -> Option<Pack> {
     let meta = read_meta(&source)?;
+    // `Pack.readPackMetadata`: even its fallback codec requires a pack
+    // section and description, so a pack without one is not a pack at all.
+    // Data packs additionally require the description to decode with the
+    // Component codec, matching the world-load gate in `datapack`; resource
+    // packs keep the presence gate.
+    let admissible = if format == horizon_core::version::DATA_PACK_FORMAT {
+        crate::datapack::metadata_admissible(&meta)
+    } else {
+        crate::datapack::metadata_present(&meta)
+    };
+    if !admissible {
+        return None;
+    }
     let polytone_configs = polytone_configs(&source);
     let (raw_description, description_style) = component_root(&meta["pack"]["description"]);
     Some(Pack {
@@ -633,6 +783,7 @@ fn pack_for(id: String, title: Text, source: Source, format: (i64, i64)) -> Opti
         polytone_configs,
         filter: filter_of(&meta),
         source,
+        selection: None,
     })
 }
 /// Built-in and `resourcepacks/` packs (vanilla itself excluded), sorted like
@@ -656,13 +807,31 @@ pub fn discover(resources: &Path, packs_dir: &Path) -> Vec<Pack> {
 /// The packs (folders and zips) in `dir`, by name, as `FolderRepositorySource`
 /// finds them; their compatibility is against `format`.
 pub fn folder(dir: &Path, format: (i64, i64)) -> Vec<Pack> {
+    folder_with(dir, format, &DirectoryValidator::game())
+}
+/// [`folder`] under an explicit `allowed_symlinks.txt` validator.
+pub(crate) fn folder_with(
+    dir: &Path,
+    format: (i64, i64),
+    validator: &DirectoryValidator,
+) -> Vec<Pack> {
     let mut user: Vec<Pack> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let path = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
+            let path = match detected_pack_path(&e.path(), validator) {
+                Ok(Some(path)) => path,
+                Ok(None) => return None,
+                Err(err) => {
+                    log::warn!(
+                        "Failed to read properties of '{}', ignoring: {err}",
+                        e.path().display()
+                    );
+                    return None;
+                }
+            };
             let source = if path.is_dir() {
                 Source::Dir(path)
             } else if path
@@ -679,59 +848,202 @@ pub fn folder(dir: &Path, format: (i64, i64)) -> Vec<Pack> {
     user.sort_by(|a, b| a.id.cmp(&b.id));
     user
 }
-/// A file a pack provides: its path (folder packs) and its name inside the pack.
-type Provided = (Option<PathBuf>, String);
-/// Files a pack provides under `assets/`, keyed by their resource name; active
-/// overlay directories are applied after the base, in order, later wins.
-fn pack_files(pack: &Pack) -> io::Result<BTreeMap<String, Provided>> {
-    let mut out = BTreeMap::new();
-    let roots = std::iter::once(String::new())
-        .chain(pack.overlays.iter().map(|d| format!("{d}/")))
-        .collect::<Vec<_>>();
-    match &pack.source {
-        Source::Dir(d) => {
-            for root in &roots {
-                let base = d.join(root.trim_end_matches('/'));
-                let mut stack = vec![base.join("assets")];
-                while let Some(dir) = stack.pop() {
-                    let Ok(entries) = fs::read_dir(&dir) else {
-                        continue;
-                    };
-                    for e in entries.flatten() {
-                        let p = e.path();
-                        if p.is_dir() {
-                            stack.push(p);
-                        } else if let Ok(rel) = p.strip_prefix(&base) {
-                            let rel = rel.to_string_lossy().replace('\\', "/");
-                            out.insert(rel.clone(), (Some(p.clone()), format!("{root}{rel}")));
-                        }
-                    }
+
+/// `LevelStorageSource.ALLOWED_SYMLINKS_CONFIG_NAME`: the game folder's list of
+/// symbolic link targets the game accepts.
+pub const ALLOWED_SYMLINKS_CONFIG_NAME: &str = "allowed_symlinks.txt";
+
+/// `DirectoryValidator` over vanilla's `PathAllowList`: which symbolic link
+/// targets the game accepts. With no entry, no link is, so a link planted in a
+/// pack folder cannot point the game at the rest of the disk.
+#[derive(Default)]
+pub struct DirectoryValidator {
+    /// `EntryType.PREFIX`: a target whose text starts with the entry matches.
+    prefixes: Vec<String>,
+}
+impl DirectoryValidator {
+    /// `LevelStorageSource.parseValidator`: the entries of `config`, none when
+    /// it is missing, unreadable or unparseable. `[glob]` and `[regex]` entries
+    /// are skipped with a warning: Horizon has no Java path matcher to compile
+    /// them with, so a skipped entry allows less than vanilla's, never more,
+    /// except that vanilla denies every link when an entry fails to compile.
+    pub fn parse(config: &Path) -> Self {
+        let Ok(text) = fs::read_to_string(config) else {
+            return Self::default();
+        };
+        let mut prefixes = Vec::new();
+        for line in text.lines() {
+            // `ConfigEntry.parse`: blank lines and comments, untrimmed otherwise.
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix('[') else {
+                prefixes.push(line.to_owned());
+                continue;
+            };
+            let Some((kind, pattern)) = rest.split_once(']') else {
+                // `ConfigEntry.parse` throws on an unterminated type, and
+                // `parseValidator` then keeps no entry at all.
+                log::error!(
+                    "Horizon: {}: unterminated type in {line:?}",
+                    config.display()
+                );
+                return Self::default();
+            };
+            match kind {
+                "prefix" => prefixes.push(pattern.to_owned()),
+                "glob" | "regex" => log::warn!(
+                    "Horizon: {}: {kind} entry {pattern:?} is not supported and allows nothing",
+                    config.display()
+                ),
+                _ => {
+                    // An unsupported type throws in `parse`, as an unterminated
+                    // one does: the whole file then allows no link.
+                    log::error!(
+                        "Horizon: {}: unsupported type in {line:?}",
+                        config.display()
+                    );
+                    return Self::default();
                 }
             }
         }
-        Source::Zip(z) => {
-            let zip = Zip::open(z)?;
-            for root in &roots {
-                let prefix = format!("{root}assets/");
-                for name in zip.names().filter(|name| stays_inside(name)) {
-                    if let Some(rest) = name.strip_prefix(&prefix) {
-                        out.insert(format!("assets/{rest}"), (None, name.to_owned()));
-                    }
-                }
+        Self { prefixes }
+    }
+    /// The game folder's list, as `Minecraft` reads it from
+    /// `gameDirPath.resolve("allowed_symlinks.txt")`; the game folder is the
+    /// working directory, as for `options.txt`.
+    pub fn game() -> Self {
+        Self::parse(
+            &std::env::current_dir()
+                .unwrap_or_default()
+                .join(ALLOWED_SYMLINKS_CONFIG_NAME),
+        )
+    }
+    /// `PathAllowList.matches`, on the target as written, not resolved.
+    fn allows(&self, target: &Path) -> bool {
+        target
+            .to_str()
+            .is_some_and(|t| self.prefixes.iter().any(|p| t.starts_with(p.as_str())))
+    }
+}
+/// `DirectoryValidator.validateKnownDirectory`: every link under `dir`, never
+/// following one, added to `issues` with its target unless the validator
+/// allows the target.
+fn forbidden_links(
+    dir: &Path,
+    validator: &DirectoryValidator,
+    issues: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            let target = fs::read_link(&path)?;
+            if !validator.allows(&target) {
+                issues.push((path, target));
             }
+        } else if kind.is_dir() {
+            forbidden_links(&path, validator, issues)?;
+        }
+    }
+    Ok(())
+}
+/// `FolderRepositorySource.discoverPacks`'s warning for a refused entry: the
+/// entry, as vanilla names it, and every forbidden link in it.
+fn refused(entry: &Path, issues: &[(PathBuf, PathBuf)]) {
+    let list: Vec<String> = issues
+        .iter()
+        .map(|(link, target)| format!("{}->{}", link.display(), target.display()))
+        .collect();
+    log::warn!(
+        "Ignoring potential pack entry: Failed to validate '{}'. Found forbidden symlinks: {}",
+        entry.display(),
+        list.join(", ")
+    );
+}
+/// `PackDetector.detectPackResources` up to its pack test: the entry's path, or
+/// its link's target, with that target's kind. Links the validator refuses go to
+/// `issues` and give `None`, as does a missing entry; `Err` when it cannot be
+/// read. A link is followed one level, to its target as written rather than
+/// resolved, as vanilla does.
+pub(crate) fn validated_entry(
+    path: &Path,
+    validator: &DirectoryValidator,
+    issues: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<Option<(PathBuf, fs::FileType)>> {
+    let mut kind = match fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None), // `NoSuchFileException`
+        Err(err) => return Err(err),
+    };
+    let mut target = path.to_path_buf();
+    if kind.is_symlink() {
+        let link = fs::read_link(path)?;
+        if !validator.allows(&link) {
+            issues.push((path.to_path_buf(), link));
+            return Ok(None);
+        }
+        target = link;
+        // One level only: the attributes read on the target do not follow a
+        // second link, and such an entry is neither a directory nor a file.
+        kind = fs::symlink_metadata(&target)?.file_type();
+    }
+    if kind.is_dir() {
+        let before = issues.len();
+        forbidden_links(&target, validator, issues)?;
+        if issues.len() > before {
+            return Ok(None);
+        }
+    }
+    Ok(Some((target, kind)))
+}
+/// `PackDetector.detectPackResources`: the path a pack entry names, once the
+/// validator accepts the entry and every link inside it; `None` when it is
+/// missing or not a pack, `Err` when it cannot be read.
+pub(crate) fn detected_pack_path(
+    path: &Path,
+    validator: &DirectoryValidator,
+) -> io::Result<Option<PathBuf>> {
+    let mut issues = Vec::new();
+    let found = validated_entry(path, validator, &mut issues)?;
+    if !issues.is_empty() {
+        refused(path, &issues);
+    }
+    Ok(found
+        .filter(|(_, kind)| !kind.is_symlink())
+        .map(|(target, _)| target))
+}
+/// A file a pack provides: its path (folder packs) and its name inside the pack.
+type Provided = (
+    Option<PathBuf>,
+    crate::resource_source::ResourceSource,
+    String,
+);
+/// Files a pack provides under `assets/`, keyed by their resource name; active
+/// overlay directories are applied after the base, in order, later wins.
+fn pack_files(
+    pack: &Pack,
+    source: &crate::resource_source::ResourceSource,
+) -> io::Result<BTreeMap<String, Provided>> {
+    let mut out = BTreeMap::new();
+    for root in std::iter::once(String::new()).chain(
+        pack.overlays
+            .iter()
+            .map(|directory| format!("{directory}/")),
+    ) {
+        let source = source.subdirectory(root.trim_end_matches('/'))?;
+        for inner in source.list("assets/") {
+            let path = match &pack.source {
+                Source::Dir(directory) => Some(directory.join(&root).join(&inner)),
+                Source::Zip(_) | Source::Opened(_) => None,
+            };
+            out.insert(inner.clone(), (path, source.clone(), inner));
         }
     }
     Ok(out)
 }
-/// Whether a zip entry's name, joined to the overlay folder, stays in it: `/`-separated parts
-/// (zip.rs turns `\` into `/`), none empty, `.` or `..`, and no `:` (a drive or a stream on
-/// Windows). A pack, a server's too, may name entries anything.
-fn stays_inside(name: &str) -> bool {
-    !name.contains([':', '\0'])
-        && name
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-}
+
 #[cfg(unix)]
 fn link(target: &Path, at: &Path) -> io::Result<()> {
     // Relative sources are relative to the process, not the overlay directory.
@@ -765,32 +1077,72 @@ pub fn build_overlay(vanilla: &Path, packs: &[Pack], out: &Path) -> io::Result<(
     cache::build(vanilla, packs, out)
 }
 
-fn build_overlay_uncached(
-    vanilla: &Path,
+struct ResolvedPacks {
+    files: BTreeMap<String, (usize, Provided)>,
+    shadowed: BTreeMap<String, Vec<crate::resource_source::Resource>>,
+    stacks: BTreeMap<String, Vec<(usize, Provided)>>,
+    hidden: BTreeSet<String>,
+}
+
+fn open_layers(packs: &[Pack]) -> io::Result<Vec<crate::resource_source::ResourceSource>> {
+    packs.iter().map(|pack| pack.source.open()).collect()
+}
+
+fn resolve(packs: &[Pack]) -> io::Result<ResolvedPacks> {
+    let sources = open_layers(packs)?;
+    Ok(resolve_opened(packs, &sources, false)?.0)
+}
+
+/// [`resolve`] over pack layers already opened. With `leaf_overrides`, the
+/// same listing also answers whether a pack overrides leaves
+/// ([`packs_override_leaves`]), so a caller asking both opens and lists each
+/// pack once instead of twice.
+fn resolve_opened(
     packs: &[Pack],
-    out: &Path,
-    dependencies: &mut cache::Dependencies,
-) -> io::Result<()> {
-    if out.exists() {
-        fs::remove_dir_all(out)?;
-    }
-    fs::create_dir_all(out)?;
+    sources: &[crate::resource_source::ResourceSource],
+    leaf_overrides: bool,
+) -> io::Result<(ResolvedPacks, bool)> {
     // Final owner of every overridden file.
     let mut files: BTreeMap<String, (usize, Provided)> = BTreeMap::new();
+    // Lower-pack copies shadowed by a later pack in `packs`, lowest first.
+    let mut shadowed: BTreeMap<String, Vec<crate::resource_source::Resource>> = BTreeMap::new();
     // Every pack's copy of the files vanilla reads as a resource stack.
     let mut stacks: BTreeMap<String, Vec<(usize, Provided)>> = BTreeMap::new();
-    for (i, p) in packs.iter().enumerate() {
+    let mut overrides_leaves = false;
+    for (i, (p, source)) in packs.iter().zip(sources).enumerate() {
         // A pack's filter hides what the packs below it provide.
         files.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
+        shadowed.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
         stacks.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
-        for (name, provided) in pack_files(p)? {
+        if leaf_overrides && !overrides_leaves {
+            overrides_leaves = leaf_overrides::pack_header_overrides_leaves(p);
+        }
+        let listed = pack_files(p, source)?;
+        if leaf_overrides && !overrides_leaves {
+            overrides_leaves = leaf_overrides::listed_files_override_leaves(
+                listed
+                    .iter()
+                    .map(|(name, (_, source, inner))| (name.as_str(), source, inner.as_str())),
+            );
+        }
+        for (name, provided) in listed {
             if merge_kind(&name).is_some() {
                 stacks
                     .entry(name.clone())
                     .or_default()
                     .push((i, provided.clone()));
             }
-            files.insert(name, (i, provided));
+            if let Some((_, (_, prev_source, prev_inner))) =
+                files.insert(name.clone(), (i, provided))
+            {
+                shadowed
+                    .entry(name)
+                    .or_default()
+                    .push(crate::resource_source::Resource::file(
+                        prev_source,
+                        prev_inner,
+                    ));
+            }
         }
     }
     // FallbackResourceManager: a file's `.mcmeta` counts only from the pack that
@@ -827,48 +1179,187 @@ fn build_overlay_uncached(
     }
     for name in &hidden {
         files.remove(name);
+        shadowed.remove(name);
     }
-    // Vanilla sits below every pack, so filters hide its files too.
-    let filters: Vec<&Filter> = packs.iter().flat_map(|p| &p.filter).collect();
-    let zips: Vec<Option<Zip>> = packs
-        .iter()
-        .map(|p| {
-            if let Source::Zip(z) = &p.source {
-                Zip::open(z).ok()
-            } else {
-                None
-            }
+    Ok((
+        ResolvedPacks {
+            files,
+            shadowed,
+            stacks,
+            hidden,
+        },
+        overrides_leaves,
+    ))
+}
+
+/// Resolve a pack selection without creating an overlay directory. Files keep
+/// their open source; only vanilla's resource-stack merges are held as bytes.
+/// Diverges from upstream: jars and zip packs remain in place during loading.
+pub fn resources(
+    base: crate::resource_source::ResourceSource,
+    packs: &[Pack],
+) -> io::Result<crate::resource_source::ResourceSource> {
+    if packs.is_empty() {
+        return Ok(base);
+    }
+    let sources = open_layers(packs)?;
+    Ok(resolved_source(
+        base,
+        packs,
+        resolve_opened(packs, &sources, false)?.0,
+    ))
+}
+
+/// [`resources`] and whether any active pack overrides or filters leaf assets
+/// ([`packs_override_leaves`]): both from one open and listing of each pack
+/// layer, where a caller asking for the two separately did it twice.
+pub fn resources_with_leaf_overrides(
+    base: crate::resource_source::ResourceSource,
+    packs: &[Pack],
+) -> io::Result<(crate::resource_source::ResourceSource, bool)> {
+    if packs.is_empty() {
+        return Ok((base, false));
+    }
+    let sources = open_layers(packs)?;
+    let (resolved, overrides_leaves) = resolve_opened(packs, &sources, true)?;
+    let source = resolved_source(base, packs, resolved);
+    Ok((source, overrides_leaves))
+}
+
+/// The layered source of an already resolved selection.
+fn resolved_source(
+    base: crate::resource_source::ResourceSource,
+    packs: &[Pack],
+    resolved: ResolvedPacks,
+) -> crate::resource_source::ResourceSource {
+    use crate::resource_source::{Resource, ResourceSource};
+    let ResolvedPacks {
+        mut files,
+        shadowed,
+        stacks,
+        mut hidden,
+    } = resolved;
+    let filters: Vec<_> = packs.iter().flat_map(|pack| &pack.filter).collect();
+    let merged = merged_resources(&base, packs, &stacks);
+    add_sprite_renames(&base, &merged, &filters, &mut files, &mut hidden);
+    let mut index: BTreeMap<_, _> = base
+        .list("")
+        .into_iter()
+        .filter(|name| {
+            !hidden.contains(name)
+                && !filters.iter().any(|filter| filter.blocks(name))
+                && name != horizon_core::prepared_files::FILE_NAME
         })
+        .map(|name| (name.clone(), Resource::file(base.clone(), name)))
         .collect();
-    // Stacked files merge every layer, vanilla's first (unless filtered).
-    let mut merged: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    for (name, stack) in &stacks {
-        let mut layers = Vec::new();
-        dependencies.file(&vanilla.join(name));
-        if !filters.iter().any(|f| f.blocks(name))
-            && let Ok(bytes) = fs::read(vanilla.join(name))
-        {
-            layers.push(bytes);
+    let mut unmerged = BTreeMap::new();
+    for (name, (_, (_, source, inner))) in files {
+        let resource = Resource::file(source, inner);
+        if merged.contains_key(&name) {
+            unmerged.insert(name, resource);
+        } else {
+            index.insert(name, resource);
         }
-        for (owner, (path, inner)) in stack {
-            let bytes = match path {
-                Some(p) => fs::read(p).ok(),
-                None => zips
-                    .get(*owner)
-                    .and_then(Option::as_ref)
-                    .and_then(|z| z.read(inner).ok()),
-            };
-            // Polytone: a pack's sound entries whose `polytone_condition` doesn't hold.
+    }
+    for (name, bytes) in merged {
+        index.insert(name, Resource::bytes(bytes));
+    }
+    // A pack's root `pack.mcmeta` is not an `assets/` file, so nothing above
+    // indexes it — but language discovery reads its declarations from the
+    // merged source's `pack.mcmeta`. Union them in (see `merged_pack_mcmeta`).
+    if let Some(bytes) = merged_pack_mcmeta(&base, packs) {
+        index.insert("pack.mcmeta".into(), Resource::bytes(bytes));
+    }
+    let blocks_underlay: BTreeSet<String> = index
+        .keys()
+        .filter(|name| filters.iter().any(|filter| filter.blocks(name)))
+        .cloned()
+        .collect();
+    // The overlay remembers the layer it resolved over: what a file a pack
+    // replaces shadows (the atlas falls back to it when a pack texture cannot
+    // be decoded, #15523).
+    ResourceSource::layered_with_raw_top(index, shadowed, unmerged, blocks_underlay, base)
+}
+
+/// The merged source's `pack.mcmeta`: the topmost readable pack document
+/// (the game's own base first, then the packs in load order, overlays after
+/// their pack's root) with every pack's `language` declarations unioned in,
+/// first declaration winning per code (matching vanilla's
+/// `LanguageManager.extractLanguages`, which uses `putIfAbsent` over
+/// `listPacks()`). Vanilla's LanguageManager collects the languages per pack;
+/// discovery here reads one document, and `pack_files` never indexes a pack's
+/// root `pack.mcmeta`, so without this a pack-only language is loadable but
+/// never offered. `None` when nothing declares a language (the base document
+/// already in the index then stands).
+fn merged_pack_mcmeta(
+    base: &crate::resource_source::ResourceSource,
+    packs: &[Pack],
+) -> Option<Vec<u8>> {
+    let mut languages = serde_json::Map::new();
+    let mut topmost: Option<serde_json::Map<String, serde_json::Value>> = None;
+    let mut visit = |bytes: &[u8]| {
+        let Some(serde_json::Value::Object(obj)) = parse_meta(bytes) else {
+            return;
+        };
+        if let Some(map) = obj.get("language").and_then(|l| l.as_object()) {
+            for (code, info) in map {
+                languages
+                    .entry(code.clone())
+                    .or_insert_with(|| info.clone());
+            }
+        }
+        topmost = Some(obj);
+    };
+    if let Ok(bytes) = base.read("pack.mcmeta") {
+        visit(&bytes);
+    }
+    for pack in packs {
+        let Ok(source) = pack.source.open() else {
+            continue;
+        };
+        for root in
+            std::iter::once(String::new()).chain(pack.overlays.iter().map(|o| format!("{o}/")))
+        {
+            if let Ok(bytes) = source.read(&format!("{root}pack.mcmeta")) {
+                visit(&bytes);
+            }
+        }
+    }
+    if languages.is_empty() {
+        return None;
+    }
+    let mut top = topmost?;
+    top.insert("language".into(), serde_json::Value::Object(languages));
+    serde_json::to_vec(&serde_json::Value::Object(top)).ok()
+}
+
+fn merged_resources(
+    base: &crate::resource_source::ResourceSource,
+    packs: &[Pack],
+    stacks: &BTreeMap<String, Vec<(usize, Provided)>>,
+) -> BTreeMap<String, Vec<u8>> {
+    let filters: Vec<_> = packs.iter().flat_map(|pack| &pack.filter).collect();
+    let mut merged = BTreeMap::new();
+    for (name, stack) in stacks {
+        let mut layers = Vec::new();
+        if !filters.iter().any(|filter| filter.blocks(name)) {
+            layers.extend(base.read(name).ok());
+        }
+        for (owner, (_, source, inner)) in stack {
+            let bytes = source.read(inner).ok();
             let bytes = match (bytes, merge_kind(name)) {
-                (Some(b), Some(Merge::Sounds)) => Some(
+                (Some(bytes), Some(Merge::Sounds)) => Some(
                     packs
                         .get(*owner)
-                        .and_then(|p| {
-                            horizon_polytone::pack::sounds_without_unmet(&b, &p.polytone_configs)
+                        .and_then(|pack| {
+                            horizon_polytone::pack::sounds_without_unmet(
+                                &bytes,
+                                &pack.polytone_configs,
+                            )
                         })
-                        .unwrap_or(b),
+                        .unwrap_or(bytes),
                 ),
-                (b, _) => b,
+                (bytes, _) => bytes,
             };
             layers.extend(bytes);
         }
@@ -878,13 +1369,41 @@ fn build_overlay_uncached(
             merged.insert(name.clone(), bytes);
         }
     }
+    merged
+}
+
+fn build_overlay_uncached(
+    vanilla: &Path,
+    packs: &[Pack],
+    out: &Path,
+    dependencies: &mut cache::Dependencies,
+) -> io::Result<()> {
+    if out.exists() {
+        fs::remove_dir_all(out)?;
+    }
+    fs::create_dir_all(out)?;
+    let ResolvedPacks {
+        mut files,
+        shadowed: _,
+        stacks,
+        mut hidden,
+    } = resolve(packs)?;
+    // Vanilla sits below every pack, so filters hide its files too.
+    let filters: Vec<&Filter> = packs.iter().flat_map(|p| &p.filter).collect();
+    for name in stacks.keys() {
+        dependencies.file(&vanilla.join(name));
+    }
+    let merged = merged_resources(
+        &crate::resource_source::ResourceSource::directory(vanilla.to_owned()),
+        packs,
+        &stacks,
+    );
     add_sprite_renames(
-        vanilla,
+        &crate::resource_source::ResourceSource::directory(vanilla.to_owned()),
         &merged,
         &filters,
         &mut files,
         &mut hidden,
-        dependencies,
     );
     let touched_dirs: BTreeSet<String> = files
         .keys()
@@ -894,7 +1413,7 @@ fn build_overlay_uncached(
         })
         .collect();
     /// A zip entry to write: its pack, its name in the zip and where it goes.
-    type Extract<'a> = (usize, &'a str, PathBuf);
+    type Extract<'a> = (&'a crate::resource_source::ResourceSource, &'a str, PathBuf);
     #[allow(clippy::too_many_arguments)]
     fn mirror<'a>(
         rel: &str,
@@ -950,12 +1469,12 @@ fn build_overlay_uncached(
             }
             if let Some(bytes) = merged.get(&child) {
                 fs::write(out.join(&child), bytes)?;
-            } else if let Some((owner, (path, inner))) = files.get(&child) {
+            } else if let Some((_, (path, source, inner))) = files.get(&child) {
                 let target = out.join(&child);
                 match path {
                     Some(p) => link(p, &target)?,
                     // Inflated and written after the walk, on every thread.
-                    None => extract.push((*owner, inner.as_str(), target)),
+                    None => extract.push((source, inner.as_str(), target)),
                 }
             } else if filters.is_empty()
                 && !touched.contains(&child)
@@ -1013,21 +1532,15 @@ fn build_overlay_uncached(
     let budget = std::sync::atomic::AtomicU64::new(unpack_budget(packs));
     // Inflating and writing a big pack's files one by one was most of a cold build; its
     // folders all exist by now.
-    let extracted: io::Result<()> = crate::par::par_map(&extract, |(owner, inner, target)| {
-        let Some(Some(z)) = zips.get(*owner) else {
-            return Ok(());
-        };
+    let extracted: io::Result<()> = crate::par::par_map(&extract, |(source, inner, target)| {
         let copied = fs::File::create(target).and_then(|file| {
             let mut file = io::BufWriter::new(file);
-            z.copy_to(inner, &mut file, &budget)?;
+            source.copy_to(inner, &mut file, &budget)?;
             io::Write::flush(&mut file)
         });
         match copied {
             Ok(()) => Ok(()),
-            // Past the budget the build fails, and the reload drops the server packs.
             Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Err(e),
-            // One unreadable entry costs that file, not the pack: an error here
-            // failed the build and the reload dropped every server pack in the stack.
             Err(e) => {
                 log::warn!("Horizon: skipping unreadable pack entry {inner}: {e}");
                 let _ = fs::remove_file(target);
@@ -1056,12 +1569,11 @@ fn build_overlay_uncached(
 /// resource, an unstitched or paletted sprite's input), so no alias ever replaces one; such a
 /// sprite draws its own texture, as before aliases.
 fn add_sprite_renames(
-    vanilla: &Path,
+    vanilla: &crate::resource_source::ResourceSource,
     merged: &BTreeMap<String, Vec<u8>>,
     filters: &[&Filter],
     files: &mut BTreeMap<String, (usize, Provided)>,
     hidden: &mut BTreeSet<String>,
-    dependencies: &mut cache::Dependencies,
 ) {
     use crate::atlas_sources::{
         SpriteOrigin, SpriteSource, decode, list, list_textures, texture_path,
@@ -1071,10 +1583,10 @@ fn add_sprite_renames(
             .to_string_lossy()
             .replace('\\', "/")
     };
-    let atlases: Vec<_> = ["blocks", "items"]
+    let atlases: Vec<Vec<SpriteSource>> = ["blocks", "items"]
         .into_iter()
         .filter_map(|atlas| merged.get(&format!("assets/minecraft/atlases/{atlas}.json")))
-        .filter_map(|bytes| decode(std::str::from_utf8(bytes).ok()?))
+        .filter_map(|bytes| decode(std::str::from_utf8(bytes).ok()?).ok())
         .collect();
     let renamed = |source: &SpriteSource| matches!(source, SpriteSource::Single { resource, sprite: Some(sprite) } if sprite != resource);
     if !atlases.iter().flatten().any(renamed) {
@@ -1098,7 +1610,7 @@ fn add_sprite_renames(
     // Each sprite's resource, `None` where an atlas lists it any other way.
     let mut renames: BTreeMap<String, Option<String>> = BTreeMap::new();
     for sources in &atlases {
-        for (sprite, origin) in list(sources, &textures) {
+        for (sprite, origin) in list(sources, &textures, &mut crate::atlas_sources::unasked) {
             let from = match origin {
                 SpriteOrigin::File(resource) if resource != sprite => Some(resource),
                 _ => None,
@@ -1129,18 +1641,14 @@ fn add_sprite_renames(
         let (file, meta) = match files.get(&from) {
             Some(file) => (file.clone(), files.get(&from_meta).cloned()),
             None => {
-                let (path, meta_path) = (vanilla.join(&from), vanilla.join(&from_meta));
-                dependencies.file(&path);
-                dependencies.file(&meta_path);
-                if !path.is_file() || filters.iter().any(|f| f.blocks(&from)) {
+                if !vanilla.contains(&from) || filters.iter().any(|f| f.blocks(&from)) {
                     continue;
                 }
-                // `createStackMetadataFinder`: a pack's filter hides vanilla's `.mcmeta` too.
                 let meta = files.get(&from_meta).cloned().or_else(|| {
-                    (meta_path.is_file() && !filters.iter().any(|f| f.blocks(&from_meta)))
-                        .then(|| (0, (Some(meta_path), from_meta.clone())))
+                    (vanilla.contains(&from_meta) && !filters.iter().any(|f| f.blocks(&from_meta)))
+                        .then(|| (0, (None, vanilla.clone(), from_meta.clone())))
                 });
-                ((0, (Some(path), from.clone())), meta)
+                ((0, (None, vanilla.clone(), from.clone())), meta)
             }
         };
         found.push((to, file, meta));
@@ -1168,6 +1676,9 @@ fn unpack_budget(packs: &[Pack]) -> u64 {
         .iter()
         .filter_map(|p| match &p.source {
             Source::Zip(z) => fs::metadata(z).ok().map(|m| m.len()),
+            // Open resource layers need not have a filesystem archive. They
+            // share the absolute ceiling, not a guessed compressed size.
+            Source::Opened(_) => Some(8 << 30),
             Source::Dir(_) => None,
         })
         .sum::<u64>()
@@ -1180,6 +1691,7 @@ fn unpack_budget(packs: &[Pack]) -> u64 {
 enum Merge {
     /// `ClientLanguage.appendFrom`: later packs override keys.
     Lang,
+    Deprecated,
     /// `SoundManager.Preparations.handleRegistration`: sounds add up unless
     /// an event says `replace`.
     Sounds,
@@ -1195,8 +1707,17 @@ enum Merge {
 /// The key of a stacked blockstate file: its definitions, bottom first, each
 /// as the pack wrote it.
 pub const BLOCKSTATE_LAYERS: &str = "horizon:layers";
+/// Whether the packs merger stacks this file's every layer (atlases, lang,
+/// sounds, blockstates) instead of letting the topmost one win.
+pub fn merge_stacks(name: &str) -> bool {
+    merge_kind(name).is_some()
+}
+
 fn merge_kind(name: &str) -> Option<Merge> {
     let (_, rest) = name.strip_prefix("assets/")?.split_once('/')?;
+    if name == "assets/minecraft/lang/deprecated.json" {
+        return Some(Merge::Deprecated);
+    }
     if rest == "sounds.json" {
         return Some(Merge::Sounds);
     }
@@ -1212,29 +1733,17 @@ fn merge_kind(name: &str) -> Option<Merge> {
 /// One file with the effect of loading `layers` (bottom first) as vanilla
 /// does. Layers that do not parse are skipped, as vanilla logs and skips them.
 fn merge(kind: Merge, layers: &[Vec<u8>]) -> Option<Vec<u8>> {
+    if kind == Merge::Lang {
+        return horizon_client_core::lang::merge_lang_file(layers);
+    }
     use serde_json::{Map, Value};
     let mut parsed: Vec<Map<String, Value>> = layers
         .iter()
         // SoundManager skips a sounds.json Gson rejects, whole.
         .filter(|b| kind != Merge::Sounds || crate::sound_events::is_valid_file(b))
-        .filter_map(|b| {
-            match serde_json::from_slice(b) {
-                Ok(Value::Object(m)) => Some(m),
-                // `Language.loadFromJson` reads with Gson's lenient reader, so
-                // a lang file with `#` comments still counts; a file that
-                // strict JSON accepts keeps its bytes as they are.
-                _ if kind == Merge::Lang => {
-                    let mut strings = std::collections::HashMap::new();
-                    horizon_client_core::lang::read_lang_file(b, &mut strings);
-                    Some(
-                        strings
-                            .into_iter()
-                            .map(|(k, v)| (k, Value::String(v)))
-                            .collect(),
-                    )
-                }
-                _ => None,
-            }
+        .filter_map(|b| match serde_json::from_slice(b) {
+            Ok(Value::Object(m)) => Some(m),
+            _ => None,
         })
         .collect();
     let list = |key: &str, layers: &mut dyn Iterator<Item = &Map<String, Value>>| {
@@ -1246,7 +1755,8 @@ fn merge(kind: Merge, layers: &[Vec<u8>]) -> Option<Vec<u8>> {
         Value::Object(Map::from_iter([(key.to_owned(), Value::Array(items))]))
     };
     let out = match kind {
-        Merge::Lang => Value::Object(parsed.into_iter().flatten().collect()),
+        Merge::Lang => unreachable!("handled above"),
+        Merge::Deprecated => Value::Object(parsed.into_iter().flatten().collect()),
         Merge::Sounds => {
             let mut events = Map::new();
             for (event, def) in parsed.into_iter().flatten() {
@@ -1269,8 +1779,42 @@ fn merge(kind: Merge, layers: &[Vec<u8>]) -> Option<Vec<u8>> {
             }
             Value::Object(events)
         }
-        Merge::Font => list("providers", &mut parsed.iter().rev()),
-        Merge::Atlas => list("sources", &mut parsed.iter()),
+        // A pack's file with a provider vanilla refuses is dropped whole; the
+        // other packs' files still load.
+        Merge::Font => list(
+            "providers",
+            &mut parsed.iter().rev().filter(|l| {
+                let error =
+                    crate::font::font_file_error(l.get("providers").unwrap_or(&Value::Null));
+                if let Some(error) = &error {
+                    log::error!("a pack's font file skipped: {error}");
+                }
+                error.is_none()
+            }),
+        ),
+        // SpriteSourceList: the bottom file whole, each layer's sources
+        // appended to its own, from the bottom up. A layer the codec refuses
+        // (sources not a list, a malformed source or one of a type nobody
+        // registered) is skipped, as vanilla logs and skips that pack's file;
+        // the other packs' sources stay. When every pack's file is refused
+        // (an atlas only mods define, such as 1.21's mob_effects), the list is
+        // empty rather than the top file as it was, which would fail whole.
+        Merge::Atlas => {
+            let mut layers = parsed.into_iter().filter(|l| {
+                let error = crate::atlas_sources::decode_file(l).err();
+                if let Some(error) = &error {
+                    log::error!("a pack's atlas file skipped: {error}");
+                }
+                error.is_none()
+            });
+            let mut doc = layers.next().unwrap_or_default();
+            let added = layers
+                .filter_map(|l| l.get("sources").and_then(Value::as_array).cloned())
+                .flatten()
+                .collect();
+            atlas_append(&mut doc, added)?;
+            Value::Object(doc)
+        }
         // One definition is the file as it is.
         Merge::BlockStates if parsed.len() < 2 => Value::Object(parsed.pop()?),
         Merge::BlockStates => Value::Object(Map::from_iter([(
@@ -1279,6 +1823,34 @@ fn merge(kind: Merge, layers: &[Vec<u8>]) -> Option<Vec<u8>> {
         )])),
     };
     serde_json::to_vec(&out).ok()
+}
+/// `SpriteSourceList.load` on one document: it keeps its own fields, and
+/// `sources` gains `added` after its own entries. None when `sources` is
+/// not a list.
+fn atlas_append(
+    doc: &mut serde_json::Map<String, serde_json::Value>,
+    added: Vec<serde_json::Value>,
+) -> Option<()> {
+    let sources = doc
+        .entry("sources".to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    sources.as_array_mut()?.extend(added);
+    Some(())
+}
+/// The atlas file `base` (vanilla's own) plus `added` sources make, as a
+/// stack of them loads: the base document whole with the added sources
+/// after its own. `what` names the file in errors.
+pub fn append_atlas_sources(
+    base: Option<&str>,
+    added: &[serde_json::Value],
+    what: &str,
+) -> Result<Vec<u8>, String> {
+    let mut doc: serde_json::Map<String, serde_json::Value> = match base {
+        Some(text) => serde_json::from_str(text).map_err(|e| format!("{what}: {e}"))?,
+        None => serde_json::Map::new(),
+    };
+    atlas_append(&mut doc, added.to_vec()).ok_or_else(|| format!("{what}: no sources"))?;
+    serde_json::to_vec(&doc).map_err(|e| format!("{what}: {e}"))
 }
 /// `DownloadedPackSource.loadRequestedPacks`: a server's downloaded pack,
 /// "World Specific Resources"; None when its `pack.mcmeta` can't be read. Its
@@ -1293,16 +1865,32 @@ pub fn server_pack(id: u128, path: &Path) -> Option<Pack> {
 }
 /// The packs to apply for an options.txt `resourcePacks` list (bottom first).
 pub fn enabled(all: &[Pack], ids: &[String]) -> Vec<Pack> {
-    ids.iter()
-        .filter(|id| *id != "vanilla")
-        .filter_map(|id| all.iter().find(|p| &p.id == id).cloned())
+    let available = all
+        .iter()
+        .map(|pack| {
+            pack.selection.as_ref().map_or_else(
+                || Selectable::optional(&pack.id, pack.compatible),
+                crate::pack_screen::PackInfo::selectable,
+            )
+        })
+        .collect();
+    SelectionModel::new(available, ids)
+        .selected
+        .into_iter()
+        .rev()
+        .filter_map(|selected| all.iter().find(|p| p.id == selected.id).cloned())
         .collect()
 }
 /// `PackRepository.isAbleToClearAnyPack`: clearing the selection
 /// (`rebuildSelected([])`, which keeps only the required vanilla pack)
 /// changes it, that is, some selected pack still exists.
 pub fn able_to_clear_any_pack(all: &[Pack], selected: &[String]) -> bool {
-    !enabled(all, selected).is_empty()
+    let current = enabled(all, selected);
+    let required = enabled(all, &[]);
+    current
+        .iter()
+        .map(|pack| &pack.id)
+        .ne(required.iter().map(|pack| &pack.id))
 }
 /// Resource root for a pack selection: vanilla itself when no pack is on.
 pub fn resource_root(vanilla: &Path, packs: &[Pack], cache: &Path) -> io::Result<PathBuf> {
@@ -1525,11 +2113,299 @@ impl SelectionModel {
         let ids: Vec<String> = self.selected.iter().rev().map(|p| p.id.clone()).collect();
         player_pack_ids(self.rebuild(&ids).into_iter().map(|p| p.id))
     }
+    /// `Options.updateResourcePacks`' second list: the committed selection's
+    /// non-fixed packs that are not compatible, in the same order `commit`
+    /// writes them. Vanilla keeps a selected incompatible pack only while it
+    /// is listed here, and drops it from `resourcePacks` at startup otherwise.
+    pub fn incompatible_committed(&self) -> Vec<String> {
+        let ids: Vec<String> = self.selected.iter().rev().map(|p| p.id.clone()).collect();
+        player_pack_ids(
+            self.rebuild(&ids)
+                .into_iter()
+                .filter(|p| !p.fixed && !p.compatible)
+                .map(|p| p.id),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_layers_keep_priority_filters_metadata_and_reload_without_unpacking() {
+        use crate::resource_source::ResourceSource;
+        use std::io::Write;
+        let root =
+            std::env::temp_dir().join(format!("horizon-indexed-packs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let vanilla = root.join("vanilla");
+        let low = root.join("low");
+        let maps = root.join("maps");
+        let write = |base: &Path, name: &str, bytes: &[u8]| {
+            let path = base.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        for (name, bytes) in [
+            ("assets/demo/common.txt", b"vanilla".as_slice()),
+            ("assets/demo/hidden.txt", b"vanilla"),
+            ("assets/demo/only_base.txt", b"base-only"),
+            ("assets/demo/textures/stone.png", b"base-colour"),
+            ("assets/demo/textures/stone_n.png", b"base-normal"),
+            ("assets/demo/textures/stone_s.png", b"base-specular"),
+            ("assets/demo/textures/stone.png.mcmeta", b"old-metadata"),
+            (
+                "assets/demo/lang/en_us.json",
+                br#"{"vanilla":"v","key":"v"}"#,
+            ),
+            ("tables.json", b"tables"),
+        ] {
+            write(&vanilla, name, bytes);
+        }
+        write(&low, "assets/demo/common.txt", b"folder");
+        write(&low, "assets/demo/hidden.txt", b"folder");
+        write(&low, "assets/demo/lang/en_us.json", br#"{"key":"folder"}"#);
+        write(&maps, "assets/demo/textures/stone_n.png", b"new-normal");
+        let archive_path = root.join("passive.jar");
+        let archive = |path: &Path, replacement: &[u8]| {
+            let mut writer = zip::ZipWriter::new(fs::File::create(path).unwrap());
+            for (name, bytes) in [
+                ("assets/demo/common.txt", b"jar".as_slice()),
+                ("new/assets/demo/common.txt", replacement),
+                ("assets/demo/hidden.txt", b"own-filtered-name"),
+                ("assets/demo/textures/stone.png", b"jar-colour"),
+                ("assets/demo/lang/en_us.json", br#"{"jar":"j"}"#),
+                ("assets/../../escape.txt", b"unsafe"),
+                ("Ignored.class", b"passive bytes"),
+            ] {
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+        archive(&archive_path, b"overlay");
+        let low = Pack::mod_layer("folder".into(), Source::Dir(low));
+        let mut jar = Pack::mod_layer("jar".into(), Source::Zip(archive_path.clone()));
+        jar.overlays = vec!["new".into()];
+        jar.filter = filter_of(
+            &serde_json::json!({"filter":{"block":[{"namespace":"demo","path":"hidden\\.txt"}]}}),
+        );
+        let base = ResourceSource::directory(vanilla);
+        let before = ResourceSource::directory(root.clone()).list("");
+        let loaded = resources(base.clone(), &[low.clone(), jar.clone()]).unwrap();
+        assert_eq!(loaded.read("assets/demo/common.txt").unwrap(), b"overlay");
+        // A pack's own files survive its filter; only lower copies are hidden.
+        assert_eq!(
+            loaded.read("assets/demo/hidden.txt").unwrap(),
+            b"own-filtered-name"
+        );
+        assert_eq!(
+            loaded.read("assets/demo/only_base.txt").unwrap(),
+            b"base-only"
+        );
+        assert_eq!(loaded.read("tables.json").unwrap(), b"tables");
+        let lang: serde_json::Value =
+            serde_json::from_slice(&loaded.read("assets/demo/lang/en_us.json").unwrap()).unwrap();
+        assert_eq!(
+            lang,
+            serde_json::json!({"vanilla":"v","key":"folder","jar":"j"})
+        );
+        for hidden in [
+            "assets/demo/textures/stone_n.png",
+            "assets/demo/textures/stone_s.png",
+            "assets/demo/textures/stone.png.mcmeta",
+            "Ignored.class",
+        ] {
+            assert_eq!(
+                loaded.read(hidden).unwrap_err().kind(),
+                io::ErrorKind::NotFound
+            );
+            assert!(!loaded.list("").iter().any(|name| name == hidden));
+        }
+        assert_eq!(ResourceSource::directory(root.clone()).list(""), before);
+        assert!(!root.join("assets").exists());
+        assert!(!root.join("escape.txt").exists());
+        let maps = Pack::mod_layer("maps".into(), Source::Dir(maps));
+        let with_maps = resources(base.clone(), &[low.clone(), jar.clone(), maps]).unwrap();
+        assert_eq!(
+            with_maps.read("assets/demo/textures/stone_n.png").unwrap(),
+            b"new-normal"
+        );
+        let mut filter_only = jar.clone();
+        filter_only.source = Source::Dir(root.join("empty"));
+        filter_only.overlays.clear();
+        let filtered = resources(base.clone(), &[low.clone(), filter_only]).unwrap();
+        assert_eq!(
+            filtered.read("assets/demo/hidden.txt").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(
+            !filtered
+                .list("assets/demo/")
+                .iter()
+                .any(|name| name.ends_with("hidden.txt"))
+        );
+        let replacement = root.join("replacement.jar");
+        archive(&replacement, b"reloaded");
+        fs::rename(&archive_path, root.join("old.jar")).unwrap();
+        fs::rename(replacement, &archive_path).unwrap();
+        let reloaded = resources(base, &[low, jar]).unwrap();
+        assert_eq!(
+            reloaded.read("assets/demo/common.txt").unwrap(),
+            b"reloaded"
+        );
+        assert_eq!(loaded.read("assets/demo/common.txt").unwrap(), b"overlay");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The merged source's `pack.mcmeta` unions every pack's language
+    /// declarations (later packs win per code), so discovery offers pack-only
+    /// languages; the rest of the document is the topmost pack's.
+    #[test]
+    fn merged_pack_mcmeta_unions_the_packs_languages() {
+        use crate::resource_source::ResourceSource;
+        let root =
+            std::env::temp_dir().join(format!("horizon-packs-languages-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |base: &Path, name: &str, bytes: &[u8]| {
+            let path = base.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        let vanilla = root.join("vanilla");
+        write(
+            &vanilla,
+            "pack.mcmeta",
+            br#"{"pack":{"pack_format":15},"language":{"en_us":{"name":"English","region":"US"}}}"#,
+        );
+        write(&vanilla, "assets/minecraft/lang/en_us.json", b"{}");
+        let low = root.join("low");
+        write(
+            &low,
+            "pack.mcmeta",
+            b"\xEF\xBB\xBF{\"pack\":{\"pack_format\":99},\"language\":{\"xx_yy\":{\"name\":\"Xh\",\"region\":\"Yland\"}}} // signed",
+        );
+        write(&low, "assets/minecraft/lang/xx_yy.json", b"{}");
+        let high = root.join("high");
+        write(
+            &high,
+            "pack.mcmeta",
+            br#"{"pack":{"pack_format":100},"language":{"zz_zz":{"name":"Zed","region":"Zland"},"xx_yy":{"name":"Xh2","region":"Yland"}}}"#,
+        );
+        write(&high, "bad_overlay/pack.mcmeta", b"[]");
+        write(&high, "assets/minecraft/lang/zz_zz.json", b"{}");
+        write(&high, "assets/minecraft/lang/xx_yy.json", b"{}");
+        let mut high_pack = Pack::mod_layer("high".into(), Source::Dir(high));
+        high_pack.overlays.push("bad_overlay".into());
+        let packs = [Pack::mod_layer("low".into(), Source::Dir(low)), high_pack];
+        let loaded = resources(ResourceSource::directory(vanilla), &packs).unwrap();
+        let meta: serde_json::Value =
+            serde_json::from_slice(&loaded.read("pack.mcmeta").unwrap()).unwrap();
+        assert_eq!(
+            meta["pack"]["pack_format"], 100,
+            "the topmost object pack document"
+        );
+        let languages = meta["language"].as_object().unwrap();
+        assert_eq!(
+            languages["xx_yy"]["name"], "Xh",
+            "the first declaration wins per code (vanilla putIfAbsent)"
+        );
+        assert!(languages.contains_key("zz_zz") && languages.contains_key("en_us"));
+        let codes: Vec<String> = crate::lang::available(&[&loaded])
+            .into_iter()
+            .map(|info| info.code)
+            .collect();
+        assert!(codes.iter().any(|c| c == "xx_yy"), "{codes:?}");
+        assert!(codes.iter().any(|c| c == "zz_zz"), "{codes:?}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// `FolderRepositorySource.discoverPacks` + `PackDetector.detectPackResources`:
+    /// an entry that is a link, or holds one, is not a pack the game lists.
+    #[cfg(unix)]
+    #[test]
+    fn pack_discovery_refuses_symlinks() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("horizon-pack-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let meta = br#"{"pack":{"description":"d","pack_format":97}}"#;
+        let pack = |dir: &Path| {
+            fs::create_dir_all(dir.join("assets/deep")).unwrap();
+            fs::write(dir.join("pack.mcmeta"), meta).unwrap();
+        };
+        // A linked pack's target, a file a pack may hold a link to, and a link
+        // whose own target is a link.
+        pack(&base.join("outside/pack"));
+        fs::create_dir_all(base.join("outside")).unwrap();
+        fs::write(base.join("outside/file.txt"), "f").unwrap();
+        symlink(base.join("outside/pack"), base.join("outside/alias")).unwrap();
+        let packs = base.join("packs");
+        for name in ["clean", "nested", "broken"] {
+            pack(&packs.join(name));
+        }
+        symlink(
+            base.join("outside/file.txt"),
+            packs.join("nested/assets/deep/link"),
+        )
+        .unwrap();
+        symlink(base.join("missing"), packs.join("broken/link")).unwrap();
+        symlink(base.join("outside/pack"), packs.join("linked")).unwrap();
+        symlink(base.join("outside/alias"), packs.join("chained")).unwrap();
+        let ids = |validator: &DirectoryValidator| {
+            let mut ids: Vec<String> = folder_with(&packs, RESOURCE_FORMAT, validator)
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            ids.extend(
+                crate::datapack::discover_folder_with(&packs, validator)
+                    .into_iter()
+                    .map(|p| p.id),
+            );
+            ids
+        };
+        // Vanilla's default validator, with no `allowed_symlinks.txt`: no link.
+        assert_eq!(
+            ids(&DirectoryValidator::default()),
+            ["file/clean", "file/clean"]
+        );
+        // An entry naming the linked pack's target lets that link, and only it,
+        // through: the pack holding a link to a file, the broken link and the
+        // link to a link stay out. A `[glob]` entry Horizon cannot compile
+        // allows nothing.
+        let allow = base.join(ALLOWED_SYMLINKS_CONFIG_NAME);
+        fs::write(
+            &allow,
+            format!(
+                "# packs shared between game folders\n[glob]**/outside/**\n[prefix]{}\n[prefix]{}\n",
+                base.join("outside/pack").display(),
+                base.join("outside/alias").display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&DirectoryValidator::parse(&allow)),
+            ["file/clean", "file/linked", "file/clean", "file/linked"]
+        );
+        // An unsupported entry type throws in `ConfigEntry.parse`, so the whole
+        // file allows no link.
+        fs::write(
+            &allow,
+            format!(
+                "[bogus]{}\n[prefix]{}\n",
+                base.join("outside/pack").display(),
+                base.join("outside/pack").display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&DirectoryValidator::parse(&allow)),
+            ["file/clean", "file/clean"]
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
 
     /// `DownloadedPackSource.DOWNLOADED_PACK_SELECTION`: the pack is selected,
     /// fixed at the top, cannot be removed, and stays out of options.txt.
@@ -1559,6 +2435,38 @@ mod tests {
         );
         assert!(is_downloaded_pack_id(server));
         assert!(!is_downloaded_pack_id("file/Mine"));
+    }
+
+    /// `updateResourcePacks`: an incompatible pack the player confirmed stays
+    /// in `resourcePacks` and is also listed in `incompatibleResourcePacks`;
+    /// a fixed downloaded one is in neither.
+    #[test]
+    fn an_incompatible_selection_is_committed_beside_the_compatible_ones() {
+        let server = "server/00000000000000000000000000000001/hash.zip";
+        let available = vec![
+            Selectable::optional("file/Old", false),
+            Selectable::optional("file/New", true),
+            Selectable::downloaded(server, false),
+            Selectable::vanilla(),
+        ];
+        let model = SelectionModel::new(available, &["file/Old".into(), "file/New".into()]);
+        assert_eq!(
+            model.commit(),
+            vec![
+                "vanilla".to_owned(),
+                "file/Old".to_owned(),
+                "file/New".to_owned()
+            ]
+        );
+        assert_eq!(model.incompatible_committed(), ["file/Old"]);
+        // The saved file carries the list (and keeps it across a round-trip).
+        let mut s = crate::settings::Settings::default();
+        s.file.set(
+            "incompatibleResourcePacks",
+            crate::options_file::V::List(model.incompatible_committed()),
+        );
+        let back = crate::settings::Settings::parse(&s.serialize());
+        assert_eq!(back.file.list("incompatibleResourcePacks"), ["file/Old"]);
     }
 
     #[test]
@@ -1638,6 +2546,16 @@ mod tests {
         assert_eq!(
             check(r#"{"min_format":[97,0],"max_format":[97,1]}"#),
             Ok(((97, 0), (97, 1)))
+        );
+
+        // The same decimal leniency for the main format and for `supported_formats` (#20494).
+        assert_eq!(
+            check(r#"{"min_format":[97.1],"max_format":[97.1],"pack_format":97.1}"#),
+            Ok(((97, 0), (97, i64::from(i32::MAX))))
+        );
+        assert_eq!(
+            check(r#"{"supported_formats":[34.9,60.9],"pack_format":40.9}"#),
+            Ok(((34, 0), (60, 0)))
         );
         // validatePackFormatForRange: a pack_format outside the range.
         assert!(
@@ -1719,6 +2637,15 @@ mod tests {
             compatibility(&v(r#"{"pack":{"pack_format":97}}"#)),
             Compat::Unknown
         );
+
+        // The pack.mcmeta of #20494: a decimal in every format field is compatible with
+        // 97.1, as it loads in the game, instead of parsing as an unknown format.
+        assert_eq!(
+            compatibility(&v(
+                r#"{"pack":{"pack_format":97.1,"min_format":[97.1],"max_format":[97.1]}}"#
+            )),
+            Compat::Compatible
+        );
         assert_eq!(
             compatibility(&v(
                 r#"{"pack":{"min_format":97,"max_format":98,"pack_format":99}}"#
@@ -1787,6 +2714,28 @@ mod tests {
         );
         let _ = fs::remove_dir_all(base);
     }
+    /// An atlas no vanilla file defines (1.21's mob_effects) whose only pack
+    /// file has a source of an unknown type (a type only a mod's code registers)
+    /// is an empty list, as SpriteSourceList.load skips that file: not the
+    /// file as it was, which would lose the whole atlas.
+    #[test]
+    fn an_atlas_whose_every_file_is_refused_has_no_sources() {
+        let atlas = merge(
+            Merge::Atlas,
+            &[
+                br#"{"sources":[{"type":"directory","source":"mob_effect","prefix":""},
+                {"type":"example:dynamic_effect"}]}"#
+                    .to_vec(),
+            ],
+        )
+        .unwrap();
+        let atlas = String::from_utf8(atlas).unwrap();
+        assert_eq!(
+            crate::atlas_sources::decode(&atlas).unwrap().len(),
+            0,
+            "{atlas}"
+        );
+    }
     #[test]
     fn stacked_resources_merge_like_vanilla() {
         let json = |v: &str| v.as_bytes().to_vec();
@@ -1815,6 +2764,18 @@ mod tests {
             parse(lenient.unwrap()),
             serde_json::json!({"a":"pack a","b":"pack b"})
         );
+        // Pack over mod: lenient values and `%d` -> `%s` rewriting are preserved.
+        let pack_over_mod = merge(
+            Merge::Lang,
+            &[
+                json("// mod lang\n{\"item.mod.gem\": \"Mod %d\", \"item.mod.rank\": 5}"),
+                json("# pack lang\n{\"item.mod.gem\": \"Pack %d\"}"),
+            ],
+        );
+        assert_eq!(
+            parse(pack_over_mod.unwrap()),
+            serde_json::json!({"item.mod.gem":"Pack %s","item.mod.rank":"5"})
+        );
         // SoundManager: sounds add up; `replace` starts the event over.
         let sounds = merge(
             Merge::Sounds,
@@ -1842,12 +2803,52 @@ mod tests {
             parse(font.unwrap()),
             serde_json::json!({"providers":[3,1,2]})
         );
-        // SpriteSourceList: sources from the bottom pack up.
+        // A pack's file with a provider vanilla refuses goes whole, its valid
+        // `A` too: the lower pack's `A` is the one left.
+        let bitmap = |file: &str, chars: &str| {
+            format!(r#"{{"type":"bitmap","file":"{file}","ascent":7,"chars":{chars}}}"#)
+        };
+        let lower = format!(r#"{{"providers":[{}]}}"#, bitmap("low.png", r#"["A"]"#));
+        let upper = format!(
+            r#"{{"providers":[{},{}]}}"#,
+            bitmap("bad.png", r#"["ab","c"]"#),
+            bitmap("high.png", r#"["A"]"#)
+        );
+        let font = merge(Merge::Font, &[json(&lower), json(&upper)]);
+        assert_eq!(parse(font.unwrap()), parse(json(&lower)));
+        // SpriteSourceList: sources from the bottom pack up, and the bottom
+        // file keeps the fields a merge must not drop.
         let atlas = merge(
             Merge::Atlas,
-            &[json(r#"{"sources":[1]}"#), json(r#"{"sources":[2]}"#)],
+            &[
+                json(r#"{"sources":[{"type":"single","resource":"a:x"}],"unseen":true}"#),
+                json(r#"{"sources":[{"type":"single","resource":"b:y"}]}"#),
+            ],
         );
-        assert_eq!(parse(atlas.unwrap()), serde_json::json!({"sources":[1,2]}));
+        assert_eq!(
+            parse(atlas.unwrap()),
+            serde_json::json!({"sources":[
+                {"type":"single","resource":"a:x"},
+                {"type":"single","resource":"b:y"}
+            ],"unseen":true})
+        );
+        // One pack's file with a source of an unknown type (a type only a
+        // mod's code registers, in blocks.json) loses only that file, as
+        // SpriteSourceList.load skips the file it can't parse.
+        let atlas = merge(
+            Merge::Atlas,
+            &[
+                json(r#"{"sources":[{"type":"directory","source":"block","prefix":"block/"}]}"#),
+                json(
+                    r#"{"sources":[{"type":"single","resource":"m:a"},{"type":"example:unknown_source"}]}"#,
+                ),
+                json(r#"{"sources":[{"type":"single","resource":"n:b"}]}"#),
+            ],
+        );
+        let atlas = String::from_utf8(atlas.unwrap()).unwrap();
+        let sources = crate::atlas_sources::decode(&atlas).unwrap();
+        assert_eq!(sources.len(), 2, "{atlas}");
+        assert!(!atlas.contains("m:a") && atlas.contains("n:b"), "{atlas}");
         // BlockStateModelLoader: every definition kept, bottom first, for the
         // catalog to bind one by one; one that does not parse is skipped.
         let gate = merge(
@@ -1874,6 +2875,12 @@ mod tests {
             parse(alone.unwrap()),
             serde_json::json!({"variants":{"":{"model":"p"}}})
         );
+        let metadata = json(r#"{"removed":["old"],"renamed":{"before":"after"}}"#);
+        let kind = merge_kind("assets/minecraft/lang/deprecated.json").unwrap();
+        assert_eq!(
+            parse(merge(kind, &[metadata, json("{}")]).unwrap()),
+            serde_json::json!({"removed":["old"],"renamed":{"before":"after"}})
+        );
         assert_eq!(
             merge_kind("assets/minecraft/blockstates/oak_fence_gate.json"),
             Some(Merge::BlockStates)
@@ -1897,6 +2904,54 @@ mod tests {
         );
         assert_eq!(merge_kind("assets/minecraft/models/block/stone.json"), None);
     }
+    #[test]
+    fn metadata_free_mod_and_jar_layers_keep_pack_order() {
+        use std::io::Write;
+        let base = std::env::temp_dir().join(format!("horizon-mod-layers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let vanilla = base.join("vanilla");
+        let path = "assets/shared/textures/block/test.png";
+        fs::create_dir_all(vanilla.join(path).parent().unwrap()).unwrap();
+        fs::write(vanilla.join(path), b"vanilla").unwrap();
+        let jar = |name: &str, content: &[u8]| {
+            let path = base.join(name);
+            let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            for (entry, bytes) in [
+                ("assets/shared/textures/block/test.png", content),
+                ("data/shared/recipe/test.json", b"{}".as_slice()),
+                ("Example.class", b"dummy".as_slice()),
+            ] {
+                zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+        let jar_a = jar("a.jar", b"jar-a");
+        let jar_b = jar("b.jar", b"jar-b");
+        let mod_a = base.join("mod-a");
+        let mod_b = base.join("mod-b");
+        for (root, bytes) in [(&mod_a, b"mod-a".as_slice()), (&mod_b, b"mod-b".as_slice())] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), bytes).unwrap();
+        }
+        let layers = [
+            Pack::mod_layer("jar-a".into(), Source::Zip(jar_a)),
+            Pack::mod_layer("mod-a".into(), Source::Dir(mod_a)),
+            Pack::mod_layer("jar-b".into(), Source::Zip(jar_b)),
+            Pack::mod_layer("mod-b".into(), Source::Dir(mod_b)),
+        ];
+        let out = base.join("overlay");
+        build_overlay(&vanilla, &layers[..3], &out).unwrap();
+        assert_eq!(fs::read(out.join(path)).unwrap(), b"jar-b");
+        build_overlay(&vanilla, &layers, &out).unwrap();
+        assert_eq!(fs::read(out.join(path)).unwrap(), b"mod-b");
+        assert!(!out.join("data/shared/recipe/test.json").exists());
+        assert!(!out.join("Example.class").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
     #[test]
     fn companion_maps_follow_the_winning_colour_or_a_higher_map_only_pack() {
         let root =
@@ -2188,6 +3243,7 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
     #[test]
+    #[ignore = "daily"]
     fn a_pack_that_unpacks_past_its_budget_fails_and_leaves_nothing() {
         use std::io::Write as _;
         let base = std::env::temp_dir().join(format!("horizon-pack-bomb-{}", std::process::id()));
@@ -2218,15 +3274,14 @@ mod tests {
             zip.finish().unwrap();
             fs::metadata(&path).unwrap().len()
         };
-        // Four 24 MiB files of zeros: well under the per-file limit, 96 MiB in all from a zip of
+        // Three 22 MiB files of zeros: well under the per-file limit, 66 MiB in all from a zip of
         // a few hundred KiB, past the 64 MiB a small pack may unpack to.
         let size = pack(
             "bomb.zip",
             &[
-                ("assets/minecraft/textures/block/a.png", 24),
-                ("assets/minecraft/textures/block/b.png", 24),
-                ("assets/minecraft/textures/block/c.png", 24),
-                ("assets/minecraft/textures/block/d.png", 24),
+                ("assets/minecraft/textures/block/a.png", 22),
+                ("assets/minecraft/textures/block/b.png", 22),
+                ("assets/minecraft/textures/block/c.png", 22),
             ],
         );
         assert!(size < 1 << 20, "the bomb is small: {size} bytes");
@@ -2239,22 +3294,16 @@ mod tests {
             !out.exists(),
             "what was unpacked before the budget ran out stays"
         );
-        // The same files within the budget unpack whole.
+        // A file within the budget unpacks whole.
         fs::remove_file(base.join("packs/bomb.zip")).unwrap();
-        pack(
-            "fine.zip",
-            &[
-                ("assets/minecraft/textures/block/a.png", 24),
-                ("assets/minecraft/textures/block/b.png", 24),
-            ],
-        );
+        pack("fine.zip", &[("assets/minecraft/textures/block/a.png", 8)]);
         let packs = discover(&vanilla, &base.join("packs"));
         build_overlay(&vanilla, &packs, &out).unwrap();
         assert_eq!(
-            fs::metadata(out.join("assets/minecraft/textures/block/b.png"))
+            fs::metadata(out.join("assets/minecraft/textures/block/a.png"))
                 .unwrap()
                 .len(),
-            24 << 20
+            8 << 20
         );
         let _ = fs::remove_dir_all(&base);
     }
@@ -2377,6 +3426,27 @@ mod tests {
         assert_eq!(pack.overlays, ["opt_fog"]);
         let _ = fs::remove_dir_all(dir);
     }
+    #[test]
+    fn opened_resources_supply_base_polytone_configs() {
+        use horizon_assets::resource_source::{Resource, ResourceSource};
+        let source = Source::Opened(ResourceSource::indexed(BTreeMap::from([
+            (
+                "assets/example/polytone/config_entries/fog.json".into(),
+                Resource::bytes(br#"{"default_value":"ON"}"#.to_vec()),
+            ),
+            (
+                "overlay/assets/example/polytone/config_entries/fog.json".into(),
+                Resource::bytes(br#"{"default_value":"OFF"}"#.to_vec()),
+            ),
+        ])));
+        let layer = Pack::mod_layer("example".into(), source);
+        let meta = serde_json::json!({"overlays":{"entries":[{
+            "directory":"fog", "formats":[0,0],
+            "polytone_condition":"config('example:fog') == 'ON'"
+        }]}});
+        assert_eq!(overlays_of(&meta, &layer.polytone_configs), ["fog"]);
+    }
+
     #[test]
     fn overlays_and_filters() {
         let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();

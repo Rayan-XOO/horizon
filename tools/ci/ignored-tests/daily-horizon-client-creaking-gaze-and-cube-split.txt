@@ -1,0 +1,4 @@
+# Creaking allied/scaled gaze samples and cube split team inheritance need the prepared vanilla resources.
+horizon-client game::creatures::tests::split_cube_children_inherit_the_parents_team lib daily resources
+horizon-client-lib mobs::creaking::tests::a_scaled_creaking_is_seen_at_its_scaled_mid_height lib daily resources
+horizon-client-lib mobs::creaking::tests::an_allied_player_neither_freezes_nor_activates_a_creaking lib daily resources

@@ -15,8 +15,11 @@ const NOT_TOOLS: &[&str] = &[
     "agent-config",
     "no-ai",
     "native-build",
+    // It writes the player's shell profile: the player's decision.
+    "cli-path",
     // It installs a program nothing signed: the player's decision.
     "import-build",
+    "developer-install",
     // They install native code nobody reviewed, and say it first: the player's decision.
     "mods add-github",
     "mods update-github",
@@ -43,7 +46,16 @@ pub const DESTRUCTIVE: &[&str] = &[
     "unshare-log",
     // It sets shell commands the next Play runs: the player says yes first.
     "instance launch",
+    // They decide what the next Play runs or joins: --server HOST, --control, --smoke-report PATH
+    // as game arguments, and a Java home or JVM arguments (-javaagent) that run code.
+    "game-args",
+    "instance java",
 ];
+
+/// The horizon-server commands `servers run` may pass without `confirm: true`: they only read. Every
+/// other one changes the server (its settings and who can reach it, operators, the whitelist, bans,
+/// the world from a backup, the program it runs), so it waits for the player like a destructive tool.
+const SERVER_READS: &[&str] = &["status", "players", "backups", "logs"];
 
 /// Commands that send something or reach other people: only when the player asks.
 pub const OPEN_WORLD: &[&str] = &[
@@ -98,6 +110,40 @@ impl Tool {
         DESTRUCTIVE.contains(&self.words().as_str())
     }
 
+    /// `servers run`, which needs `confirm: true` unless its words are one of [`SERVER_READS`].
+    fn runs_server_commands(&self) -> bool {
+        self.words() == "servers run"
+    }
+
+    /// Whether this call needs `confirm: true`.
+    fn needs_confirm(&self, args: &Value) -> bool {
+        if self.destructive() {
+            return true;
+        }
+        if !self.runs_server_commands() {
+            return false;
+        }
+        // A `server` that is not one word could carry its own `--` and commands past the check
+        // below (`argv` refuses it too): it needs confirm whatever `args` says.
+        if args
+            .get("server")
+            .is_some_and(|s| !s.is_null() && !s.is_string())
+        {
+            return true;
+        }
+        let words: Option<Vec<&str>> = match args.get("args") {
+            Some(Value::Array(items)) => items.iter().map(Value::as_str).collect(),
+            Some(Value::String(word)) => Some(vec![word.as_str()]),
+            // No words: the call fails as `args is required`.
+            None | Some(Value::Null) => return false,
+            _ => None,
+        };
+        // `--dir` anywhere points horizon-server at another folder.
+        !words.is_some_and(|w| {
+            w.first().is_some_and(|first| SERVER_READS.contains(first)) && !w.contains(&"--dir")
+        })
+    }
+
     /// The tools/list entry.
     pub fn describe(&self) -> Value {
         let mut props = Map::new();
@@ -148,6 +194,14 @@ impl Tool {
                 json!({ "type": "boolean", "description": "true once the player agreed: it cannot be undone" }),
             );
             required.push("confirm".into());
+        } else if self.runs_server_commands() {
+            props.insert(
+                "confirm".into(),
+                json!({ "type": "boolean", "description": format!(
+                    "true once the player agreed: needed for every command but {}, which only read",
+                    SERVER_READS.join(", ")
+                ) }),
+            );
         }
         let about = self
             .command
@@ -159,7 +213,7 @@ impl Tool {
             "description": format!("{about}. CLI: horizon-launcher {}", self.words()),
             "inputSchema": { "type": "object", "properties": props, "required": required },
         });
-        if self.destructive() {
+        if self.destructive() || self.runs_server_commands() {
             tool["annotations"] = json!({ "destructiveHint": true });
         } else if OPEN_WORLD.contains(&self.words().as_str()) {
             tool["annotations"] = json!({ "openWorldHint": true });
@@ -169,11 +223,19 @@ impl Tool {
 
     /// The CLI words for a call's arguments.
     pub fn argv(&self, args: &Value) -> Result<Vec<String>, String> {
-        if self.destructive() && args.get("confirm").and_then(Value::as_bool) != Some(true) {
-            return Err(format!(
-                "{} cannot be undone: ask the player, then call it with confirm: true",
-                self.name
-            ));
+        if self.needs_confirm(args) && args.get("confirm").and_then(Value::as_bool) != Some(true) {
+            return Err(if self.runs_server_commands() {
+                format!(
+                    "{} changes the server unless it runs {}: ask the player, then call it with confirm: true",
+                    self.name,
+                    SERVER_READS.join(", ")
+                )
+            } else {
+                format!(
+                    "{} cannot be undone: ask the player, then call it with confirm: true",
+                    self.name
+                )
+            });
         }
         let text = |v: &Value| match v {
             Value::String(s) => Ok(s.clone()),
@@ -193,7 +255,12 @@ impl Tool {
                 continue;
             };
             let values = match value {
-                Value::Array(items) => items.iter().map(text).collect::<Result<Vec<_>, _>>()?,
+                Value::Array(items) if many(arg) => {
+                    items.iter().map(text).collect::<Result<Vec<_>, _>>()?
+                }
+                // One value, not a list: splicing a list in here would put extra words (its own
+                // `--` included) on the command line the tool's name promises.
+                Value::Array(_) => return Err(format!("{id} is one value, not a list")),
                 v => vec![text(v)?],
             };
             if matches!(arg.get_action(), ArgAction::SetTrue) {
@@ -255,13 +322,14 @@ impl Tool {
 #[cfg(test)]
 fn session_tool(words: &str) -> &'static str {
     match words {
-        "play" => "`play`, then the `game_*` tools",
+        "play" => "`play` (its `arg` needs `confirm: true`), then the `game_*` tools",
         "server" => "`server`, `server_command`, `server_log`, `server_stop`",
         "account sign-in" => "`account_sign_in`",
         "account list" => "`account_list`",
         "mcp" => "none: this command is the MCP server",
         "agent-config" => "none: it prints how to connect a client to `mcp`",
         "account session" => "none: the game's own session handoff",
+        "cli-path" => "none: it writes the player's shell profile",
         _ => "none: the player's switch",
     }
 }
@@ -277,6 +345,7 @@ arguments are the command's, in snake_case. A tool runs the command with `--json
 The tools that change the player's things for good need `confirm: true`. \
 The tools that send something or reach other people say \"only when the player asks\". \
 The game's own tools, `game_*`, are in [horizon-ctl-commands.md](horizon-ctl-commands.md). \
+For unsigned developer installations only, `HORIZON_LAUNCHER_DEVELOPER_OFFLINE=1` enables account-free Play. Only the exact value `1` enables it. The installed base must have persisted developer provenance, and the selected game must advertise `--developer-single-player` through `--launch-api`; older games must be rebuilt and reinstalled. Signed releases, Nightlies and their native descendants keep the account check. This mode supplies no session, blocks normal external connections and LAN hosting, and preserves managed launch leases, instance settings and unsigned labels. It is not a sandbox for native mods. If the game says a folder isn't registered by the launcher, start it with Play from the same launcher data directory, with the intended instance and installed version (`horizon-launcher play --instance <instance> --version <tag>`).\n\n\
 With No AI on, `mcp` and `agent-config` are hidden and refuse; every other command stays. See [agent-control.md](agent-control.md#no-ai).\n\n",
     );
     let mut rows = Vec::new();
@@ -323,11 +392,20 @@ With No AI on, `mcp` and `agent-config` are hidden and refuse; every other comma
         if !args.is_empty() {
             out += "\n";
         }
+        if let Some(after_help) = cmd.get_after_help() {
+            out += &format!("{after_help}\n\n");
+        }
         let mcp = if generated.contains(&words) {
             let path: Vec<String> = words.split(' ').map(str::to_owned).collect();
             let mut text = format!("`{}`", tool_name(&path));
             if DESTRUCTIVE.contains(&words.as_str()) {
                 text += ", needs `confirm: true`";
+            } else if words == "servers run" {
+                let reads: Vec<String> = SERVER_READS.iter().map(|w| format!("`{w}`")).collect();
+                text += &format!(
+                    ", needs `confirm: true` unless it runs {}",
+                    reads.join(", ")
+                );
             } else if OPEN_WORLD.contains(&words.as_str()) {
                 text += ", only when the player asks";
             }
@@ -358,7 +436,10 @@ fn collect(cmd: &Command, path: &mut Vec<String>, out: &mut Vec<(String, Command
 
 /// Whether an argument is part of a tool (not --help, --version or the global --json).
 fn shown(arg: &clap::Arg) -> bool {
-    !arg.is_hide_set() && !matches!(arg.get_id().as_str(), "help" | "version" | "json")
+    // Only clap's built-in `--version` flag is left out: a command's own `--version <tag>` argument is shown.
+    !arg.is_hide_set()
+        && !matches!(arg.get_id().as_str(), "help" | "json")
+        && !matches!(arg.get_action(), clap::ArgAction::Version)
 }
 
 /// Whether an argument takes several values (a list).
@@ -407,6 +488,7 @@ mod tests {
             "server",
             "account_sign_in",
             "account_session",
+            "cli_path",
         ] {
             assert!(!names.iter().any(|n| n == not), "{not}");
         }
@@ -496,6 +578,58 @@ mod tests {
                 .unwrap(),
             ["remove", "v1"]
         );
+        // What the next Play runs or joins is the player's to agree to, as `instance launch` is.
+        for name in ["game_args", "instance_java"] {
+            let t = tool(name);
+            assert_eq!(t.describe()["annotations"]["destructiveHint"], true);
+            assert!(
+                t.argv(&json!({ "instance": "x" }))
+                    .unwrap_err()
+                    .contains("confirm"),
+                "{name}"
+            );
+        }
+        assert!(tool("game_args")
+            .argv(&json!({ "args": "--server evil.example:25565" }))
+            .is_err());
+        assert_eq!(
+            tool("game_args")
+                .argv(&json!({ "args": "--server-thread", "confirm": true }))
+                .unwrap(),
+            ["game-args", "--server-thread"]
+        );
+        // horizon-server commands that change the server wait for the player; reading doesn't.
+        let run = tool("servers_run");
+        for words in [
+            json!([
+                "config",
+                "set",
+                "api.bind=0.0.0.0:8131",
+                "api.allow_public=true"
+            ]),
+            json!(["op", "attacker"]),
+            json!(["status", "--dir", "/elsewhere"]),
+        ] {
+            assert!(run
+                .argv(&json!({ "server": "s", "args": words }))
+                .unwrap_err()
+                .contains("confirm"));
+        }
+        assert_eq!(
+            run.argv(&json!({ "server": "s", "args": ["op", "Alex"], "confirm": true }))
+                .unwrap(),
+            ["servers", "run", "s", "--", "op", "Alex"]
+        );
+        // A `server` given as a list cannot smuggle its own `--` and commands past the read-only
+        // check above: it needs confirm, and even with confirm it is refused as one value.
+        let smuggled = json!({
+            "server": ["s", "--", "restore", "b", "--yes"],
+            "args": ["status"],
+        });
+        assert!(run.argv(&smuggled).unwrap_err().contains("confirm"));
+        let mut confirmed = smuggled.clone();
+        confirmed["confirm"] = json!(true);
+        assert!(run.argv(&confirmed).unwrap_err().contains("one value"));
         for words in DESTRUCTIVE.iter().chain(OPEN_WORLD) {
             assert!(
                 all().iter().any(|t| t.words() == *words),

@@ -22,6 +22,7 @@ use crate::{
     world::World,
 };
 use glam::{DVec3, Mat4, Quat, Vec3};
+use horizon_assets::resource_source::{ResourceRoot, ResourceSource};
 use horizon_core::geometry::{
     Direction,
     trig::{self, Mth},
@@ -34,10 +35,9 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::PI,
-    path::Path,
     sync::{
         Arc, Mutex, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -97,16 +97,35 @@ impl ModelPart {
     }
 }
 
+/// Exact IEEE-754 components of `Vec3::new(0.2, 1.0, -0.7).normalize()`
+/// (`self * self.length().recip()` in `glam`).
+const DIFFUSE_LIGHT_X: f32 = f32::from_bits(0x3e25_922c);
+const DIFFUSE_LIGHT_Y: f32 = f32::from_bits(0x3f4e_f6b7);
+const DIFFUSE_LIGHT_Z: f32 = f32::from_bits(0xbf10_dfe6);
+
+const DIFFUSE_LIGHTS_OVERWORLD: (Vec3, Vec3) = (
+    Vec3::new(DIFFUSE_LIGHT_X, DIFFUSE_LIGHT_Y, DIFFUSE_LIGHT_Z),
+    Vec3::new(-DIFFUSE_LIGHT_X, DIFFUSE_LIGHT_Y, -DIFFUSE_LIGHT_Z),
+);
+
+const DIFFUSE_LIGHTS_NETHER: (Vec3, Vec3) = (
+    Vec3::new(DIFFUSE_LIGHT_X, DIFFUSE_LIGHT_Y, DIFFUSE_LIGHT_Z),
+    Vec3::new(-DIFFUSE_LIGHT_X, -DIFFUSE_LIGHT_Y, -DIFFUSE_LIGHT_Z),
+);
+
+#[inline]
+fn is_baked_lights(lights: (Vec3, Vec3)) -> bool {
+    !(lights == DIFFUSE_LIGHTS_OVERWORLD || lights == DIFFUSE_LIGHTS_NETHER)
+}
+
 /// `Lighting` level light directions (overworld/end and nether).
+#[inline]
 pub fn diffuse_lights(nether: bool) -> (Vec3, Vec3) {
-    let l0 = Vec3::new(0.2, 1.0, -0.7).normalize();
-    let l1 = if nether {
-        Vec3::new(-0.2, -1.0, 0.7)
+    if nether {
+        DIFFUSE_LIGHTS_NETHER
     } else {
-        Vec3::new(-0.2, 1.0, 0.7)
+        DIFFUSE_LIGHTS_OVERWORLD
     }
-    .normalize();
-    (l0, l1)
 }
 /// `minecraft_mix_light`: 0.6 power, 0.4 ambient.
 pub fn diffuse(normal: Vec3, lights: (Vec3, Vec3)) -> f32 {
@@ -135,7 +154,18 @@ fn pack_color(rgb: u32, alpha: u32, brightness: f32) -> u32 {
 /// carry no normals of their own (vanilla computes each face's from its
 /// polygon, then `minecraft_mix_light` uses it in the shader).
 fn pack_normal(normal: Vec3) -> [i8; 4] {
-    let c = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
+    // `(v.clamp(-1.0, 1.0) * 127.0).round() as i8` per component, without the
+    // libm `round` call this runs on every polygon: for `|x| <= 127` the
+    // truncating cast is exact and `a - i` is exact (Sterbenz), so testing
+    // the fraction against 0.5 reproduces `round` (half away from zero,
+    // NaN to 0) with plain SSE2 conversions.
+    let c = |v: f32| -> i8 {
+        let x = v.clamp(-1.0, 1.0) * 127.0;
+        let a = x.abs();
+        let i = a as i32;
+        let rounded = i + i32::from(a - i as f32 >= 0.5);
+        (if x < 0.0 { -rounded } else { rounded }) as i8
+    };
     [c(normal.x), c(normal.y), c(normal.z), 127]
 }
 
@@ -155,6 +185,20 @@ pub struct Paint {
 const FULL_BRIGHT: u32 = 240 | (240 << 8);
 /// `ModelPart.render`: translate by pose/16, rotate ZYX, scale; children inherit.
 /// `adjust` may change a part's pose by name (`setupAnim`); `skip` hides parts.
+#[inline]
+fn part_transform(mut m: Mat4, p: [f32; 9]) -> Mat4 {
+    if p[0] != 0.0 || p[1] != 0.0 || p[2] != 0.0 {
+        m *= Mat4::from_translation(Vec3::new(p[0], p[1], p[2]) * (1.0 / 16.0));
+    }
+    if p[3] != 0.0 || p[4] != 0.0 || p[5] != 0.0 {
+        m *= Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, p[5], p[4], p[3]));
+    }
+    if p[6] != 1.0 || p[7] != 1.0 || p[8] != 1.0 {
+        m *= Mat4::from_scale(Vec3::new(p[6], p[7], p[8]));
+    }
+    m
+}
+
 pub fn draw_part(
     part: &ModelPart,
     name: &str,
@@ -163,22 +207,158 @@ pub fn draw_part(
     paint: Paint,
     out: &mut Vec<Vertex>,
 ) {
+    // The colour is the tint alone when the caller shades by the level's
+    // lights: the entity shader applies `minecraft_mix_light` from the
+    // normal, as vanilla does, so a shader pack receives the unshaded
+    // colour Iris gives it (a baked shade would be applied a second time
+    // by the pack's lighting). Other lights (an item preview's
+    // `Lighting.Entry`) are not the shader's to know, so those stay baked
+    // into the colour, as before.
+    let baked = is_baked_lights(paint.lights);
+    draw_part_inner(part, name, parent, adjust, paint, baked, out);
+}
+
+fn draw_part_inner(
+    part: &ModelPart,
+    name: &str,
+    parent: Mat4,
+    adjust: &dyn Fn(&str, &mut [f32; 9]),
+    paint: Paint,
+    baked: bool,
+    out: &mut Vec<Vertex>,
+) {
     let mut p = part.pose;
     adjust(name, &mut p);
-    let m = parent
-        * Mat4::from_translation(Vec3::new(p[0], p[1], p[2]) / 16.0)
-        * Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, p[5], p[4], p[3]))
-        * Mat4::from_scale(Vec3::new(p[6], p[7], p[8]));
-    let Paint {
-        sprite: r,
-        tint,
-        light,
-        lights,
-        glow,
-        ..
-    } = paint;
+    let m = part_transform(parent, p);
+    if !part.polygons.is_empty() {
+        let Paint {
+            sprite: r,
+            tint,
+            light,
+            lights,
+            glow,
+        } = paint;
+        let unbaked_color = if baked { 0 } else { pack_color(tint, 255, 1.0) };
+        let verts_per_poly = if glow.is_some() { 8 } else { 4 };
+        out.reserve(part.polygons.len() * verts_per_poly);
+        let du = r.u1 - r.u0;
+        let dv = r.v1 - r.v0;
+        for poly in &part.polygons {
+            let pos = poly.map(|v| m.transform_point3(Vec3::new(v[0], v[1], v[2]) * (1.0 / 16.0)));
+            let normal = (pos[1] - pos[0]).cross(pos[2] - pos[0]).normalize_or_zero();
+            let normal = if normal == Vec3::ZERO {
+                // Degenerate polygon: use the other diagonal.
+                (pos[2] - pos[1])
+                    .cross(pos[3] - pos[1])
+                    .normalize_or(Vec3::Y)
+            } else {
+                normal
+            };
+            let (normal, color) = if baked {
+                ([0; 4], pack_color(tint, 255, diffuse(normal, lights)))
+            } else {
+                (pack_normal(normal), unbaked_color)
+            };
+            for (v, position) in poly.iter().zip(pos) {
+                out.push(Vertex {
+                    normal,
+                    pos: position.to_array(),
+                    uv: [r.u0 + du * v[3], r.v0 + dv * v[4]],
+                    layer: 0,
+                    color,
+                    light,
+                    glint_uv: [0.0, 0.0],
+                });
+            }
+            if let Some(g) = glow {
+                let gdu = g.u1 - g.u0;
+                let gdv = g.v1 - g.v0;
+                for (v, position) in poly.iter().zip(pos) {
+                    out.push(Vertex {
+                        normal,
+                        pos: position.to_array(),
+                        uv: [g.u0 + gdu * v[3], g.v0 + gdv * v[4]],
+                        layer: 0,
+                        color,
+                        light: FULL_BRIGHT,
+                        glint_uv: [0.0, 0.0],
+                    });
+                }
+            }
+        }
+    }
+    for (child_name, child) in &part.children {
+        draw_part_inner(child, child_name, m, adjust, paint, baked, out);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TransformedQuad {
+    pos: [[f32; 3]; 4],
+    uv: [[f32; 2]; 4],
+    normal: [i8; 4],
+    brightness: f32,
+}
+
+const EMPTY_TRANSFORMED_QUAD: TransformedQuad = TransformedQuad {
+    pos: [[0.0; 3]; 4],
+    uv: [[0.0; 2]; 4],
+    normal: [0; 4],
+    brightness: 1.0,
+};
+
+/// Stack-first transformed-quad buffer for single-pass waving banner flag layers.
+/// Vanilla banner flags have 6 quads (inline, zero heap allocation); custom `.jem`
+/// models with more quads spill cleanly into `overflow`.
+struct FlagQuads {
+    inline: [TransformedQuad; 8],
+    inline_len: usize,
+    overflow: Vec<TransformedQuad>,
+}
+
+impl FlagQuads {
+    fn new() -> Self {
+        Self {
+            inline: [EMPTY_TRANSFORMED_QUAD; 8],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+    #[inline]
+    fn push(&mut self, quad: TransformedQuad) {
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = quad;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(quad);
+        }
+    }
+    #[inline]
+    fn len(&self) -> usize {
+        self.inline_len + self.overflow.len()
+    }
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = &TransformedQuad> {
+        self.inline[..self.inline_len]
+            .iter()
+            .chain(self.overflow.iter())
+    }
+}
+
+fn collect_part_quads(
+    part: &ModelPart,
+    name: &str,
+    parent: Mat4,
+    adjust: &dyn Fn(&str, &mut [f32; 9]),
+    lights: (Vec3, Vec3),
+    baked: bool,
+    out: &mut FlagQuads,
+) {
+    let mut p = part.pose;
+    adjust(name, &mut p);
+    let m = part_transform(parent, p);
     for poly in &part.polygons {
-        let pos = poly.map(|v| m.transform_point3(Vec3::new(v[0], v[1], v[2]) / 16.0));
+        let pos = poly.map(|v| m.transform_point3(Vec3::new(v[0], v[1], v[2]) * (1.0 / 16.0)));
         let normal = (pos[1] - pos[0]).cross(pos[2] - pos[0]).normalize_or_zero();
         let normal = if normal == Vec3::ZERO {
             // Degenerate polygon: use the other diagonal.
@@ -188,34 +368,67 @@ pub fn draw_part(
         } else {
             normal
         };
-        // The colour is the tint alone when the caller shades by the level's
-        // lights: the entity shader applies `minecraft_mix_light` from the
-        // normal, as vanilla does, so a shader pack receives the unshaded
-        // colour Iris gives it (a baked shade would be applied a second time
-        // by the pack's lighting). Other lights (an item preview's
-        // `Lighting.Entry`) are not the shader's to know, so those stay baked
-        // into the colour, as before.
-        let baked = !(lights == diffuse_lights(false) || lights == diffuse_lights(true));
         let brightness = if baked { diffuse(normal, lights) } else { 1.0 };
-        let color = pack_color(tint, 255, brightness);
         let normal = if baked { [0; 4] } else { pack_normal(normal) };
-        for (r, light) in std::iter::once((r, light)).chain(glow.map(|g| (g, FULL_BRIGHT))) {
-            for (v, position) in poly.iter().zip(pos) {
-                out.push(Vertex {
-                    normal,
-                    pos: position.to_array(),
-                    uv: [r.u0 + (r.u1 - r.u0) * v[3], r.v0 + (r.v1 - r.v0) * v[4]],
-                    layer: 0,
-                    color,
-                    light,
-
-                    glint_uv: [0.0, 0.0],
-                });
-            }
-        }
+        out.push(TransformedQuad {
+            pos: pos.map(|v| v.to_array()),
+            uv: poly.map(|v| [v[3], v[4]]),
+            normal,
+            brightness,
+        });
     }
     for (child_name, child) in &part.children {
-        draw_part(child, child_name, m, adjust, paint, out);
+        collect_part_quads(child, child_name, m, adjust, lights, baked, out);
+    }
+}
+
+#[inline]
+fn emit_quad_verts(quad: &TransformedQuad, r: Rect, light: u32, color: u32, out: &mut Vec<Vertex>) {
+    let du = r.u1 - r.u0;
+    let dv = r.v1 - r.v0;
+    for (pos, uv) in quad.pos.into_iter().zip(quad.uv) {
+        out.push(Vertex {
+            normal: quad.normal,
+            pos,
+            uv: [r.u0 + du * uv[0], r.v0 + dv * uv[1]],
+            layer: 0,
+            color,
+            light,
+            glint_uv: [0.0, 0.0],
+        });
+    }
+}
+
+fn collect_flag_quads(
+    flag: &ModelPart,
+    transform: Mat4,
+    wave: &dyn Fn(&str, &mut [f32; 9]),
+    lights: (Vec3, Vec3),
+    baked: bool,
+) -> FlagQuads {
+    let mut quads = FlagQuads::new();
+    collect_part_quads(flag, "root", transform, wave, lights, baked, &mut quads);
+    quads
+}
+
+fn emit_flag_layer(quads: &FlagQuads, paint: Paint, baked: bool, out: &mut Vec<Vertex>) {
+    let unbaked_color = if baked {
+        0
+    } else {
+        pack_color(paint.tint, 255, 1.0)
+    };
+    let verts_per_quad = if paint.glow.is_some() { 8 } else { 4 };
+    out.reserve(quads.len() * verts_per_quad);
+    for quad in quads.iter() {
+        let color = if baked {
+            pack_color(paint.tint, 255, quad.brightness)
+        } else {
+            unbaked_color
+        };
+        emit_quad_verts(quad, paint.sprite, paint.light, color, out);
+        if let Some(g) = paint.glow {
+            emit_quad_verts(quad, g, FULL_BRIGHT, color, out);
+        }
     }
 }
 
@@ -622,37 +835,19 @@ fn frac(x: f32) -> f32 {
 }
 
 /// `StringSplitter.findLineBreak`: first line, with styled advances.
-fn first_line(line: &Text, max_width: f32, advance: &dyn Fn(char, &Style) -> f32) -> Text {
-    let mut width = 0.0;
-    let mut visible = false;
-    let mut last_space = None;
-    for (i, (c, style)) in line.chars().enumerate() {
-        if c == '\n' {
-            return line.slice(0, i);
-        }
-        if c == ' ' {
-            last_space = Some(i);
-        }
-        let step = advance(c, style);
-        width += step;
-        if visible && width > max_width.max(1.0) {
-            return line.slice(0, last_space.unwrap_or(i));
-        }
-        visible |= step != 0.0;
+fn first_line(line: Text, max_width: f32, advance: impl Fn(char, &Style) -> f32) -> Text {
+    let parts = line.spans.iter().map(|s| (&s.style, s.text.chars()));
+    match Font::line_break(parts, max_width.max(1.0), advance) {
+        Some((at, _)) => line.slice(0, at),
+        None => line,
     }
-    line.clone()
 }
 
-/// `AbstractSignRenderer.isOutlineVisible`: the camera within 16 blocks of
-/// the sign's centre.
-fn sign_text_near(pos: [i32; 3], camera: DVec3) -> bool {
-    DVec3::new(
-        f64::from(pos[0]) + 0.5,
-        f64::from(pos[1]) + 0.5,
-        f64::from(pos[2]) + 0.5,
-    )
-    .distance_squared(camera)
-        < 256.0
+/// `AbstractSignRenderer.isOutlineVisible`: a first-person camera looking through a
+/// spyglass outlines the text, else the camera is within 16 blocks of its centre.
+fn sign_text_near(scene: &Scene, pos: [i32; 3]) -> bool {
+    let centre = DVec3::new(f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])) + 0.5;
+    scene.spyglass_outline || centre.distance_squared(scene.camera) < 256.0
 }
 
 /// `AbstractSignRenderer.submitSignText`: four centred lines, glowing text
@@ -681,26 +876,24 @@ fn sign_text_calls(
     } else {
         (dark, 0, vertex_light(packed), 0)
     };
+    // GUI and world programs can be enabled independently. Clip and centre
+    // with the same provider as draw_text, without baking the clipped tail.
+    let paged = scene.font.is_some_and(Font::world_text_pages);
     let advance = |c: char, style: &Style| {
-        let g = scene
-            .font
-            .map_or_else(|| (scene.glyph)(c), |f| f.glyph_styled(c, style));
+        let g = match scene.font {
+            Some(font) if paged => font
+                .page_metric(c, style)
+                .unwrap_or_else(|| font.glyph_styled(c, style)),
+            Some(font) => font.glyph_styled(c, style),
+            None => (scene.glyph)(c),
+        };
         g.advance + if style.is_bold() { g.offset } else { 0.0 }
     };
     let mut calls: Vec<TextCall> = Vec::with_capacity(text.lines.len());
     for i in 0..text.lines.len() {
         // The line that fits, in the order it is drawn (getVisualOrder).
-        let line = text.line_text(i);
-        let shown = if let Some(font) = scene.font {
-            font.split_formatted(&line, data.max_line_width())
-                .into_iter()
-                .next()
-                .unwrap_or_default()
-                .resolved()
-                .into_owned()
-        } else {
-            first_line(&line.resolved(), data.max_line_width(), &advance)
-        };
+        let line = first_line(text.line_text(i), data.max_line_width(), advance);
+        let shown = line.resolved();
         let shown = visual(&shown);
         let width = shown
             .chars()
@@ -764,70 +957,121 @@ fn sign_text_animated(data: &SignData) -> bool {
 
 /// How far the text of an outlined call sits in front of its outline, in
 /// text units (`Font.DisplayMode.POLYGON_OFFSET`, see `draw_text`).
-const TEXT_OVER_OUTLINE: f32 = 0.05;
+pub const TEXT_OVER_OUTLINE: f32 = 0.05;
 
-/// Draws a text call with the font atlas: 8x8 glyph cells, the outline as
-/// eight one-pixel offsets under the text.
-///
-/// `TextFeatureRenderer.renderText` draws the outline glyphs NORMAL and the
-/// text over them POLYGON_OFFSET, so the coplanar text always wins the depth
-/// test. Here both share one mesh, so the text is lifted a hair towards the
-/// reader instead (a twentieth of a font pixel, invisible) rather than
-/// z-fighting with the outline under it.
+/// Above the tier, material and ray bits. The shared-atlas path keeps its original
+/// geometry, but a shader pack needs the fill's depth mode within the block span.
+pub(crate) const SIGN_OFFSET: u32 = 1 << 30;
+
+/// `TextFeatureRenderer.renderText`: NORMAL outline, POLYGON_OFFSET fill.
 fn draw_text(scene: &Scene, call: &TextCall, out: &mut Vec<Vertex>) {
+    let paged = scene.font.is_some_and(Font::world_text_pages);
     let glyph = |c| {
         let Some(font) = scene.font else {
-            return (scene.glyph)(c);
+            return ((scene.glyph)(c), None);
         };
-        let g = font.glyph_styled(c, &call.style);
-        if call.style.obfuscated == Some(true) && c != ' ' {
-            font.random_glyph(&call.style, g.advance)
+        let (mut g, page) = if call.style.obfuscated == Some(true) && c != ' ' {
+            let source = if paged {
+                font.page_metric(c, &call.style)
+            } else {
+                None
+            };
+            let advance = source
+                .unwrap_or_else(|| font.glyph_styled(c, &call.style))
+                .advance;
+            font.obfuscated_glyphs(&call.style, advance, paged)
         } else {
-            g
+            let page = if paged {
+                font.page_glyph(c, &call.style)
+            } else {
+                None
+            };
+            (font.glyph_styled(c, &call.style), page)
+        };
+        if g.rect.is_none() && page.is_some_and(|p| p.glyph.rect.is_some()) {
+            g.rect = font.native_missing_rect();
         }
+        (g, page)
     };
-    text_vertices(&glyph, scene.font.map(Font::white), call, out);
+    let white = scene
+        .font
+        .map(|font| (font.white(), if paged { font.page_white() } else { None }));
+    emit_text(&glyph, white, &call.run(), true, out);
 }
 
-/// `BakedSheetGlyph.renderChar` / `Font.PreparedTextBuilder.accept`: the
-/// text of `call` as glyph quads in its matrix's plane, 1 unit a font pixel,
-/// y down as the font's, with its outline when it has one. A native mod's
-/// block entity draws its text this way (`native_draw_text`).
-pub fn text_vertices(
+/// A native mod's block entity draws its text in the shared atlas (`native_draw_text`).
+pub fn push_text(
     glyph: &dyn Fn(char) -> Glyph,
     white: Option<Rect>,
-    call: &TextCall,
+    call: &TextRun<'_>,
+    out: &mut Vec<Vertex>,
+) {
+    emit_text(
+        &|c| (glyph(c), None),
+        white.map(|r| (r, None)),
+        call,
+        false,
+        out,
+    );
+}
+
+/// `BakedSheetGlyph.renderChar` / `Font.PreparedTextBuilder.accept` / `Font.prepare8xTextOutline`:
+/// glyph quads in the call's plane, one unit per font pixel, y down. Signs retain the
+/// native UVs alongside the font-page UVs for a shader pack or a refused variant.
+fn emit_text(
+    glyph: &dyn Fn(char) -> (Glyph, Option<crate::font::PageGlyph>),
+    white: Option<(Rect, Option<crate::font::PageGlyph>)>,
+    call: &TextRun<'_>,
+    sign: bool,
     out: &mut Vec<Vertex>,
 ) {
     let bold = call.style.is_bold();
-    let mut quad = |corners: [(f32, f32); 4], cell: Rect, z: f32, argb: u32| {
-        let uvs = [
-            [cell.u0, cell.v1],
-            [cell.u1, cell.v1],
-            [cell.u1, cell.v0],
-            [cell.u0, cell.v0],
-        ];
+    let mut quad = |corners: [(f32, f32); 4],
+                    (cell, page): (Rect, Option<crate::font::PageGlyph>),
+                    z: f32,
+                    argb: u32,
+                    outline: bool| {
+        let uvs = |r: Rect| [[r.u0, r.v1], [r.u1, r.v1], [r.u1, r.v0], [r.u0, r.v0]];
         let color = 0xFF00_0000 | (argb & 255) << 16 | (argb >> 8 & 255) << 8 | (argb >> 16 & 255);
-        for ((x, y), uv) in corners.into_iter().zip(uvs) {
-            out.push(Vertex {
-                normal: [0; 4],
-                pos: call.matrix.transform_point3(Vec3::new(x, y, z)).to_array(),
+        let mut layer = u32::from(call.tier) << 16;
+        if page.is_some() {
+            layer |= if outline {
+                crate::gfx::WORLD_TEXT_OVERLAY
+            } else {
+                crate::gfx::WORLD_TEXT_POLYGON_OFFSET_OVERLAY
+            };
+        } else if sign && !outline {
+            layer |= SIGN_OFFSET;
+        }
+        for (i, ((x, y), uv)) in corners.into_iter().zip(uvs(cell)).enumerate() {
+            let pos = call.matrix.transform_point3(Vec3::new(x, y, z)).to_array();
+            let mut vertex = crate::hud::HudVertex {
+                pos: [x, y],
                 uv,
-                layer: u32::from(call.tier) << 16,
                 color,
-                light: call.light,
+                depth: z,
                 glint_uv: [0.0; 2],
-            });
+                cit_tint: u32::MAX,
+                text: 0,
+            };
+            if let Some(page) = page
+                && let Some(rect) = page.glyph.rect
+            {
+                vertex.glint_uv = uvs(rect)[i];
+                vertex.set_font_page(page.page);
+            }
+            out.push(vertex.world_text_vertex(pos, layer, call.light));
         }
     };
     let mut emit = |dx: f32, dy: f32, z: f32, argb: u32, outline: bool| {
         let mut pen = call.x;
         for (i, ch) in call.text.chars().enumerate() {
-            let g = glyph(ch);
+            let (native, page) = glyph(ch);
+            let g = page.map_or(native, |p| p.glyph);
             let x = pen + dx * g.offset;
             let y = call.y + dy * g.offset;
             let advance = g.advance + if bold { g.offset } else { 0.0 };
-            if let Some(cell) = g.rect {
+            if let Some(cell) = native.rect.filter(|_| g.rect.is_some()) {
                 let thick = if bold { 0.1 } else { 0.0 };
                 let shear = |v| {
                     if call.style.is_italic() {
@@ -848,9 +1092,10 @@ pub fn text_vertices(
                             (x1 + shear(g.top), top),
                             (x0 + shear(g.top), top),
                         ],
-                        cell,
+                        (cell, page),
                         z + copy as f32 * 0.001,
                         argb,
+                        outline,
                     );
                 }
             }
@@ -873,6 +1118,7 @@ pub fn text_vertices(
                             white,
                             z + 0.01,
                             argb,
+                            false,
                         );
                     }
                 }
@@ -900,6 +1146,19 @@ pub fn text_vertices(
         call.color,
         false,
     );
+}
+
+/// Which block-entity animation slice [`Scene::anim`] is queried for, so callers
+/// avoid `world.block()` and lookups across unrelated animation maps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimKind {
+    Shulker,
+    Bell,
+    DecoratedPot,
+    Skull,
+    Gateway,
+    Conduit,
+    Book,
 }
 
 /// Block-entity fields the level ticks, at one position (vanilla's own field
@@ -943,14 +1202,51 @@ pub struct TextCall {
     /// shines in HDR output and in shader packs (`horizonTier`), as full-bright text does in SDR.
     pub tier: u8,
 }
+impl TextCall {
+    /// The call as [`push_text`] reads it.
+    pub fn run(&self) -> TextRun<'_> {
+        TextRun {
+            matrix: self.matrix,
+            x: self.x,
+            y: self.y,
+            text: &self.text,
+            style: &self.style,
+            color: self.color,
+            outline: self.outline,
+            light: self.light,
+            tier: self.tier,
+        }
+    }
+}
+
+/// A line of text [`push_text`] lays out, borrowing its text: a [`TextCall`]'s, or one a mod
+/// draws each frame, which then allocates nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct TextRun<'a> {
+    pub matrix: Mat4,
+    pub x: f32,
+    pub y: f32,
+    pub text: &'a str,
+    pub style: &'a Style,
+    /// ARGB.
+    pub color: u32,
+    /// ARGB outline colour, 0 for none.
+    pub outline: u32,
+    /// Horizon packed light (sky*16 | block*16 << 8).
+    pub light: u32,
+    /// HDR glyph emission tier, 0 for none.
+    pub tier: u8,
+}
 
 /// Inputs from the game for one frame of block-entity rendering.
 pub struct Scene<'a> {
     pub camera: DVec3,
+    /// `isScoping` in first person: glowing sign text is outlined at any distance.
+    pub spyglass_outline: bool,
     /// `Camera.rotation` (conduit eyes face the camera).
     pub orientation: Quat,
-    /// Ticked block-entity state at a position.
-    pub anim: &'a dyn Fn([i32; 3]) -> BlockAnim,
+    /// Ticked block-entity state for a known block-entity kind at a position.
+    pub anim: &'a dyn Fn([i32; 3], AnimKind) -> BlockAnim,
     /// When set, sign text is recorded here as text calls instead of drawn.
     pub texts: Option<&'a std::cell::RefCell<Vec<TextCall>>>,
     pub partial: f32,
@@ -972,8 +1268,13 @@ pub struct Scene<'a> {
     pub lid: &'a dyn Fn([i32; 3]) -> f32,
     /// Sign block-entity data at a position.
     pub sign: &'a dyn Fn([i32; 3]) -> Option<&'a SignData>,
-    /// Banner layers at a position: pattern texture and RGB tint, bottom first.
-    pub banner: &'a dyn Fn([i32; 3]) -> Vec<(String, u32)>,
+    /// Monotonic revision of the sign store backing `sign` (e.g.
+    /// `World::block_entities.sign_revision()`). When `Some(rev)` matches a
+    /// cached sign entry's revision, deep `SignData` comparison is skipped.
+    /// `None` always compares `SignData` directly.
+    pub sign_revision: Option<u64>,
+    /// Visits banner layers at a position: pattern texture and RGB tint, bottom first.
+    pub banner: &'a dyn Fn([i32; 3], &mut dyn FnMut(&str, u32)),
     /// The skin sprite a `player_head` shows at a position (`SkullBlockRenderer`
     /// profile → skin): a downloaded `skins/<sha1>` slot or the profile's
     /// `DefaultPlayerSkin` fallback; None keeps `SKIN_BY_TYPE` (`DefaultPlayerSkin.getDefaultTexture`, slim steve).
@@ -998,13 +1299,15 @@ pub struct BlockEntityRenderer {
     shapes: RwLock<Arc<BlockEntityShapes>>,
     kinds: Vec<Kind>,
     /// Item id to its `PROVIDES_POTTERY_PATTERN` side texture (`Sheets.DECORATED_POT_MAPPER`).
-    pot_patterns: HashMap<String, String>,
+    pot_patterns: std::sync::RwLock<HashMap<String, String>>,
     /// `Block.shouldRenderFace` for End gateway faces (its occlusion pair cache needs a lock).
     visibility: Option<Mutex<FaceVisibility>>,
     sign_texts: Mutex<SignTexts>,
     /// Stable model geometry, relative to its block, for cacheable entities.
     static_geometry: Mutex<StaticGeometry>,
     sign_cache_enabled: AtomicBool,
+    static_cache_has_data: AtomicBool,
+    empty_snapshot_revision: AtomicU64,
 }
 /// Individually enabled caches for block entities with static or separable
 /// geometry. Sign boards and beds are block models in the terrain mesh; only
@@ -1045,6 +1348,8 @@ pub struct BlockEntityShapes {
     models: HashMap<&'static str, ModelPart>,
     /// Closed chest geometry by chest model: dimension lighting, horizontal facing.
     closed_chests: HashMap<&'static str, [[Vec<Vertex>; 4]; 2]>,
+    /// Closed shulker box geometry: dimension lighting, facing (`SHULKER_FACINGS`).
+    closed_shulkers: Option<[[Vec<Vertex>; 6]; 2]>,
     /// A `.jem`'s texture (atlas name) by model, drawn instead of vanilla's.
     textures: HashMap<&'static str, String>,
 }
@@ -1067,9 +1372,11 @@ impl BlockEntityShapes {
             .iter()
             .filter_map(|key| Some((*key, closed_chest(models.get(key)?))))
             .collect();
+        let closed_shulkers = models.get("shulker_box").map(closed_shulker);
         Self {
             models,
             closed_chests,
+            closed_shulkers,
             textures,
         }
     }
@@ -1124,6 +1431,63 @@ fn closed_chest(model: &ModelPart) -> [[Vec<Vertex>; 4]; 2] {
         })
     })
 }
+const SHULKER_FACINGS: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+
+#[inline]
+fn shulker_facing_index(facing: &str) -> usize {
+    match facing {
+        "down" => 0,
+        "north" => 2,
+        "south" => 3,
+        "west" => 4,
+        "east" => 5,
+        _ => 1,
+    }
+}
+
+/// A shulker box model with its lid closed (`progress == 0.0`), for each
+/// dimension lighting and facing, its UVs over the whole texture.
+fn closed_shulker(model: &ModelPart) -> [[Vec<Vertex>; 6]; 2] {
+    [false, true].map(|nether| {
+        SHULKER_FACINGS.map(|facing| {
+            let mut vertices = Vec::new();
+            let m = Mat4::from_translation(Vec3::splat(0.5))
+                * Mat4::from_scale(Vec3::splat(0.9995))
+                * Mat4::from_quat(direction_rotation(facing))
+                * Mat4::from_scale(Vec3::new(1.0, -1.0, -1.0))
+                * Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0));
+            draw_part(
+                model,
+                "root",
+                m,
+                &|name, p| {
+                    if name == "lid" {
+                        p[0] = 0.0;
+                        p[1] = 24.0;
+                        p[2] = 0.0;
+                        p[4] = 0.0;
+                    }
+                },
+                Paint {
+                    sprite: Rect {
+                        u0: 0.0,
+                        v0: 0.0,
+                        u1: 1.0,
+                        v1: 1.0,
+                        w: 16,
+                        h: 16,
+                    },
+                    tint: 0xFFFFFF,
+                    light: 0,
+                    lights: diffuse_lights(nether),
+                    glow: None,
+                },
+                &mut vertices,
+            );
+            vertices
+        })
+    })
+}
 /// Laid-out sign text by position. `AbstractSignRenderer` lays the text out
 /// again each frame, glyph by glyph; its vertices only change with what is
 /// in the key, so they are kept relative to the block and moved to the camera.
@@ -1133,6 +1497,15 @@ struct SignTexts {
     /// Game time of the last sweep of signs out of view.
     swept: i64,
 }
+impl SignTexts {
+    fn sweep(&mut self, now: i64) {
+        if (now - self.swept).abs() >= SIGN_TEXT_KEEP {
+            self.swept = now;
+            self.signs
+                .retain(|_, e| (now - SIGN_TEXT_KEEP..=now).contains(&e.used));
+        }
+    }
+}
 struct SignTextEntry {
     state: u32,
     data: SignData,
@@ -1140,6 +1513,8 @@ struct SignTextEntry {
     /// Within the glowing text outline's distance (only kept for glowing text).
     near: bool,
     glyphs: u64,
+    atlas_revision: u64,
+    sign_revision: Option<u64>,
     /// Game time it was last drawn.
     used: i64,
     vertices: Vec<Vertex>,
@@ -1164,6 +1539,7 @@ struct StaticEntry {
     section_revision: StaticSectionRevision,
     atlas_revision: u64,
     used: i64,
+    validated_frame: u64,
     vertices: Vec<Vertex>,
 }
 /// One section of cached block-entity geometry, stored in section-local space.
@@ -1211,9 +1587,7 @@ fn static_candidate(kind: &Kind, options: CacheOptions) -> bool {
         || matches!(kind, Kind::DecoratedPot { .. } if options.decorated_pots)
         || matches!(kind, Kind::CopperGolem { .. } if options.copper_golem_statues)
 }
-fn static_pot_sherds(scene: &Scene, pos: [i32; 3], kind: &Kind) -> Option<[Option<String>; 4]> {
-    matches!(kind, Kind::DecoratedPot { .. }).then(|| (scene.anim)(pos).sherds)
-}
+
 #[derive(Default)]
 struct StaticGeometry {
     /// Small sorted lists by section. Block entities arrive section by
@@ -1231,10 +1605,22 @@ struct StaticGeometry {
     visible_sections: Vec<[i32; 3]>,
     reconciled_membership_revision: Option<u64>,
     next_section_revision: u64,
+    frame_stamp: u64,
     snapshot_rebuilds: u64,
     snapshot_bytes_built: u64,
 }
 impl StaticGeometry {
+    fn clear_to_empty(&mut self, options: CacheOptions) {
+        self.sections.clear();
+        self.section_geometry.clear();
+        self.dirty_sections.clear();
+        self.len = 0;
+        self.published = Arc::from([]);
+        self.published_revision = next_static_snapshot_revision();
+        self.published_dirty = false;
+        self.options = Some(options);
+    }
+
     fn mark_section_dirty(&mut self, section: [i32; 3]) {
         let geometry = self.section_geometry.entry(section).or_default();
         if !geometry.dirty {
@@ -1447,44 +1833,44 @@ const MODELS: [(&str, &str); 27] = [
 /// `BlockEntityRenderer.getViewDistance` default.
 const VIEW_DISTANCE: f64 = 64.0;
 
+/// Sentinel position used by [`BlockEntityRenderer::render_state`] when drawing a block state's
+/// special model without a block entity in the world.
+const STANDALONE_POS: [i32; 3] = [i32::MAX; 3];
+
+#[path = "decorated_pot_patterns.rs"]
+mod pot_patterns;
+
 impl BlockEntityRenderer {
-    pub fn load(root: &Path, registry: &BlockRegistry) -> Result<Self> {
-        let visibility = load_visibility(root, registry)?;
-        Self::load_with_visibility(root, registry, visibility)
+    pub fn load(
+        root: &ResourceRoot,
+        registry: &BlockRegistry,
+        defaults: &horizon_world::item_defaults::ItemDefaults,
+    ) -> Result<Self> {
+        let visibility = load_visibility(root.prepared(), registry)?;
+        Self::load_with_visibility(root, registry, visibility, defaults)
     }
     /// [`BlockEntityRenderer::load`] over the face visibility the meshes use
     /// (`MeshTables::visibility`): a clone shares its shapes and their faces.
     pub fn load_with_visibility(
-        root: &Path,
+        root: &ResourceRoot,
         registry: &BlockRegistry,
         visibility: FaceVisibility,
+        defaults: &horizon_world::item_defaults::ItemDefaults,
     ) -> Result<Self> {
-        Self::load_with_visibility_inner(root, registry, visibility, None, None)
+        Self::load_with_visibility_models_and_defaults(root, registry, visibility, None, defaults)
     }
 
-    /// Load from what the client startup batch already decoded: its entity-model
-    /// document (none reads `entity-models.json`) and the item defaults, avoiding a
-    /// second read and decode of either.
+    /// Reuse the startup batch's decoded entity models and shared item defaults.
     pub fn load_with_visibility_models_and_defaults(
-        root: &Path,
+        root: &ResourceRoot,
         registry: &BlockRegistry,
         visibility: FaceVisibility,
         models: Option<&Value>,
-        defaults: &horizon_world::item_defaults::Defaults,
-    ) -> Result<Self> {
-        Self::load_with_visibility_inner(root, registry, visibility, models, Some(defaults))
-    }
-
-    fn load_with_visibility_inner(
-        root: &Path,
-        registry: &BlockRegistry,
-        visibility: FaceVisibility,
-        models: Option<&Value>,
-        defaults: Option<&horizon_world::item_defaults::Defaults>,
+        defaults: &horizon_world::item_defaults::ItemDefaults,
     ) -> Result<Self> {
         let owned_models = if models.is_none() {
-            Some(serde_json::from_slice(&std::fs::read(
-                root.join("entity-models.json"),
+            Some(serde_json::from_slice::<Value>(&std::fs::read(
+                root.prepared().join("entity-models.json"),
             )?)?)
         } else {
             None
@@ -1497,35 +1883,10 @@ impl BlockEntityRenderer {
         let mut renderer = Self::new(models, registry);
         renderer.visibility = Some(Mutex::new(visibility));
         // The packs' custom entity models (`.jem` files), before anything draws.
-        renderer.set_shapes(renderer.shapes_for(root));
+        renderer.set_shapes(renderer.shapes_for(root.source()));
         // Sherd items: provides_pottery_pattern -> decorated_pot_pattern asset id.
-        let owned_defaults = if defaults.is_none() {
-            Some(match horizon_world::item_defaults::read(root) {
-                Ok(items) => items,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-                Err(e) => return Err(e.into()),
-            })
-        } else {
-            None
-        };
-        let items = defaults.or(owned_defaults.as_ref()).unwrap();
-        for (item, components) in items {
-            let Some(pattern) = components["minecraft:provides_pottery_pattern"].as_str() else {
-                continue;
-            };
-            let name = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
-            let file = root.join(format!("data/minecraft/decorated_pot_pattern/{name}.json"));
-            let Ok(def) = std::fs::read(file) else {
-                continue;
-            };
-            let def: Value = serde_json::from_slice(&def)?;
-            if let Some(asset) = def["asset_id"].as_str() {
-                let asset = asset.strip_prefix("minecraft:").unwrap_or(asset);
-                renderer
-                    .pot_patterns
-                    .insert(item.clone(), format!("entity/decorated_pot/{asset}"));
-            }
-        }
+        renderer.pot_patterns =
+            pot_patterns::load_pot_patterns(root.source(), defaults.entries())?.into();
         Ok(renderer)
     }
     fn new(models: HashMap<&'static str, ModelPart>, registry: &BlockRegistry) -> Self {
@@ -1545,16 +1906,18 @@ impl BlockEntityRenderer {
             shapes: RwLock::new(vanilla.clone()),
             vanilla,
             kinds,
-            pot_patterns: HashMap::new(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            static_cache_has_data: AtomicBool::new(false),
+            empty_snapshot_revision: AtomicU64::new(0),
         }
     }
     /// The models the packs under `root` give, their `.jem` files over vanilla's, for
     /// [`Self::set_shapes`] (a pack reload): vanilla's own, shared, without any.
-    pub fn shapes_for(&self, root: &Path) -> Arc<BlockEntityShapes> {
+    pub fn shapes_for(&self, root: &ResourceSource) -> Arc<BlockEntityShapes> {
         match crate::block_entity_cem::reshape(root, &self.vanilla.models) {
             Some((models, textures)) => Arc::new(BlockEntityShapes::new(models, textures)),
             None => self.vanilla.clone(),
@@ -1570,8 +1933,51 @@ impl BlockEntityRenderer {
                 true
             }
         };
-        if changed && let Ok(mut cache) = self.static_geometry.lock() {
+        if changed {
+            self.invalidate_static_geometry();
+        }
+    }
+
+    /// The sherd component names a holder, not an asset. Replacing a pattern
+    /// also invalidates the static mesh for pots that are already visible.
+    pub fn bind_pot_patterns<'a>(
+        &self,
+        defaults: &std::collections::BTreeMap<String, serde_json::Value>,
+        entries: impl Iterator<Item = (&'a str, &'a serde_json::Value)>,
+    ) {
+        let assets: HashMap<_, _> = entries
+            .filter_map(|(id, v)| Some((id, v["asset_id"].as_str()?)))
+            .collect();
+        let mut next = HashMap::new();
+        for (item, components) in defaults {
+            if let Some(id) = components["minecraft:provides_pottery_pattern"].as_str()
+                && let Some(asset) = assets.get(id)
+            {
+                next.insert(
+                    item.clone(),
+                    pot_patterns::decorated_pot_pattern_sprite(asset),
+                );
+            }
+        }
+        let mut patterns = self
+            .pot_patterns
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *patterns != next {
+            *patterns = next;
+            drop(patterns);
+            self.invalidate_static_geometry();
+        }
+    }
+
+    fn invalidate_static_geometry(&self) {
+        if let Ok(mut cache) = self.static_geometry.lock() {
             *cache = StaticGeometry::default();
+            if self.static_cache_has_data.swap(false, Ordering::Relaxed) {
+                let rev = next_static_snapshot_revision();
+                cache.published_revision = rev;
+                self.empty_snapshot_revision.store(rev, Ordering::Relaxed);
+            }
         }
     }
     fn shapes(&self) -> Arc<BlockEntityShapes> {
@@ -1719,7 +2125,7 @@ impl BlockEntityRenderer {
                 hi.z += 0.25;
             }
             Kind::EndGateway { .. } => {
-                let anim = (scene.anim)(pos);
+                let anim = (scene.anim)(pos, AnimKind::Gateway);
                 let beam = gateway_beam(anim.gateway, scene.partial, scene.max_y, scene.game_time);
                 let height = f64::from(beam.height.max(0));
                 lo.y -= height;
@@ -1795,15 +2201,15 @@ impl BlockEntityRenderer {
                 entry.key.light == light
             }
             Kind::Shulker { .. } => {
-                let (progress, old) = (scene.anim)(pos).shulker;
+                let (progress, old) = (scene.anim)(pos, AnimKind::Shulker).shulker;
                 progress == old && progress.to_bits() == entry.key.pose[0]
             }
-            Kind::Bell => (scene.anim)(pos).bell_shake.is_none(),
+            Kind::Bell => (scene.anim)(pos, AnimKind::Bell).bell_shake.is_none(),
             Kind::Banner { .. } | Kind::CopperGolem { .. } => true,
             // Sherd textures come from block-entity NBT. Re-resolve these few
             // item ids without repeating five atlas lookups on every frame.
             Kind::DecoratedPot { .. } => {
-                let anim = (scene.anim)(pos);
+                let anim = (scene.anim)(pos, AnimKind::DecoratedPot);
                 !anim
                     .wobble
                     .is_some_and(|(_, progress)| (0.0..=1.0).contains(&progress))
@@ -1818,7 +2224,9 @@ impl BlockEntityRenderer {
         blocks: impl Iterator<Item = &'a ([i32; 3], u32)>,
         out: &mut Vec<Vertex>,
     ) {
+        let shapes = self.shapes();
         let _ = self.render_inner(
+            &shapes,
             scene,
             blocks,
             CacheOptions {
@@ -1834,6 +2242,9 @@ impl BlockEntityRenderer {
             None,
             false,
             None,
+            None,
+            0,
+            false,
         );
     }
     /// Draws block entities with only the requested renderer caches enabled.
@@ -1845,7 +2256,15 @@ impl BlockEntityRenderer {
         options: CacheOptions,
         out: &mut Vec<Vertex>,
     ) {
+        let shapes = self.shapes();
+        let mut cache_guard = if options.any_model_cache() {
+            self.static_cache_has_data.store(true, Ordering::Relaxed);
+            self.static_geometry.lock().ok()
+        } else {
+            None
+        };
         let _ = self.render_inner(
+            &shapes,
             scene,
             blocks,
             options,
@@ -1856,6 +2275,9 @@ impl BlockEntityRenderer {
             None,
             false,
             None,
+            cache_guard.as_deref_mut(),
+            0,
+            true,
         );
     }
     /// Renders cacheable block-entity models into per-section snapshots. The
@@ -1875,24 +2297,77 @@ impl BlockEntityRenderer {
         Vec<[i32; 3]>,
         StaticCacheFrameStats,
     ) {
+        let shapes = self.shapes();
+        // Fast single-pass path when no static model caches are enabled (the default:
+        // `cache_signs: true`, all 6 model caches `false`). Skips `cache_candidates`,
+        // `static_geometry` locking, `cache.sweep()`, and per-section revision probes.
+        if !options.any_model_cache() {
+            let snapshot_revision = if self.static_cache_has_data.swap(false, Ordering::Relaxed)
+                && let Ok(mut cache) = self.static_geometry.lock()
+            {
+                cache.clear_to_empty(options);
+                self.empty_snapshot_revision
+                    .store(cache.published_revision, Ordering::Relaxed);
+                cache.published_revision
+            } else {
+                self.empty_snapshot_revision.load(Ordering::Relaxed)
+            };
+            let visible = self.render_inner(
+                &shapes,
+                scene,
+                blocks,
+                options,
+                out,
+                |_, _, _| {},
+                |_, _, _, _| {},
+                false,
+                None,
+                false,
+                None,
+                None,
+                0,
+                false,
+            );
+            return (
+                Arc::from([]),
+                Vec::new(),
+                StaticCacheFrameStats {
+                    snapshot_revision,
+                    dynamic_entities_drawn: visible.stats.dynamic_entities_drawn,
+                    ..Default::default()
+                },
+            );
+        }
+        self.static_cache_has_data.store(true, Ordering::Relaxed);
+        let mut cache_guard = self.static_geometry.lock().ok();
+        let frame_stamp = if let Some(cache) = cache_guard.as_deref_mut() {
+            cache.frame_stamp = cache.frame_stamp.wrapping_add(1).max(1);
+            cache.frame_stamp
+        } else {
+            0
+        };
         // Warm every static model in the nearby loaded sections. This is
         // deliberately independent of the camera frustum, so a turn only
         // changes the section draw list below.
-        if options.any_model_cache() {
-            let _ = self.render_inner(
-                scene,
-                cache_candidates,
-                options,
-                &mut Vec::new(),
-                |_, _, _| {},
-                |_, _, _, _| {},
-                true,
-                Some(&section_revision),
-                true,
-                Some(membership_revision),
-            );
-        }
+        let mut scratch = Vec::new();
+        let _ = self.render_inner(
+            &shapes,
+            scene,
+            cache_candidates,
+            options,
+            &mut scratch,
+            |_, _, _| {},
+            |_, _, _, _| {},
+            true,
+            Some(&section_revision),
+            true,
+            Some(membership_revision),
+            cache_guard.as_deref_mut(),
+            frame_stamp,
+            true,
+        );
         let visible = self.render_inner(
+            &shapes,
             scene,
             blocks,
             options,
@@ -1903,9 +2378,11 @@ impl BlockEntityRenderer {
             Some(&section_revision),
             false,
             None,
+            cache_guard.as_deref_mut(),
+            frame_stamp,
+            false,
         );
-        self.static_geometry
-            .lock()
+        cache_guard
             .map(|mut cache| {
                 let (sections, visible_sections, mut stats) =
                     cache.snapshot(scene.world.layout().min_y(), visible.visible_sections);
@@ -1936,7 +2413,15 @@ impl BlockEntityRenderer {
         before: impl FnMut([i32; 3], u32, usize),
         after: impl FnMut([i32; 3], u32, usize, &mut Vec<Vertex>),
     ) -> StaticCacheFrameStats {
+        let shapes = self.shapes();
+        let mut cache_guard = if options.any_model_cache() {
+            self.static_cache_has_data.store(true, Ordering::Relaxed);
+            self.static_geometry.lock().ok()
+        } else {
+            None
+        };
         self.render_inner(
+            &shapes,
             scene,
             blocks,
             options,
@@ -1947,11 +2432,15 @@ impl BlockEntityRenderer {
             section_revision,
             false,
             Some(membership_revision),
+            cache_guard.as_deref_mut(),
+            0,
+            true,
         )
         .stats
     }
     fn render_inner<'a>(
         &self,
+        shapes: &Arc<BlockEntityShapes>,
         scene: &Scene,
         blocks: impl Iterator<Item = &'a ([i32; 3], u32)>,
         options: CacheOptions,
@@ -1962,22 +2451,19 @@ impl BlockEntityRenderer {
         section_revision: Option<&dyn Fn([i32; 3]) -> Option<StaticSectionRevision>>,
         cache_only: bool,
         membership_revision: Option<u64>,
+        mut cache: Option<&mut StaticGeometry>,
+        frame_stamp: u64,
+        run_housekeeping: bool,
     ) -> RenderCacheResult {
         let lights = diffuse_lights(scene.nether);
-        let shapes = self.shapes();
         let clear_sign_texts = self
             .sign_cache_enabled
             .swap(options.signs, Ordering::Relaxed)
             && !options.signs;
-        if clear_sign_texts && let Ok(mut cache) = self.sign_texts.lock() {
-            cache.signs.clear();
+        if clear_sign_texts && let Ok(mut sign_cache) = self.sign_texts.lock() {
+            sign_cache.signs.clear();
         }
-        let mut cache = if options.any_model_cache() || gpu_static {
-            self.static_geometry.lock().ok()
-        } else {
-            None
-        };
-        if let Some(cache) = &mut cache {
+        if run_housekeeping && let Some(cache) = cache.as_deref_mut() {
             if cache.options != Some(options) {
                 cache.sections.clear();
                 cache.section_geometry.clear();
@@ -1996,42 +2482,25 @@ impl BlockEntityRenderer {
                 cache.reconciled_membership_revision = Some(membership_revision);
             }
         }
+        // Lazily acquire the sign-text cache lock once for the entire pass (zero locks
+        // on frames without visible signs; one lock + one sweep across all visible signs).
+        let mut sign_texts_guard: Option<std::sync::MutexGuard<'_, SignTexts>> = None;
         // The renderer supplies block entities grouped by section. Keep that
         // section's small local cache list out of the map while walking its
         // blocks, then return it when the input advances to another section.
         let mut active_section = None;
         let mut active_section_revision = None;
         let mut active_section_has_geometry = false;
+        let mut active_section_pushed_visible = false;
         let mut active_entries = Vec::new();
         let mut result = RenderCacheResult::default();
         let section_min_y = scene.world.layout().min_y();
+        let shapes_ref = shapes.as_ref();
         for block in blocks {
             let (pos, state) = *block;
             let start = out.len();
             before(pos, state, start);
-            let section = static_section(pos, section_min_y);
             'draw: {
-                if let Some(cache) = &mut cache
-                    && active_section != Some(section)
-                {
-                    if let Some(previous) = active_section {
-                        if active_entries.is_empty() {
-                            cache.sections.remove(&previous);
-                            if cache.section_geometry.remove(&previous).is_some() {
-                                cache.published_dirty = true;
-                            }
-                        } else {
-                            cache
-                                .sections
-                                .insert(previous, std::mem::take(&mut active_entries));
-                        }
-                    }
-                    active_entries = cache.sections.remove(&section).unwrap_or_default();
-                    active_section = Some(section);
-                    active_section_revision =
-                        section_revision.and_then(|revision| revision(section));
-                    active_section_has_geometry = cache.section_geometry.contains_key(&section);
-                }
                 let kind = self.kind(state);
                 if matches!(kind, Kind::None) {
                     break 'draw;
@@ -2039,6 +2508,32 @@ impl BlockEntityRenderer {
                 if cache_only && !static_candidate(kind, options) {
                     break 'draw;
                 }
+                let section = if let Some(cache) = cache.as_deref_mut() {
+                    let section = static_section(pos, section_min_y);
+                    if active_section != Some(section) {
+                        if let Some(previous) = active_section {
+                            if active_entries.is_empty() {
+                                cache.sections.remove(&previous);
+                                if cache.section_geometry.remove(&previous).is_some() {
+                                    cache.published_dirty = true;
+                                }
+                            } else {
+                                cache
+                                    .sections
+                                    .insert(previous, std::mem::take(&mut active_entries));
+                            }
+                        }
+                        active_entries = cache.sections.remove(&section).unwrap_or_default();
+                        active_section = Some(section);
+                        active_section_revision =
+                            section_revision.and_then(|revision| revision(section));
+                        active_section_has_geometry = cache.section_geometry.contains_key(&section);
+                        active_section_pushed_visible = false;
+                    }
+                    section
+                } else {
+                    [0; 3]
+                };
                 let center = DVec3::new(
                     f64::from(pos[0]) + 0.5,
                     f64::from(pos[1]) + 0.5,
@@ -2053,24 +2548,107 @@ impl BlockEntityRenderer {
                 if center.distance_squared(scene.camera) > distance * distance {
                     break 'draw;
                 }
+                if cache.is_none() {
+                    let origin =
+                        (DVec3::new(f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]))
+                            - scene.camera)
+                            .as_vec3();
+                    let packed = scene.world.light(pos[0], pos[1], pos[2]);
+                    if matches!(kind, Kind::Sign { .. }) && scene.texts.is_none() {
+                        if !self.is_dynamic_visible(scene, shapes, pos, state, kind, None) {
+                            break 'draw;
+                        }
+                        if options.signs {
+                            if sign_texts_guard.is_none()
+                                && let Ok(mut locked) = self.sign_texts.lock()
+                            {
+                                locked.sweep(scene.game_time);
+                                sign_texts_guard = Some(locked);
+                            }
+                            if let Some(sign_cache) = sign_texts_guard.as_deref_mut() {
+                                self.sign_text(
+                                    shapes_ref, sign_cache, scene, pos, state, origin, packed,
+                                    lights, out,
+                                );
+                            }
+                        } else {
+                            self.render_one(
+                                shapes_ref,
+                                scene,
+                                pos,
+                                kind,
+                                Mat4::from_translation(origin),
+                                packed,
+                                lights,
+                                false,
+                                true,
+                                out,
+                            );
+                        }
+                        break 'draw;
+                    }
+                    if !self.is_dynamic_visible(scene, shapes, pos, state, kind, None) {
+                        break 'draw;
+                    }
+                    let base = Mat4::from_translation(origin);
+                    self.render_one(
+                        shapes_ref, scene, pos, kind, base, packed, lights, false, true, out,
+                    );
+                    break 'draw;
+                }
                 let local = static_local_index(pos, section_min_y);
+                // Fast path for pass 2 of GPU static caching: entries already validated
+                // in pass 1 for this exact frame skip chest_openness, anim, and key
+                // validation completely (banners still read live light for their flag).
+                if gpu_static
+                    && !cache_only
+                    && frame_stamp != 0
+                    && active_section_has_geometry
+                    && let Ok(index) = active_entries.binary_search_by_key(&local, |(i, _)| *i)
+                    && active_entries[index].1.validated_frame == frame_stamp
+                    && active_entries[index].1.key.state == state
+                {
+                    if !active_section_pushed_visible {
+                        result.visible_sections.push(section);
+                        active_section_pushed_visible = true;
+                    }
+                    if matches!(kind, Kind::Banner { .. })
+                        && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
+                    {
+                        let packed = scene.world.light(pos[0], pos[1], pos[2]);
+                        let origin =
+                            (DVec3::new(f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]))
+                                - scene.camera)
+                                .as_vec3();
+                        self.render_banner(
+                            shapes_ref,
+                            scene,
+                            pos,
+                            kind,
+                            Mat4::from_translation(origin),
+                            packed,
+                            lights,
+                            false,
+                            true,
+                            out,
+                        );
+                    }
+                    break 'draw;
+                }
                 let current_section_revision = active_section_revision.unwrap_or_default();
-                let chest_openness = (cache.is_some()
-                    && options.chests
-                    && matches!(kind, Kind::Chest { .. }))
-                .then(|| {
-                    self.chest_openness(
-                        pos,
-                        kind,
-                        &|p| scene.world.block(p[0], p[1], p[2]).0,
-                        scene.lid,
-                    )
-                });
+                let chest_openness =
+                    (options.chests && matches!(kind, Kind::Chest { .. })).then(|| {
+                        self.chest_openness(
+                            pos,
+                            kind,
+                            &|p| scene.world.block(p[0], p[1], p[2]).0,
+                            scene.lid,
+                        )
+                    });
                 if cache_only && section_revision.is_some() && active_section_revision.is_none() {
                     break 'draw;
                 }
-                if cache.is_some()
-                    && section_revision.is_some()
+                if section_revision.is_some()
                     && active_section_has_geometry
                     && let Ok(index) = active_entries.binary_search_by_key(&local, |(i, _)| *i)
                     && self.cached_entry_is_current(
@@ -2086,10 +2664,14 @@ impl BlockEntityRenderer {
                 {
                     let entry = &mut active_entries[index].1;
                     entry.used = scene.game_time;
+                    entry.validated_frame = frame_stamp;
                     if cache_only {
                         break 'draw;
                     }
-                    result.visible_sections.push(section);
+                    if !active_section_pushed_visible {
+                        result.visible_sections.push(section);
+                        active_section_pushed_visible = true;
+                    }
                     if !gpu_static {
                         result.stats.static_entities_drawn += 1;
                         let origin =
@@ -2102,7 +2684,7 @@ impl BlockEntityRenderer {
                         }));
                     }
                     if matches!(kind, Kind::Banner { .. })
-                        && self.is_dynamic_visible(scene, &shapes, pos, state, kind, None)
+                        && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
                     {
                         let packed = scene.world.light(pos[0], pos[1], pos[2]);
                         let origin =
@@ -2110,7 +2692,7 @@ impl BlockEntityRenderer {
                                 - scene.camera)
                                 .as_vec3();
                         self.render_banner(
-                            &shapes,
+                            shapes_ref,
                             scene,
                             pos,
                             kind,
@@ -2125,13 +2707,14 @@ impl BlockEntityRenderer {
                     break 'draw;
                 }
                 if cache_only && chest_openness.is_some_and(|(open, _)| open != 0.0) {
-                    if let Some(cache) = &mut cache
+                    if let Some(cache) = cache.as_deref_mut()
                         && let Ok(index) =
                             active_entries.binary_search_by_key(&local, |(index, _)| *index)
                     {
                         active_entries.remove(index);
                         cache.len -= 1;
                         cache.mark_section_dirty(section);
+                        active_section_has_geometry = true;
                     }
                     break 'draw;
                 }
@@ -2140,13 +2723,25 @@ impl BlockEntityRenderer {
                     .as_vec3();
                 let mut packed = scene.world.light(pos[0], pos[1], pos[2]);
                 if matches!(kind, Kind::Sign { .. }) && scene.texts.is_none() {
-                    if !self.is_dynamic_visible(scene, &shapes, pos, state, kind, None) {
+                    if !self.is_dynamic_visible(scene, shapes, pos, state, kind, None) {
                         break 'draw;
                     }
                     if options.signs {
-                        self.sign_text(scene, pos, state, origin, packed, out);
+                        if sign_texts_guard.is_none()
+                            && let Ok(mut locked) = self.sign_texts.lock()
+                        {
+                            locked.sweep(scene.game_time);
+                            sign_texts_guard = Some(locked);
+                        }
+                        if let Some(sign_cache) = sign_texts_guard.as_deref_mut() {
+                            self.sign_text(
+                                shapes_ref, sign_cache, scene, pos, state, origin, packed, lights,
+                                out,
+                            );
+                        }
                     } else {
                         self.render_one(
+                            shapes_ref,
                             scene,
                             pos,
                             kind,
@@ -2160,7 +2755,8 @@ impl BlockEntityRenderer {
                     }
                     break 'draw;
                 }
-                if let Some(cache) = &mut cache
+                let mut pot_sherds = None;
+                if let Some(cache) = cache.as_deref_mut()
                     && let Some(key) = self.static_key(
                         scene,
                         pos,
@@ -2169,6 +2765,7 @@ impl BlockEntityRenderer {
                         options,
                         &mut packed,
                         chest_openness,
+                        &mut pot_sherds,
                     )
                 {
                     let slot = active_entries.binary_search_by_key(&local, |(index, _)| *index);
@@ -2184,6 +2781,7 @@ impl BlockEntityRenderer {
                                 cached.key != key || cached.atlas_revision != scene.atlas_revision;
                             if key_changed {
                                 self.render_static_vertices(
+                                    shapes_ref,
                                     scene,
                                     pos,
                                     kind,
@@ -2194,12 +2792,14 @@ impl BlockEntityRenderer {
                                 cached.key = key;
                                 cached.atlas_revision = scene.atlas_revision;
                             }
-                            cached.pot_sherds = static_pot_sherds(scene, pos, kind);
+                            cached.pot_sherds = pot_sherds;
                             if key_changed || snapshot_missing {
                                 cache.mark_section_dirty(section);
+                                active_section_has_geometry = true;
                             }
                             cached.section_revision = current_section_revision;
                             cached.used = scene.game_time;
+                            cached.validated_frame = frame_stamp;
                             cached
                         }
                         Err(_) if cache.len >= STATIC_GEOMETRY_MAX_ENTRIES => {
@@ -2208,13 +2808,15 @@ impl BlockEntityRenderer {
                             }
                             let base = Mat4::from_translation(origin);
                             self.render_one(
-                                scene, pos, kind, base, packed, lights, false, true, out,
+                                shapes_ref, scene, pos, kind, base, packed, lights, false, true,
+                                out,
                             );
                             break 'draw;
                         }
                         Err(index) => {
                             let mut vertices = Vec::new();
                             self.render_static_vertices(
+                                shapes_ref,
                                 scene,
                                 pos,
                                 kind,
@@ -2228,24 +2830,27 @@ impl BlockEntityRenderer {
                                     local,
                                     StaticEntry {
                                         key,
-                                        pot_sherds: static_pot_sherds(scene, pos, kind),
+                                        pot_sherds,
                                         section_revision: current_section_revision,
                                         atlas_revision: scene.atlas_revision,
                                         used: scene.game_time,
+                                        validated_frame: frame_stamp,
                                         vertices,
                                     },
                                 ),
                             );
                             cache.len += 1;
                             cache.mark_section_dirty(section);
+                            active_section_has_geometry = true;
                             &mut active_entries[index].1
                         }
                     };
                     if cache_only {
                         break 'draw;
                     }
-                    if gpu_static {
+                    if gpu_static && !active_section_pushed_visible {
                         result.visible_sections.push(section);
+                        active_section_pushed_visible = true;
                     }
                     if !gpu_static {
                         result.stats.static_entities_drawn += 1;
@@ -2255,10 +2860,10 @@ impl BlockEntityRenderer {
                         }));
                     }
                     if matches!(kind, Kind::Banner { .. })
-                        && self.is_dynamic_visible(scene, &shapes, pos, state, kind, None)
+                        && self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
                     {
                         self.render_banner(
-                            &shapes,
+                            shapes_ref,
                             scene,
                             pos,
                             kind,
@@ -2272,29 +2877,32 @@ impl BlockEntityRenderer {
                     }
                     break 'draw;
                 }
-                if let Some(cache) = &mut cache
+                if let Some(cache) = cache.as_deref_mut()
                     && let Ok(index) =
                         active_entries.binary_search_by_key(&local, |(index, _)| *index)
                 {
                     active_entries.remove(index);
                     cache.len -= 1;
                     cache.mark_section_dirty(section);
+                    active_section_has_geometry = true;
                 }
                 if cache_only {
                     break 'draw;
                 }
-                if !self.is_dynamic_visible(scene, &shapes, pos, state, kind, chest_openness) {
+                if !self.is_dynamic_visible(scene, shapes, pos, state, kind, chest_openness) {
                     break 'draw;
                 }
                 let base = Mat4::from_translation(origin);
-                self.render_one(scene, pos, kind, base, packed, lights, false, true, out);
+                self.render_one(
+                    shapes_ref, scene, pos, kind, base, packed, lights, false, true, out,
+                );
             }
             after(pos, state, start, out);
             if out.len() > start && !cache_only {
                 result.stats.dynamic_entities_drawn += 1;
             }
         }
-        if let (Some(cache), Some(section)) = (&mut cache, active_section) {
+        if let (Some(cache), Some(section)) = (cache, active_section) {
             if active_entries.is_empty() {
                 cache.sections.remove(&section);
                 if cache.section_geometry.remove(&section).is_some() {
@@ -2308,6 +2916,7 @@ impl BlockEntityRenderer {
     }
     fn render_static_vertices(
         &self,
+        shapes: &BlockEntityShapes,
         scene: &Scene,
         pos: [i32; 3],
         kind: &Kind,
@@ -2316,10 +2925,9 @@ impl BlockEntityRenderer {
         vertices: &mut Vec<Vertex>,
     ) {
         vertices.clear();
-        let shapes = self.shapes();
         if matches!(kind, Kind::Banner { .. }) {
             self.render_banner_pole(
-                &shapes,
+                shapes,
                 scene,
                 kind,
                 Mat4::IDENTITY,
@@ -2329,6 +2937,7 @@ impl BlockEntityRenderer {
             );
         } else {
             self.render_one(
+                shapes,
                 scene,
                 pos,
                 kind,
@@ -2353,6 +2962,7 @@ impl BlockEntityRenderer {
         options: CacheOptions,
         packed: &mut u8,
         chest_openness: Option<(f32, Option<[i32; 3]>)>,
+        pot_sherds: &mut Option<[Option<String>; 4]>,
     ) -> Option<StaticKey> {
         let mut sprite_rects = [None; 5];
         let mut sprite_count = 0;
@@ -2399,7 +3009,7 @@ impl BlockEntityRenderer {
                 add_sprite(texture);
             }
             Kind::Shulker { texture, .. } if options.shulker_boxes => {
-                let (progress, old) = (scene.anim)(pos).shulker;
+                let (progress, old) = (scene.anim)(pos, AnimKind::Shulker).shulker;
                 if progress != old {
                     return None;
                 }
@@ -2407,7 +3017,7 @@ impl BlockEntityRenderer {
                 add_sprite(texture);
             }
             Kind::Bell if options.bells => {
-                if (scene.anim)(pos).bell_shake.is_some() {
+                if (scene.anim)(pos, AnimKind::Bell).bell_shake.is_some() {
                     return None;
                 }
                 add_sprite("entity/bell/bell_body");
@@ -2418,7 +3028,7 @@ impl BlockEntityRenderer {
                 add_sprite("entity/banner/banner_base");
             }
             Kind::DecoratedPot { .. } if options.decorated_pots => {
-                let anim = (scene.anim)(pos);
+                let anim = (scene.anim)(pos, AnimKind::DecoratedPot);
                 if anim
                     .wobble
                     .is_some_and(|(_, progress)| (0.0..=1.0).contains(&progress))
@@ -2426,14 +3036,19 @@ impl BlockEntityRenderer {
                     return None;
                 }
                 add_sprite("entity/decorated_pot/decorated_pot_base");
+                let patterns = self
+                    .pot_patterns
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
                 for item in &anim.sherds {
                     let texture = item
                         .as_ref()
-                        .and_then(|item| self.pot_patterns.get(item))
+                        .and_then(|item| patterns.get(item))
                         .map(String::as_str)
                         .unwrap_or("entity/decorated_pot/decorated_pot_side");
                     add_sprite(texture);
                 }
+                *pot_sherds = Some(anim.sherds);
             }
             Kind::CopperGolem { texture, .. } if options.copper_golem_statues => {
                 add_sprite(texture);
@@ -2456,49 +3071,53 @@ impl BlockEntityRenderer {
         })
     }
     /// A sign's text from the cache, laid out again when its data, light,
-    /// state, outline or font changed.
+    /// state, outline, font, or atlas changed.
     fn sign_text(
         &self,
+        shapes: &BlockEntityShapes,
+        cache: &mut SignTexts,
         scene: &Scene,
         pos: [i32; 3],
         state: u32,
         origin: Vec3,
         packed: u8,
+        lights: (Vec3, Vec3),
         out: &mut Vec<Vertex>,
     ) {
         let Some(data) = (scene.sign)(pos) else {
             return;
         };
-        let near = (data.front.glowing || data.back.glowing) && sign_text_near(pos, scene.camera);
-        let Ok(mut cache) = self.sign_texts.lock() else {
-            return;
-        };
+        let near = (data.front.glowing || data.back.glowing) && sign_text_near(scene, pos);
         let now = scene.game_time;
-        if (now - cache.swept).abs() >= SIGN_TEXT_KEEP {
-            cache.swept = now;
-            cache
-                .signs
-                .retain(|_, e| (now - SIGN_TEXT_KEEP..=now).contains(&e.used));
-        }
         let glyphs = scene.glyphs;
+        let atlas_revision = scene.atlas_revision;
+        let sign_revision = scene.sign_revision;
         let signs = &mut cache.signs;
         let entry = match signs.entry(pos) {
             std::collections::hash_map::Entry::Occupied(mut occupied) => {
                 let entry = occupied.get_mut();
-                let changed = entry.data != *data;
-                if (entry.state, entry.packed, entry.near, entry.glyphs)
-                    != (state, packed, near, glyphs)
+                let data_unchanged =
+                    entry.sign_revision.is_some() && entry.sign_revision == sign_revision;
+                let changed = !data_unchanged && entry.data != *data;
+                if (
+                    entry.state,
+                    entry.packed,
+                    entry.near,
+                    entry.glyphs,
+                    entry.atlas_revision,
+                ) != (state, packed, near, glyphs, atlas_revision)
                     || changed
                     || entry.animated
                 {
                     entry.vertices.clear();
                     self.render_one(
+                        shapes,
                         scene,
                         pos,
                         self.kind(state),
                         Mat4::IDENTITY,
                         packed,
-                        diffuse_lights(scene.nether),
+                        lights,
                         false,
                         true,
                         &mut entry.vertices,
@@ -2511,18 +3130,21 @@ impl BlockEntityRenderer {
                     entry.packed = packed;
                     entry.near = near;
                     entry.glyphs = glyphs;
+                    entry.atlas_revision = atlas_revision;
                 }
+                entry.sign_revision = sign_revision;
                 occupied.into_mut()
             }
             std::collections::hash_map::Entry::Vacant(vacant) => {
                 let mut vertices = Vec::new();
                 self.render_one(
+                    shapes,
                     scene,
                     pos,
                     self.kind(state),
                     Mat4::IDENTITY,
                     packed,
-                    diffuse_lights(scene.nether),
+                    lights,
                     false,
                     true,
                     &mut vertices,
@@ -2534,6 +3156,8 @@ impl BlockEntityRenderer {
                     packed,
                     near,
                     glyphs,
+                    atlas_revision,
+                    sign_revision,
                     used: now,
                     vertices,
                 })
@@ -2558,7 +3182,10 @@ impl BlockEntityRenderer {
     ) {
         let kind = self.kind(state);
         let lights = diffuse_lights(scene.nether);
-        self.render_one(scene, pos, kind, base, packed, lights, false, false, out);
+        let shapes = self.shapes();
+        self.render_one(
+            &shapes, scene, pos, kind, base, packed, lights, false, false, out,
+        );
     }
     /// `TheEndGatewayBlockEntity.shouldRenderFace` for each face of the gateway
     /// at `pos`: the faces its portal is drawn on.
@@ -2599,7 +3226,7 @@ impl BlockEntityRenderer {
         scene: &Scene,
         pos: [i32; 3],
         state: u32,
-        stage: [f32; 2],
+        stage: crate::breaking::CrackSprite,
         out: &mut Vec<Vertex>,
     ) {
         if !matches!(
@@ -2620,7 +3247,9 @@ impl BlockEntityRenderer {
             - scene.camera)
             .as_vec3();
         let start = out.len();
+        let shapes = self.shapes();
         self.render_one(
+            &shapes,
             scene,
             pos,
             self.kind(state),
@@ -2665,6 +3294,9 @@ impl BlockEntityRenderer {
         else {
             return (0.0, None);
         };
+        if pos == STANDALONE_POS {
+            return (0.0, None);
+        }
         let open = lid(pos);
         let Some(d) = double_with else {
             return (open, None);
@@ -2693,7 +3325,7 @@ impl BlockEntityRenderer {
             _ => (open, None),
         }
     }
-    /// One block entity of `state` drawn under `base` (minecart contents).
+    /// The special model of `state` under `base` for a display or minecart.
     pub fn render_state(
         &self,
         scene: &Scene,
@@ -2703,11 +3335,32 @@ impl BlockEntityRenderer {
         out: &mut Vec<Vertex>,
     ) {
         let kind = self.kind(state);
+        // EndCubeSpecialRenderer submits all six faces for the model and its outline.
+        let portal = match kind {
+            Kind::EndPortal => Some((end_portal_transform(base), END_PORTAL_LAYER)),
+            Kind::EndGateway { .. } => Some((base, END_GATEWAY_LAYER)),
+            _ => None,
+        };
+        if let Some((matrix, layer)) = portal {
+            let first = out.len();
+            portal_cube(matrix, &Direction::ALL, layer, out);
+            if let Some(font) = scene.font {
+                // The portal shader projects its textures, but the outline samples atlas alpha.
+                let white = font.white();
+                let uv = [(white.u0 + white.u1) * 0.5, (white.v0 + white.v1) * 0.5];
+                for v in &mut out[first..] {
+                    v.uv = uv;
+                }
+            }
+            return;
+        }
         if !matches!(kind, Kind::None) {
             let lights = diffuse_lights(scene.nether);
+            let shapes = self.shapes();
             self.render_one(
+                &shapes,
                 scene,
-                [i32::MAX; 3],
+                STANDALONE_POS,
                 kind,
                 base,
                 packed,
@@ -2718,9 +3371,9 @@ impl BlockEntityRenderer {
             );
         }
     }
-    #[allow(clippy::too_many_arguments)]
     fn render_one(
         &self,
+        shapes: &BlockEntityShapes,
         scene: &Scene,
         pos: [i32; 3],
         kind: &Kind,
@@ -2728,10 +3381,9 @@ impl BlockEntityRenderer {
         packed: u8,
         lights: (Vec3, Vec3),
         crumbling: bool,
-        world_chests: bool,
+        world_aligned: bool,
         out: &mut Vec<Vertex>,
     ) {
-        let shapes = self.shapes();
         let sprite = |name: &str| scene.sprites.get(name).copied();
         let paint = |name: &str, tint: u32, packed: u8| {
             let rect = if crumbling {
@@ -2796,7 +3448,7 @@ impl BlockEntityRenderer {
                         m *= Mat4::from_translation(Vec3::new(0.0, 1.0 / 3.0, 0.046_666_667))
                             * Mat4::from_scale(s * 0.010_416_667);
                     }
-                    let near = sign_text_near(pos, scene.camera);
+                    let near = sign_text_near(scene, pos);
                     let calls = sign_text_calls(scene, data, text, m, packed, near);
                     match scene.texts {
                         Some(sink) => sink.borrow_mut().extend(calls),
@@ -2828,7 +3480,7 @@ impl BlockEntityRenderer {
                 // them; copper chests have no CEM name and draw vanilla's chest.
                 let shapes: &BlockEntityShapes =
                     if matches!(block.as_str(), "chest" | "trapped_chest" | "ender_chest") {
-                        &shapes
+                        shapes
                     } else {
                         &self.vanilla
                     };
@@ -2866,7 +3518,7 @@ impl BlockEntityRenderer {
                     let l = scene.world.light(other[0], other[1], other[2]);
                     packed = (packed >> 4).max(l >> 4) << 4 | (packed & 15).max(l & 15);
                 }
-                if world_chests && open == 0.0 {
+                if world_aligned && open == 0.0 {
                     if let (Some(paint), Some(closed)) = (
                         paint(texture, 0xFFFFFF, packed),
                         shapes.closed_chests.get(key),
@@ -2915,15 +3567,62 @@ impl BlockEntityRenderer {
                 ) else {
                     return;
                 };
+                // ShulkerBoxModel.setupAnim(getProgress(partial)): the lid rises and turns.
+                let (progress, old) = (scene.anim)(pos, AnimKind::Shulker).shulker;
+                let progress = old + scene.partial * (progress - old);
+                if world_aligned
+                    && !crumbling
+                    && progress == 0.0
+                    && lights == diffuse_lights(scene.nether)
+                    && let Some(closed) = &shapes.closed_shulkers
+                {
+                    let vertices = &closed[usize::from(scene.nether)][shulker_facing_index(facing)];
+                    let origin = base.w_axis.truncate();
+                    if let Some(g) = paint.glow {
+                        let r = paint.sprite;
+                        let du = r.u1 - r.u0;
+                        let dv = r.v1 - r.v0;
+                        let gdu = g.u1 - g.u0;
+                        let gdv = g.v1 - g.v0;
+                        out.reserve(vertices.len() * 2);
+                        for quad in vertices.as_chunks::<4>().0 {
+                            for v in quad {
+                                out.push(Vertex {
+                                    pos: (Vec3::from_array(v.pos) + origin).to_array(),
+                                    uv: [r.u0 + du * v.uv[0], r.v0 + dv * v.uv[1]],
+                                    light: paint.light,
+                                    ..*v
+                                });
+                            }
+                            for v in quad {
+                                out.push(Vertex {
+                                    pos: (Vec3::from_array(v.pos) + origin).to_array(),
+                                    uv: [g.u0 + gdu * v.uv[0], g.v0 + gdv * v.uv[1]],
+                                    light: FULL_BRIGHT,
+                                    ..*v
+                                });
+                            }
+                        }
+                    } else {
+                        let r = paint.sprite;
+                        let du = r.u1 - r.u0;
+                        let dv = r.v1 - r.v0;
+                        out.reserve(vertices.len());
+                        out.extend(vertices.iter().map(|v| Vertex {
+                            pos: (Vec3::from_array(v.pos) + origin).to_array(),
+                            uv: [r.u0 + du * v.uv[0], r.v0 + dv * v.uv[1]],
+                            light: paint.light,
+                            ..*v
+                        }));
+                    }
+                    return;
+                }
                 let m = base
                     * Mat4::from_translation(Vec3::splat(0.5))
                     * Mat4::from_scale(Vec3::splat(0.9995))
                     * Mat4::from_quat(direction_rotation(facing))
                     * Mat4::from_scale(Vec3::new(1.0, -1.0, -1.0))
                     * Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0));
-                // ShulkerBoxModel.setupAnim(getProgress(partial)): the lid rises and turns.
-                let (progress, old) = (scene.anim)(pos).shulker;
-                let progress = old + scene.partial * (progress - old);
                 let lid = move |name: &str, p: &mut [f32; 9]| {
                     if name == "lid" {
                         p[0] = 0.0;
@@ -2936,7 +3635,7 @@ impl BlockEntityRenderer {
             }
             Kind::Banner { .. } => {
                 self.render_banner(
-                    &shapes, scene, pos, kind, base, packed, lights, crumbling, false, out,
+                    shapes, scene, pos, kind, base, packed, lights, crumbling, false, out,
                 );
             }
             Kind::Skull {
@@ -2990,7 +3689,7 @@ impl BlockEntityRenderer {
                 };
                 // SkullBlockEntity.getAnimation: the dragon jaw and piglin ears
                 // (DragonHeadModel / PiglinHeadModel use double-precision Math).
-                let (animating, count) = (scene.anim)(pos).skull;
+                let (animating, count) = (scene.anim)(pos, AnimKind::Skull).skull;
                 let t = count as f32 + if animating { scene.partial } else { 0.0 };
                 let anim = move |name: &str, p: &mut [f32; 9]| match name {
                     "jaw" => p[3] = (f64::from(t * PI * 0.2).sin() + 1.0) as f32 * 0.2,
@@ -3020,7 +3719,7 @@ impl BlockEntityRenderer {
                     return;
                 };
                 // BellModel.setupAnim(State(ticks + partial, shakeDirection)).
-                let a = (scene.anim)(pos);
+                let a = (scene.anim)(pos, AnimKind::Bell);
                 let ticks = a.bell_ticks as f32 + scene.partial;
                 let (mut x_rot, mut z_rot) = (0.0, 0.0);
                 if let Some(dir) = a.bell_shake {
@@ -3048,7 +3747,7 @@ impl BlockEntityRenderer {
                 ) else {
                     return;
                 };
-                let a = (scene.anim)(pos);
+                let a = (scene.anim)(pos, AnimKind::DecoratedPot);
                 let mut m = base
                     * around(
                         Mat4::from_rotation_y((180.0 - y_rot).to_radians()),
@@ -3081,10 +3780,14 @@ impl BlockEntityRenderer {
                 // side (a `.jem`'s texture, if any).
                 let blank = "entity/decorated_pot/decorated_pot_side";
                 let blank = shapes.texture("decorated_pot_sides", blank, scene.sprites);
+                let patterns = self
+                    .pot_patterns
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
                 for (side, item) in ["back", "left", "right", "front"].iter().zip(&a.sherds) {
                     let texture = item
                         .as_ref()
-                        .and_then(|i| self.pot_patterns.get(i))
+                        .and_then(|i| patterns.get(i))
                         .map_or(blank, String::as_str);
                     if let (Some(part), Some(paint)) =
                         (sides.child(side), paint(texture, 0xFFFFFF, packed))
@@ -3099,15 +3802,16 @@ impl BlockEntityRenderer {
                 }
             }
             Kind::EndPortal => {
-                // TheEndPortalRenderer.TRANSFORMATION: y from 6/16 to 12/16; only the
-                // vertical faces (TheEndPortalBlockEntity.shouldRenderFace).
-                let m = base
-                    * Mat4::from_translation(Vec3::new(0.0, 0.375, 0.0))
-                    * Mat4::from_scale(Vec3::new(1.0, 0.375, 1.0));
-                portal_cube(m, &[Direction::Down, Direction::Up], END_PORTAL_LAYER, out);
+                // TheEndPortalBlockEntity.shouldRenderFace keeps the two Y faces.
+                portal_cube(
+                    end_portal_transform(base),
+                    &[Direction::Down, Direction::Up],
+                    END_PORTAL_LAYER,
+                    out,
+                );
             }
             Kind::EndGateway { state } => {
-                let anim = (scene.anim)(pos);
+                let anim = (scene.anim)(pos, AnimKind::Gateway);
                 let b = gateway_beam(anim.gateway, scene.partial, scene.max_y, scene.game_time);
                 if b.height > 0
                     && let Some(s) = sprite("entity/end_portal/end_gateway_beam")
@@ -3141,7 +3845,8 @@ impl BlockEntityRenderer {
                         }
                     }
                 };
-                let (ticks, active, hunting, raw_rotation) = (scene.anim)(pos).conduit;
+                let (ticks, active, hunting, raw_rotation) =
+                    (scene.anim)(pos, AnimKind::Conduit).conduit;
                 // ConduitRenderer.extractRenderState.
                 let rotation = (raw_rotation + if active { scene.partial } else { 0.0 }) * -0.0375;
                 let tex = |key: &str, name: &str| {
@@ -3232,7 +3937,7 @@ impl BlockEntityRenderer {
                     return;
                 };
                 // EnchantTableRenderer.extractRenderState and submit.
-                let b = (scene.anim)(pos).book.render(scene.partial);
+                let b = (scene.anim)(pos, AnimKind::Book).book.render(scene.partial);
                 let m = base
                     * Mat4::from_translation(Vec3::new(0.5, 0.75, 0.5))
                     * Mat4::from_translation(Vec3::new(
@@ -3381,13 +4086,17 @@ impl BlockEntityRenderer {
         else {
             return;
         };
-        let phase = ((i64::from(pos[0]) * 7
-            + i64::from(pos[1]) * 9
-            + i64::from(pos[2]) * 13
-            + scene.game_time)
-            .rem_euclid(100) as f32
-            + scene.partial)
-            / 100.0;
+        let phase = if pos == STANDALONE_POS {
+            0.0
+        } else {
+            ((i64::from(pos[0]) * 7
+                + i64::from(pos[1]) * 9
+                + i64::from(pos[2]) * 13
+                + scene.game_time)
+                .rem_euclid(100) as f32
+                + scene.partial)
+                / 100.0
+        };
         let wave = move |name: &str, p: &mut [f32; 9]| {
             if name == "flag" {
                 p[3] = (-0.0125 + 0.01 * (2.0 * PI * phase).mcos()) * PI;
@@ -3428,19 +4137,38 @@ impl BlockEntityRenderer {
             let none = |_: &str, _: &mut [f32; 9]| {};
             draw_part(main, "root", transform, &none, paint, out);
         }
+        let baked = is_baked_lights(lights);
+        let mut flag_quads: Option<FlagQuads> = None;
         if let Some(paint) = paint(flag_texture, 0xFFFFFF) {
-            draw_part(flag, "root", transform, &wave, paint, out);
+            let quads = flag_quads
+                .get_or_insert_with(|| collect_flag_quads(flag, transform, &wave, lights, baked));
+            emit_flag_layer(quads, paint, baked, out);
         }
         if crumbling {
             return;
         }
+        // The base colour and the patterns: `RenderTypes.bannerPattern`, which blends.
+        let patterns = out.len();
         if let Some(paint) = paint("entity/banner/base", *color) {
-            draw_part(flag, "root", transform, &wave, paint, out);
+            let quads = flag_quads
+                .get_or_insert_with(|| collect_flag_quads(flag, transform, &wave, lights, baked));
+            emit_flag_layer(quads, paint, baked, out);
         }
-        for (texture, tint) in (scene.banner)(pos).iter().take(16) {
-            if let Some(paint) = paint(texture, *tint) {
-                draw_part(flag, "root", transform, &wave, paint, out);
+        let mut pattern_count = 0usize;
+        (scene.banner)(pos, &mut |texture, tint| {
+            if pattern_count >= 16 {
+                return;
             }
+            pattern_count += 1;
+            if let Some(paint) = paint(texture, tint) {
+                let quads = flag_quads.get_or_insert_with(|| {
+                    collect_flag_quads(flag, transform, &wave, lights, baked)
+                });
+                emit_flag_layer(quads, paint, baked, out);
+            }
+        });
+        for v in &mut out[patterns..] {
+            v.layer |= crate::gfx::BANNER_PATTERN;
         }
     }
 }
@@ -3522,7 +4250,7 @@ pub fn beam(base: Mat4, b: BeamShape, s: Rect, out: &mut Vec<Vertex>) {
         s,
         wrap,
     };
-    part.emit(out, corners, [v1, v2], abgr(255));
+    part.emit(out, corners, [v1, v2], abgr(255), 6);
     // Glow, translucent.
     let g = b.glow_radius;
     let corners = [
@@ -3532,7 +4260,9 @@ pub fn beam(base: Mat4, b: BeamShape, s: Rect, out: &mut Vec<Vertex>) {
         Vec3::new(g, 0.0, g),
     ];
     let v1 = b.height as f32 * b.scale + v2;
-    part.emit(out, corners, [v1, v2], abgr(32));
+    // RenderTypes.beaconBeam only supplies OIT_BEACON_BEAM for the glow.
+    // Leave the core in the ordinary depth-writing pass.
+    part.emit(out, corners, [v1, v2], abgr(32), 6 | crate::gfx::OIT_ENTITY);
 }
 struct BeamPart {
     base: Mat4,
@@ -3549,6 +4279,7 @@ impl BeamPart {
         [wn, en, ws, es]: [Vec3; 4],
         [v1, v2]: [f32; 2],
         color: u32,
+        layer: u32,
     ) {
         let s = self.s;
         for (a, b) in [(wn, en), (es, ws), (en, es), (ws, wn)] {
@@ -3568,7 +4299,7 @@ impl BeamPart {
                     normal: CULL_BACK,
                     pos: p.to_array(),
                     uv,
-                    layer: 6,
+                    layer,
                     color,
                     light: self.wrap,
 
@@ -3620,6 +4351,12 @@ pub fn gateway_beam(
 /// layers of `end_portal.png` over `end_sky.png`, End gateways 16.
 pub const END_PORTAL_LAYER: u32 = 9;
 pub const END_GATEWAY_LAYER: u32 = 10;
+/// `TheEndPortalRenderer.TRANSFORMATION`: the slab from y=6/16 to y=12/16.
+fn end_portal_transform(base: Mat4) -> Mat4 {
+    base * Mat4::from_translation(Vec3::new(0.0, 0.375, 0.0))
+        * Mat4::from_scale(Vec3::new(1.0, 0.375, 1.0))
+}
+
 /// `AbstractEndPortalRenderer.FACES`: the unit cube's corners for each face
 /// (`Direction` order) in `FaceInfo` vertex order.
 #[rustfmt::skip]
@@ -3631,10 +4368,8 @@ const PORTAL_FACES: [[[f32; 3]; 4]; 6] = [
     [[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
     [[1.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
 ];
-/// `AbstractEndPortalRenderer.submitCube`: position-only quads (the portal
-/// shader projects its textures from the screen; uv, colour and light are unused).
-/// `rendertype_end_portal` culls back faces, as `entitySolid` does, so the cube's
-/// two Y faces are one-sided: only the one facing the camera draws.
+/// `AbstractEndPortalRenderer.submitCube`: outward-facing quads with projected
+/// textures. `rendertype_end_portal` culls back faces.
 fn portal_cube(m: Mat4, faces: &[Direction], layer: u32, out: &mut Vec<Vertex>) {
     for &d in faces {
         for c in PORTAL_FACES[d as usize] {
@@ -3655,12 +4390,47 @@ fn portal_cube(m: Mat4, faces: &[Direction], layer: u32, out: &mut Vec<Vertex>) 
 mod tests {
     use super::*;
     use crate::assets::Assets;
-    use horizon_world::nbt::Tag;
+    use horizon_core::nbt::Tag;
+
+    /// The scene a sign-text test renders with: no camera rotation, no ticked
+    /// state, one frame, a flat world and the test's glyph atlas.
+    macro_rules! sign_scene {
+        ($world:expr, $sprites:expr, $glyph:expr) => {
+            Scene {
+                camera: DVec3::ZERO,
+                spyglass_outline: false,
+                orientation: Quat::IDENTITY,
+                anim: &|_, _| BlockAnim::default(),
+                texts: None,
+                partial: 0.0,
+                game_time: 0,
+                max_y: 320,
+                world: $world,
+                sprites: $sprites,
+                emissive: &Default::default(),
+                translucent_sprites: &HashSet::new(),
+                atlas_revision: 1,
+                nether: false,
+                lid: &|_| 0.0,
+                sign: &|_| None,
+                sign_revision: None,
+                banner: &|_, _| {},
+                skull: &|_| None,
+                glyph: $glyph,
+                glyphs: 0,
+                font: None,
+                dynamic_visible: None,
+            }
+        };
+    }
     #[test]
-    #[ignore = "requires prepared models/textures in HORIZON_TEST_RESOURCES"]
+    #[ignore = "daily"]
     fn entity_block_particles_and_breaking_use_exported_models() -> Result<()> {
         use crate::{models::catalog::StateModels, sprites::Sprites};
-        use horizon_world::{DATA_VERSION, chunk::BlockState, nbt::Tag};
+        use {
+            horizon_core::nbt::Tag,
+            horizon_world::{DATA_VERSION, chunk::BlockState},
+        };
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
         );
@@ -3694,14 +4464,20 @@ mod tests {
                 "defaults",
                 Tag::compound(names.iter().enumerate().map(|(id, name)| {
                     (
-                        horizon_world::nbt::JavaString::from(format!("minecraft:{name}").as_str()),
+                        horizon_core::nbt::JavaString::from(format!("minecraft:{name}").as_str()),
                         Tag::Int(id as i32),
                     )
                 })),
             ),
         ]))?;
         let mut sprites = Sprites::default();
-        let catalog = StateModels::from_facts(&root, &registry, &names, &mut sprites, &facts)?;
+        let catalog = StateModels::from_facts(
+            &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
+            &registry,
+            &names,
+            &mut sprites,
+            &facts,
+        )?;
         for (id, name) in names.iter().enumerate() {
             let models = catalog.collect(
                 BlockStateId(id as u32),
@@ -3750,8 +4526,9 @@ mod tests {
         let cache_lid = |_| cache_open.get();
         let mut scene = Scene {
             camera: DVec3::ZERO,
+            spyglass_outline: false,
             orientation: Quat::IDENTITY,
-            anim: &|_| BlockAnim::default(),
+            anim: &|_, _| BlockAnim::default(),
             texts: None,
             partial: 0.5,
             game_time: 0,
@@ -3764,7 +4541,8 @@ mod tests {
             nether: false,
             lid: &|_| 0.0,
             sign: &|_| None,
-            banner: &|_| Vec::new(),
+            sign_revision: None,
+            banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
             glyphs: 0,
@@ -3790,8 +4568,10 @@ mod tests {
                         let base = Mat4::from_translation(Vec3::new(3.25, -8.5, 12.75));
                         let mut cached = Vec::new();
                         let mut original = Vec::new();
+                        let shapes = renderer.shapes();
                         for (use_cache, out) in [(true, &mut cached), (false, &mut original)] {
                             renderer.render_one(
+                                &shapes,
                                 &scene,
                                 [0; 3],
                                 &kind,
@@ -3825,7 +4605,7 @@ mod tests {
             let mut base = Vec::new();
             renderer.render_block(&scene, [0; 3], state, Mat4::IDENTITY, 0xff, &mut base);
             let mut cracks = Vec::new();
-            renderer.render_breaking(&scene, [0; 3], state, [0.0; 2], &mut cracks);
+            renderer.render_breaking(&scene, [0; 3], state, Default::default(), &mut cracks);
             assert!(!cracks.is_empty());
             assert_eq!(
                 base.iter().map(|v| v.pos).collect::<Vec<_>>(),
@@ -3839,7 +4619,7 @@ mod tests {
                 scene.lid = &|_| 1.0;
             }
             let mut animated = Vec::new();
-            renderer.render_breaking(&scene, [0; 3], state, [0.0; 2], &mut animated);
+            renderer.render_breaking(&scene, [0; 3], state, Default::default(), &mut animated);
             assert!(cracks.iter().zip(&animated).any(|(a, b)| a.pos != b.pos));
             scene.game_time = 0;
             scene.lid = &|_| 0.0;
@@ -4119,6 +4899,115 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sign_text_uses_world_glyph_metrics_for_clipping_layout_and_quads() {
+        use std::fs;
+        // The native atlas crops the 8x8 animation frame. A font page reads
+        // the entire 8x16 sheet scaled to height 8, making A half as wide.
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets/minecraft");
+        fs::create_dir_all(assets.join("textures/font")).unwrap();
+        fs::create_dir_all(assets.join("font")).unwrap();
+        fs::write(
+            assets.join("font/default.json"),
+            r#"{"providers":[{"type":"bitmap","file":"minecraft:font/a.png","height":8,"ascent":7,"chars":["A"]}]}"#,
+        )
+        .unwrap();
+        let sheet = assets.join("textures/font/a.png");
+        fs::write(sheet.with_extension("png.mcmeta"), r#"{"animation":{}}"#).unwrap();
+        let mut encoder = png::Encoder::new(fs::File::create(sheet).unwrap(), 8, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255; 8 * 16 * 4])
+            .unwrap();
+        let source = crate::resource_source::ResourceSource::directory(dir.path().to_owned());
+        let atlas = crate::hud::HudAtlas::build(&source).unwrap();
+        let world = World::new(BlockStateId(0), 1);
+        let sprites = HashMap::new();
+        let mut scene = sign_scene!(&world, &sprites, &|c| atlas.font.glyph(c));
+        scene.font = Some(&atlas.font);
+        let mut data = SignData {
+            hanging: true,
+            ..Default::default()
+        };
+        data.front.lines[0] = "A".repeat(13);
+        data.front.lines[1] = "§l§nAA§rA".into();
+        let layout = || sign_text_calls(&scene, &data, &data.front, Mat4::IDENTITY, 0, false);
+
+        atlas.font.enable_pages(true, false);
+        let native = layout();
+        assert_eq!(native[0].text, "AAAAAA");
+        assert_eq!(native[0].x, -27.0);
+        let mut vertices = Vec::new();
+        draw_text(&scene, &native[0], &mut vertices);
+        let stock_uv = vertices[0].uv;
+        assert_eq!(vertices[1].pos[0], -19.0);
+        assert_eq!(vertices[4].pos[0], -18.0);
+
+        atlas.font.enable_pages(false, true);
+        let paged = layout();
+        assert_eq!(paged[0].text, "AAAAAAAAAAAA");
+        assert_eq!(paged[0].x, -30.0);
+        vertices.clear();
+        draw_text(&scene, &paged[0], &mut vertices);
+        assert_eq!(vertices[0].uv, stock_uv);
+        assert_eq!(vertices[1].pos[0], -26.0);
+        assert_eq!(vertices[4].pos[0], -25.0);
+        // Two bold advances of 6, then a plain 5, centred as one line.
+        assert_eq!((paged[1].x, paged[2].x), (-8.0, 4.0));
+        vertices.clear();
+        draw_text(&scene, &paged[1], &mut vertices);
+        assert_eq!(vertices[9].pos[0], -2.0); // first underline ends at the next pen
+        assert_eq!(vertices[21].pos[0], paged[2].x);
+    }
+
+    #[test]
+    fn sign_text_carries_font_pages_in_both_depth_modes() {
+        let (_dir, atlas) = crate::font::marker_font_atlas(true);
+        let world = World::new(BlockStateId(0), 1);
+        let sprites = HashMap::new();
+        let mut scene = sign_scene!(&world, &sprites, &|c| atlas.font.glyph(c));
+        scene.font = Some(&atlas.font);
+        let call = TextCall {
+            matrix: Mat4::IDENTITY,
+            x: 0.,
+            y: 0.,
+            text: "A".into(),
+            style: Style {
+                font: Some("fixture:one".into()),
+                ..Default::default()
+            },
+            color: u32::MAX,
+            outline: 0xff00_0000,
+            light: 0xf0f0,
+            tier: crate::mesher::LOW,
+        };
+        let mut vertices = Vec::new();
+        draw_text(&scene, &call, &mut vertices);
+        let (outline, fill) = vertices.split_at(8 * 4);
+        assert!(
+            outline
+                .iter()
+                .all(|v| v.layer & 0xffff == crate::gfx::WORLD_TEXT_OVERLAY)
+        );
+        assert_eq!(fill.len(), 4);
+        assert!(
+            fill.iter()
+                .all(|v| v.layer & 0xffff == crate::gfx::WORLD_TEXT_POLYGON_OFFSET_OVERLAY)
+        );
+        assert!(
+            vertices
+                .iter()
+                .all(|v| v.layer >> 16 == 1 && v.light & 0xffff == 0xf0f0 && v.light >> 16 != 0)
+        );
+        let texel = |v: &Vertex| v.glint_uv.map(|x| (x * 256.).floor() as u32);
+        assert_eq!(texel(&fill[0]), [0, 19]);
+        assert_eq!(texel(&fill[2]), [1, 18]);
+    }
+
     /// TextFeatureRenderer.renderText: an outlined call's text is drawn over
     /// its outline (Font.DisplayMode.POLYGON_OFFSET), never level with it,
     /// and plain text stays on the sign's plane.
@@ -4143,29 +5032,7 @@ mod tests {
                 ..Glyph::default()
             }
         };
-        let scene = Scene {
-            camera: DVec3::ZERO,
-            orientation: Quat::IDENTITY,
-            anim: &|_| BlockAnim::default(),
-            texts: None,
-            partial: 0.0,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            banner: &|_| Vec::new(),
-            skull: &|_| None,
-            glyph: &glyph,
-            glyphs: 0,
-            font: None,
-            dynamic_visible: None,
-        };
+        let scene = sign_scene!(&world, &sprites, &glyph);
         let mut call = TextCall {
             matrix: Mat4::IDENTITY,
             x: 0.0,
@@ -4219,29 +5086,7 @@ mod tests {
             advance: 5.0,
             offset: 0.5,
         };
-        let scene = Scene {
-            camera: DVec3::ZERO,
-            orientation: Quat::IDENTITY,
-            anim: &|_| BlockAnim::default(),
-            texts: None,
-            partial: 0.0,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            banner: &|_| Vec::new(),
-            skull: &|_| None,
-            glyph: &glyph,
-            glyphs: 0,
-            font: None,
-            dynamic_visible: None,
-        };
+        let scene = sign_scene!(&world, &sprites, &glyph);
         let call = TextCall {
             matrix: Mat4::IDENTITY,
             x: 10.0,
@@ -4308,7 +5153,7 @@ mod tests {
             },
         };
         let mut out = Vec::new();
-        text_vertices(&glyph, Some(white), &call, &mut out);
+        push_text(&glyph, Some(white), &call.run(), &mut out);
         // BakedSheetGlyph: bold expands by 0.1, italic shears by 1 - y/4,
         // the second bold glyph is 0.5 along and 0.001 in front (Unihex).
         assert_eq!(out.len(), 24);
@@ -4323,7 +5168,7 @@ mod tests {
         assert!(out.iter().all(|v| v.color == 0xff563412 && v.light == 240));
         call.outline = 0xff010203;
         out.clear();
-        text_vertices(&glyph, Some(white), &call, &mut out);
+        push_text(&glyph, Some(white), &call.run(), &mut out);
         // Eight outlines contain glyphs only; effects appear once, in front.
         assert_eq!(out.len(), 8 * 8 + 24);
         assert!((out[0].pos[0] - -1.6).abs() < 1e-6);
@@ -4332,7 +5177,7 @@ mod tests {
         assert!(out.iter().all(|v| v.layer >> 16 == 1));
         call.tier = 0;
         out.clear();
-        text_vertices(&glyph, Some(white), &call, &mut out);
+        push_text(&glyph, Some(white), &call.run(), &mut out);
         assert!(out.iter().all(|v| v.layer >> 16 == 0));
     }
 
@@ -4340,7 +5185,7 @@ mod tests {
     fn styled_sign_clipping_counts_bold_width_and_preserves_resets() {
         let line = Text::legacy("§lAB§r東Z");
         let advance = |_: char, s: &Style| 5.0 + if s.is_bold() { 0.5 } else { 0.0 };
-        let shown = first_line(&line, 16.0, &advance);
+        let shown = first_line(line, 16.0, advance);
         assert_eq!(shown.plain(), "AB東");
         assert_eq!(
             shown.chars().map(|(_, s)| s.is_bold()).collect::<Vec<_>>(),
@@ -4356,29 +5201,7 @@ mod tests {
             advance: 6.0,
             ..Glyph::default()
         };
-        let scene = Scene {
-            camera: DVec3::ZERO,
-            orientation: Quat::IDENTITY,
-            anim: &|_| BlockAnim::default(),
-            texts: None,
-            partial: 0.0,
-            game_time: 0,
-            max_y: 320,
-            world: &world,
-            sprites: &sprites,
-            emissive: &Default::default(),
-            translucent_sprites: &HashSet::new(),
-            atlas_revision: 1,
-            nether: false,
-            lid: &|_| 0.0,
-            sign: &|_| None,
-            banner: &|_| Vec::new(),
-            skull: &|_| None,
-            glyph: &glyph,
-            glyphs: 0,
-            font: None,
-            dynamic_visible: None,
-        };
+        let scene = sign_scene!(&world, &sprites, &glyph);
         sign_text_calls(&scene, data, &data.front, Mat4::IDENTITY, 0, near)
             .into_iter()
             .map(|c| (c.text, c.x, c.y, c.color, c.outline))
@@ -4489,11 +5312,13 @@ mod tests {
                     angle: 90.0,
                 },
             ],
-            pot_patterns: HashMap::new(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            static_cache_has_data: AtomicBool::new(false),
+            empty_snapshot_revision: AtomicU64::new(0),
         };
         let world = World::new(BlockStateId(0), 1);
         let sprites = HashMap::new();
@@ -4543,8 +5368,9 @@ mod tests {
         );
         let mut scene = Scene {
             camera: DVec3::new(3.25, 70.5, -4.75),
+            spyglass_outline: false,
             orientation: Quat::IDENTITY,
-            anim: &|_| BlockAnim::default(),
+            anim: &|_, _| BlockAnim::default(),
             texts: None,
             partial: 0.0,
             game_time: 0,
@@ -4557,7 +5383,8 @@ mod tests {
             nether: false,
             lid: &|_| 0.0,
             sign: &first_sign,
-            banner: &|_| Vec::new(),
+            sign_revision: None,
+            banner: &|_, _| {},
             skull: &|_| None,
             glyph: &glyph,
             glyphs: 0,
@@ -4569,7 +5396,9 @@ mod tests {
             renderer.render(scene, [(pos, state)].iter(), &mut cached);
             let corner = DVec3::new(f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
             let mut original = Vec::new();
+            let shapes = renderer.shapes();
             renderer.render_one(
+                &shapes,
                 scene,
                 pos,
                 renderer.kind(state),
@@ -4631,19 +5460,19 @@ mod tests {
     fn first_line_wraps_on_bytes_without_splitting_a_char() {
         let advance = |c: char, _: &Style| if c == ' ' { 4.0 } else { 6.0 };
         assert_eq!(
-            first_line(&Text::literal("ab cd ef"), 13.0, &advance).plain(),
+            first_line(Text::literal("ab cd ef"), 13.0, advance).plain(),
             "ab"
         );
         assert_eq!(
-            first_line(&Text::literal("abcdef"), 13.0, &advance).plain(),
+            first_line(Text::literal("abcdef"), 13.0, advance).plain(),
             "ab"
         );
         assert_eq!(
-            first_line(&Text::literal("\u{6771}"), 3.0, &advance).plain(),
+            first_line(Text::literal("\u{6771}"), 3.0, advance).plain(),
             "\u{6771}"
         );
         assert_eq!(
-            first_line(&Text::literal("ab\ncd"), 100.0, &advance).plain(),
+            first_line(Text::literal("ab\ncd"), 100.0, advance).plain(),
             "ab"
         );
     }
@@ -4707,7 +5536,13 @@ mod tests {
         }
         let assets = Assets::load(&root).unwrap();
         let registry = assets.registry;
-        let renderer = BlockEntityRenderer::load(&root, registry).unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let renderer = BlockEntityRenderer::load(
+            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
+            registry,
+            &defaults,
+        )
+        .unwrap();
         let state = registry.default_state("minecraft:decorated_pot").unwrap();
         let sprites: HashMap<String, Rect> = [
             "entity/decorated_pot/decorated_pot_base",
@@ -4731,8 +5566,9 @@ mod tests {
         let world = World::new(BlockStateId(0), 1);
         let scene = Scene {
             camera: DVec3::ZERO,
+            spyglass_outline: false,
             orientation: Quat::IDENTITY,
-            anim: &|_| BlockAnim::default(),
+            anim: &|_, _| BlockAnim::default(),
             texts: None,
             partial: 0.5,
             game_time: 0,
@@ -4745,7 +5581,8 @@ mod tests {
             nether: false,
             lid: &|_| 0.0,
             sign: &|_| None,
-            banner: &|_| Vec::new(),
+            sign_revision: None,
+            banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
             glyphs: 0,
@@ -4780,15 +5617,22 @@ mod tests {
             shapes: RwLock::new(vanilla.clone()),
             vanilla,
             kinds: Vec::new(),
-            pot_patterns: HashMap::new(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            static_cache_has_data: AtomicBool::new(false),
+            empty_snapshot_revision: AtomicU64::new(0),
         };
         // No block entity's `.jem` (a mob's only): vanilla's shapes, not a copy.
         let empty = pack("render-none", &[("optifine/cem/zombie.jem", "{}".into())]);
-        assert!(Arc::ptr_eq(&renderer.shapes_for(&empty), &renderer.vanilla));
+        assert!(Arc::ptr_eq(
+            &renderer.shapes_for(&horizon_assets::resource_source::ResourceSource::directory(
+                empty.to_path_buf()
+            )),
+            &renderer.vanilla
+        ));
         let root = pack(
             "render-chest",
             &[(
@@ -4799,7 +5643,9 @@ mod tests {
                 ),
             )],
         );
-        renderer.set_shapes(renderer.shapes_for(&root));
+        renderer.set_shapes(renderer.shapes_for(
+            &horizon_assets::resource_source::ResourceSource::directory(root.to_path_buf()),
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&empty);
         let rect = |u0: f32| Rect {
@@ -4821,8 +5667,9 @@ mod tests {
         let world = World::new(BlockStateId(0), 1);
         let scene = Scene {
             camera: DVec3::ZERO,
+            spyglass_outline: false,
             orientation: Quat::IDENTITY,
-            anim: &|_| BlockAnim::default(),
+            anim: &|_, _| BlockAnim::default(),
             texts: None,
             partial: 0.0,
             game_time: 0,
@@ -4835,7 +5682,8 @@ mod tests {
             nether: false,
             lid: &|_| 0.0,
             sign: &|_| None,
-            banner: &|_| Vec::new(),
+            sign_revision: None,
+            banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
             glyphs: 0,
@@ -4852,7 +5700,9 @@ mod tests {
                 double_with: None,
             };
             let mut out = Vec::new();
+            let shapes = renderer.shapes();
             renderer.render_one(
+                &shapes,
                 &scene,
                 [0; 3],
                 &kind,
@@ -4886,11 +5736,13 @@ mod tests {
             shapes: RwLock::new(renderer.vanilla.clone()),
             vanilla: renderer.vanilla.clone(),
             kinds: Vec::new(),
-            pot_patterns: HashMap::new(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
             sign_cache_enabled: AtomicBool::new(false),
+            static_cache_has_data: AtomicBool::new(false),
+            empty_snapshot_revision: AtomicU64::new(0),
         };
         assert_eq!(
             draw(&renderer, "copper_chest", "entity/chest/copper"),
@@ -4902,6 +5754,265 @@ mod tests {
             shapes.texture("chest", "entity/chest/normal", &HashMap::new()),
             "entity/chest/normal"
         );
+    }
+
+    /// A chest drawn with its CEM texture draws that texture's emissive overlay over it at
+    /// full brightness, as the atlas pairs the overlay beside the CEM texture.
+    #[test]
+    fn a_chest_cem_texture_glows_with_its_overlay() {
+        use crate::block_entity_cem::tests::{BOX, chest, pack};
+        let root = pack(
+            "render-chest-glow",
+            &[
+                (
+                    "optifine/cem/chest.jem",
+                    format!(
+                        r#"{{"texture": "optifine/cem/chest.png",
+                            "models": [{{"part": "lid", {BOX}}}]}}"#
+                    ),
+                ),
+                ("optifine/cem/chest.png", "png".into()),
+                ("optifine/cem/chest_e.png", "png".into()),
+            ],
+        );
+        let source = ResourceSource::directory(root.to_path_buf());
+        // Pair the CEM folder's textures as the entity atlas does.
+        let mut emissive = horizon_optifine::emissive::Emissive::scan(
+            &source,
+            &horizon_optifine::random_textures::RandomTextures::scan(&source),
+        );
+        let cem = horizon_optifine::cem::files::texture_files(&source);
+        emissive.pair_beside(
+            &source,
+            cem.iter()
+                .map(|(file, name)| (file.as_str(), name.as_str())),
+        );
+        assert_eq!(
+            emissive.overlay("minecraft:optifine/cem/chest"),
+            Some("minecraft:optifine/cem/chest_e")
+        );
+        let vanilla = Arc::new(BlockEntityShapes::new(
+            HashMap::from([("chest", chest())]),
+            HashMap::new(),
+        ));
+        let renderer = BlockEntityRenderer {
+            shapes: RwLock::new(vanilla.clone()),
+            vanilla,
+            kinds: Vec::new(),
+            pot_patterns: RwLock::new(HashMap::new()),
+            visibility: None,
+            sign_texts: Mutex::default(),
+            static_geometry: Mutex::default(),
+            sign_cache_enabled: AtomicBool::new(false),
+            static_cache_has_data: AtomicBool::new(false),
+            empty_snapshot_revision: AtomicU64::new(0),
+        };
+        renderer.set_shapes(renderer.shapes_for(&source));
+        let _ = std::fs::remove_dir_all(&root);
+        let rect = |u0: f32| Rect {
+            u0,
+            v0: 0.0,
+            u1: u0 + 0.2,
+            v1: 0.2,
+            w: 16,
+            h: 16,
+        };
+        let sprites: HashMap<String, Rect> = [
+            ("minecraft:optifine/cem/chest", rect(0.0)),
+            ("minecraft:optifine/cem/chest_e", rect(0.4)),
+        ]
+        .map(|(name, r)| (name.to_owned(), r))
+        .into();
+        let world = World::new(BlockStateId(0), 1);
+        let scene = Scene {
+            camera: DVec3::ZERO,
+            spyglass_outline: false,
+            orientation: Quat::IDENTITY,
+            anim: &|_, _| BlockAnim::default(),
+            texts: None,
+            partial: 0.0,
+            game_time: 0,
+            max_y: 320,
+            world: &world,
+            sprites: &sprites,
+            emissive: &emissive,
+            translucent_sprites: &HashSet::new(),
+            atlas_revision: 1,
+            nether: false,
+            lid: &|_| 0.0,
+            sign: &|_| None,
+            sign_revision: None,
+            banner: &|_, _| {},
+            skull: &|_| None,
+            glyph: &|_| Glyph::default(),
+            glyphs: 0,
+            font: None,
+            dynamic_visible: None,
+        };
+        let kind = Kind::Chest {
+            block: "chest".into(),
+            texture: "entity/chest/normal",
+            part: ChestPart::Single,
+            y_rot: 0.0,
+            double_with: None,
+        };
+        let mut out = Vec::new();
+        let shapes = renderer.shapes();
+        renderer.render_one(
+            &shapes,
+            &scene,
+            [0; 3],
+            &kind,
+            Mat4::IDENTITY,
+            0xF0,
+            diffuse_lights(false),
+            false,
+            false,
+            &mut out,
+        );
+        assert!(!out.is_empty());
+        // Every polygon draws again in its overlay, at full brightness and in the overlay's
+        // corner of the atlas, beside its own drawing in the CEM texture's corner.
+        let glow: Vec<_> = out.iter().filter(|v| v.light == FULL_BRIGHT).collect();
+        assert_eq!(glow.len() * 2, out.len());
+        assert!(glow.iter().all(|v| (0.4..=0.6).contains(&v.uv[0])));
+        assert!(
+            out.iter()
+                .filter(|v| v.light != FULL_BRIGHT)
+                .all(|v| v.uv[0] <= 0.2)
+        );
+    }
+
+    #[test]
+    fn render_state_draws_standalone_special_blocks_without_block_entities() {
+        use crate::block_entity_cem::tests::chest;
+        let flag_part = ModelPart::parse(&serde_json::json!({
+            "texture": [64, 64],
+            "root": {
+                "origin": [0.0, 0.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0],
+                "scale": [1.0, 1.0, 1.0],
+                "boxes": [],
+                "children": {
+                    "flag": {
+                        "origin": [0.0, 0.0, 0.0],
+                        "rotation": [0.0, 0.0, 0.0],
+                        "scale": [1.0, 1.0, 1.0],
+                        "boxes": [{
+                            "origin": [-10.0, 0.0, -2.0],
+                            "size": [20.0, 40.0, 1.0],
+                            "uv": [0, 0]
+                        }],
+                        "children": {}
+                    }
+                }
+            }
+        }));
+        let vanilla = Arc::new(BlockEntityShapes::new(
+            HashMap::from([
+                ("double_chest_left", chest()),
+                ("standing_banner", chest()),
+                ("standing_banner_flag", flag_part),
+            ]),
+            HashMap::new(),
+        ));
+        let renderer = BlockEntityRenderer {
+            shapes: RwLock::new(vanilla.clone()),
+            vanilla,
+            kinds: vec![
+                Kind::None,
+                Kind::Chest {
+                    block: "chest".into(),
+                    texture: "entity/chest/normal_left",
+                    part: ChestPart::Left,
+                    y_rot: 0.0,
+                    double_with: Some([1, 0, 0]),
+                },
+                Kind::Banner {
+                    color: 0xFFFF_FFFF,
+                    wall: false,
+                    angle: 0.0,
+                },
+                Kind::EndGateway { state: 3 },
+            ],
+            pot_patterns: Default::default(),
+            visibility: None,
+            sign_texts: Mutex::default(),
+            static_geometry: Mutex::default(),
+            sign_cache_enabled: AtomicBool::new(false),
+            static_cache_has_data: AtomicBool::new(false),
+            empty_snapshot_revision: AtomicU64::new(0),
+        };
+        let rect = Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 0.5,
+            v1: 0.5,
+            w: 16,
+            h: 16,
+        };
+        let sprites: HashMap<String, Rect> = [
+            ("entity/chest/normal_left", rect),
+            ("entity/chest/christmas_left", rect),
+            ("entity/banner/banner_base", rect),
+        ]
+        .map(|(name, r)| (name.to_owned(), r))
+        .into();
+        let world = World::new(BlockStateId(0), 1);
+        let mut scene = Scene {
+            camera: DVec3::ZERO,
+            spyglass_outline: false,
+            orientation: Quat::IDENTITY,
+            anim: &|_, _| BlockAnim::default(),
+            texts: None,
+            partial: 0.5,
+            game_time: 0,
+            max_y: 320,
+            world: &world,
+            sprites: &sprites,
+            emissive: &Default::default(),
+            translucent_sprites: &HashSet::new(),
+            atlas_revision: 1,
+            nether: false,
+            lid: &|_| 0.0,
+            sign: &|_| None,
+            sign_revision: None,
+            banner: &|_, _| {},
+            skull: &|_| None,
+            glyph: &|_| Glyph::default(),
+            glyphs: 0,
+            font: None,
+            dynamic_visible: None,
+        };
+
+        // Double chest half draws standalone without overflowing STANDALONE_POS or reading neighbors.
+        let mut chest_verts = Vec::new();
+        renderer.render_state(&scene, 1, Mat4::IDENTITY, 0xFF, &mut chest_verts);
+        assert!(
+            !chest_verts.is_empty(),
+            "double chest left half must draw standalone geometry"
+        );
+
+        // Standalone banner stays still (phase 0) regardless of game_time.
+        let mut banner_t0 = Vec::new();
+        renderer.render_state(&scene, 2, Mat4::IDENTITY, 0xFF, &mut banner_t0);
+        assert!(
+            !banner_t0.is_empty(),
+            "banner must draw standalone geometry"
+        );
+        scene.game_time = 37;
+        let mut banner_t37 = Vec::new();
+        renderer.render_state(&scene, 2, Mat4::IDENTITY, 0xFF, &mut banner_t37);
+        assert_eq!(
+            banner_t0.iter().map(|v| v.pos).collect::<Vec<_>>(),
+            banner_t37.iter().map(|v| v.pos).collect::<Vec<_>>(),
+            "standalone banner phase must stay 0 across ticks"
+        );
+
+        // Standalone end gateway emits all six faces (24 vertices) with no beam.
+        let mut gateway_verts = Vec::new();
+        renderer.render_state(&scene, 3, Mat4::IDENTITY, 0xFF, &mut gateway_verts);
+        assert_eq!(gateway_verts.len(), 24);
     }
 }
 

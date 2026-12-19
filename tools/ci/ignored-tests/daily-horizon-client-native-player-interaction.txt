@@ -1,0 +1,1 @@
+horizon-client game::native_player_modes::tests::interaction_query_applies_spawn_protection_and_the_border lib daily resources

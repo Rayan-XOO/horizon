@@ -1,0 +1,3 @@
+# Known-stale verdict-map rows tolerated by `python3 tools/port_ledger.py map-check --rust-only`.
+# Format: <tsv-path><TAB><vanilla><TAB><where>
+# This list only shrinks: unlisted failures fail the check, and entries that now pass fail too.

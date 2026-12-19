@@ -14,7 +14,6 @@ import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryOps;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.DifficultyInstance;
@@ -65,8 +64,7 @@ public final class VanillaEntityComponentsOracle {
         @Override public DifficultyInstance getCurrentDifficultyAt(BlockPos pos) { return new DifficultyInstance(net.minecraft.world.Difficulty.NORMAL, 0L, 0L, 0.0F); }
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    public static void main(String[] args) throws Exception {
+    static Lvl createLevel() throws Exception {
         ParityData.init();
         var unsafeField = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
         unsafeField.setAccessible(true);
@@ -86,6 +84,13 @@ public final class VanillaEntityComponentsOracle {
         level.rules = new GameRules(net.minecraft.world.flag.FeatureFlags.REGISTRY.allFlags());
         put(level, Level.class, "damageSources", new DamageSources(access));
         put(level, Level.class, "random", RandomSource.create(0L));
+        return level;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) throws Exception {
+        Lvl level = createLevel();
+        RegistryAccess access = ParityData.access;
         var ops = RegistryOps.create(JsonOps.INSTANCE, ParityData.lookup);
         try (var out = new PrintWriter(Files.newBufferedWriter(Path.of(args[1]), StandardCharsets.UTF_8));
              var lines = Files.lines(Path.of(args[0]))) {
@@ -96,13 +101,14 @@ public final class VanillaEntityComponentsOracle {
                 String type = c.get("type").getAsString();
                 Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(type)).create(level, EntitySpawnReason.LOAD);
                 if (c.has("variant")) {
-                    // The species' variant component and registry: minecraft:<species>/variant
-                    // holds an entry of minecraft:<species>_variant.
+                    // The species' variant component (minecraft:<species>/variant unless the case
+                    // names another), its value decoded with the component's own codec: an entry
+                    // of minecraft:<species>_variant, or a name of the species' Variant enum.
                     String species = Identifier.parse(type).getPath();
-                    var component = (DataComponentType) BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(Identifier.parse("minecraft:" + species + "/variant"));
-                    ResourceKey<Registry<Object>> registry = ResourceKey.createRegistryKey(Identifier.parse("minecraft:" + species + "_variant"));
-                    var holder = access.lookupOrThrow(registry).getOrThrow(ResourceKey.create(registry, Identifier.parse(c.get("variant").getAsString())));
-                    entity.setComponent(component, holder);
+                    String id = c.has("component") ? c.get("component").getAsString() : "minecraft:" + species + "/variant";
+                    var component = (DataComponentType) BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(Identifier.parse(id));
+                    Object value = component.codecOrThrow().parse(ops, c.get("variant")).getOrThrow();
+                    entity.setComponent(component, value);
                 }
                 entity.setPos(0.5, 64.0, 0.5);
                 for (var p : c.getAsJsonArray("predicates")) {

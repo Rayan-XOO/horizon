@@ -1,7 +1,7 @@
 //! Cuboid geometry in block units, including blockstate rotation and UV locking.
 use crate::{
     json::*,
-    model::*,
+    model::{ModelTransform, *},
     obj::{MtlTexture, ObjFace, ObjModel},
     resolve::{ResolvedCuboidModel, ResolvedLoader},
 };
@@ -175,7 +175,8 @@ fn corners(from: [f32; 3], to: [f32; 3], direction: Direction) -> [[f32; 3]; 4] 
     selectors
         .map(|selector| std::array::from_fn(|i| if selector[i] == 0 { from[i] } else { to[i] }))
 }
-fn facing(vertices: &[[f32; 3]; 4]) -> Option<Direction> {
+/// The cardinal direction closest to the normal of the first three vertices in draw order.
+pub fn facing(vertices: &[[f32; 3]; 4]) -> Option<Direction> {
     let a: [f32; 3] = std::array::from_fn(|i| vertices[1][i] - vertices[0][i]);
     let b: [f32; 3] = std::array::from_fn(|i| vertices[2][i] - vertices[0][i]);
     let n = [
@@ -226,16 +227,32 @@ fn bake_elements(
     skip_flat: bool,
 ) -> Result<Vec<ModelQuad>> {
     let mut output = Vec::new();
-    bake_into(model, transform, skip_flat, &mut output)?;
+    bake_into(
+        model,
+        transform,
+        ModelTransform::IDENTITY,
+        skip_flat,
+        &mut output,
+    )?;
     Ok(output)
 }
-/// The elements, then what the model's loader adds.
+/// The elements, then what the model's loader adds. `root` is the accumulated
+/// root transform of any composite ancestors; this model's own root transform
+/// applies inside it, so a child's transform moves its quads before an
+/// ancestor composite's transform moves them again.
 fn bake_into(
     model: &ResolvedCuboidModel,
     transform: BlockModelTransform,
+    root: ModelTransform,
     skip_flat: bool,
     output: &mut Vec<ModelQuad>,
 ) -> Result<()> {
+    // The empty loader builds nothing, whatever geometry the chain inherits;
+    // its texture slots (a `particle` among them) still resolved above.
+    if matches!(model.loader(), Some(ResolvedLoader::Empty)) {
+        return Ok(());
+    }
+    let root = root.compose(model.transform.unwrap_or(ModelTransform::IDENTITY));
     let render_type = model
         .render_type
         .as_deref()
@@ -256,10 +273,13 @@ fn bake_into(
                 continue;
             }
             let face = face.as_ref().ok_or_else(|| error("null model face"))?;
-            let material = model.material(&face.texture)?.cloned().unwrap_or(Material {
-                sprite: "minecraft:missingno".to_owned(),
-                force_translucent: false,
-            });
+            let material = model
+                .material(&face.texture)?
+                .cloned()
+                .unwrap_or_else(|| Material {
+                    sprite: "minecraft:missingno".to_owned(),
+                    force_translucent: false,
+                });
             output.push(bake_face(
                 element,
                 face,
@@ -267,6 +287,7 @@ fn bake_into(
                 matrix,
                 material,
                 transform,
+                root,
                 render_type,
             )?);
         }
@@ -274,7 +295,7 @@ fn bake_into(
     match model.loader() {
         Some(ResolvedLoader::Composite(children)) => {
             for child in children {
-                bake_into(child, transform, skip_flat, output)?;
+                bake_into(child, transform, root, skip_flat, output)?;
             }
         }
         Some(ResolvedLoader::Obj {
@@ -282,10 +303,50 @@ fn bake_into(
             flip_v,
             shade,
             hidden,
-        }) => bake_obj(model, obj, *flip_v, *shade, hidden, transform, output)?,
-        Some(ResolvedLoader::Obj { model: None, .. }) | None => {}
+        }) => bake_obj(model, obj, *flip_v, *shade, hidden, transform, root, output)?,
+        Some(ResolvedLoader::Obj { model: None, .. }) | Some(ResolvedLoader::Empty) | None => {}
+        Some(ResolvedLoader::Registered(quads)) => {
+            for quad in quads.iter() {
+                if let Some(quad) = loader_quad(model, quad, transform, root, render_type)? {
+                    output.push(quad);
+                }
+            }
+        }
     }
     Ok(())
+}
+/// A registered loader's quad, moved whole by the root and blockstate transforms as an obj
+/// face is. A texture key the model doesn't define skips the quad with a reason.
+fn loader_quad(
+    model: &ResolvedCuboidModel,
+    quad: &crate::model_loaders::LoaderQuad,
+    transform: BlockModelTransform,
+    root: ModelTransform,
+    render_type: Option<RenderType>,
+) -> Result<Option<ModelQuad>> {
+    let Some(material) = model.material(&quad.texture)?.cloned() else {
+        log::warn!(
+            "model loader quad skipped: the model has no texture {:?}",
+            quad.texture
+        );
+        return Ok(None);
+    };
+    let positions = quad.positions.map(|p| transform.position(root.position(p)));
+    Ok(Some(ModelQuad {
+        positions,
+        uv: quad.uvs,
+        facing: facing(&positions).unwrap_or(Direction::Up),
+        cull: quad.cull.map(|d| transform.direction(root.direction(d))),
+        material,
+        tint_index: quad.tint_index,
+        shade_direction_override: None,
+        light_emission: 0,
+        light: [0; 2],
+        color: None,
+        ambient_occlusion: None,
+        render_type,
+        shade: quad.shade,
+    }))
 }
 /// Obj faces are unculled quads in block units; the blockstate transform moves them whole.
 fn bake_obj(
@@ -295,6 +356,7 @@ fn bake_obj(
     shade: bool,
     hidden: &std::collections::BTreeSet<String>,
     transform: BlockModelTransform,
+    root: ModelTransform,
     output: &mut Vec<ModelQuad>,
 ) -> Result<()> {
     let render_type = model
@@ -314,6 +376,7 @@ fn bake_obj(
                     shade,
                     render_type,
                     transform,
+                    root,
                 ));
                 continue;
             }
@@ -325,7 +388,7 @@ fn bake_obj(
         } else {
             model.material(slot)?
         };
-        let material = material.cloned().unwrap_or(Material {
+        let material = material.cloned().unwrap_or_else(|| Material {
             sprite: "minecraft:missingno".to_owned(),
             force_translucent: false,
         });
@@ -336,6 +399,7 @@ fn bake_obj(
             shade,
             render_type,
             transform,
+            root,
         ));
     }
     Ok(())
@@ -347,8 +411,11 @@ fn obj_quad(
     shade: bool,
     render_type: Option<RenderType>,
     transform: BlockModelTransform,
+    root: ModelTransform,
 ) -> ModelQuad {
-    let positions = face.vertices.map(|v| transform.position(v.position));
+    let positions = face
+        .vertices
+        .map(|v| transform.position(root.position(v.position)));
     ModelQuad {
         positions,
         uv: face
@@ -402,6 +469,7 @@ pub fn bake_flat_face(
         None,
         material,
         BlockModelTransform::new([0; 3], false),
+        ModelTransform::IDENTITY,
         None,
     )
 }
@@ -412,6 +480,7 @@ fn bake_face(
     matrix: Option<ElementMatrix>,
     material: Material,
     transform: BlockModelTransform,
+    root: ModelTransform,
     render_type: Option<RenderType>,
 ) -> Result<ModelQuad> {
     let mut positions = corners(element.from, element.to, direction).map(|v| v.map(|c| c / 16.0));
@@ -422,7 +491,7 @@ fn bake_face(
             *vertex = std::array::from_fn(|i| rotated[i] + rotation.origin[i]);
         }
     }
-    positions = positions.map(|v| transform.position(v));
+    positions = positions.map(|v| transform.position(root.position(v)));
     let bounds = face
         .uv
         .unwrap_or_else(|| default_uv(element.from, element.to, direction));
@@ -441,7 +510,12 @@ fn bake_face(
             .map(|value| 0.0 + value)
     });
     let normal = facing(&positions);
-    if let (None, Some(facing)) = (&element.rotation, normal) {
+    // The reorder below snaps vertices back onto an axis-aligned box, which a
+    // root transform has already moved them off; like an element rotation, a
+    // root transform leaves the vertex order (and its UVs) as baked.
+    if let (None, Some(facing)) = (&element.rotation, normal)
+        && root.is_identity()
+    {
         let mut min = [999.0; 3];
         let mut max = [-999.0; 3];
         for vertex in &positions {
@@ -471,7 +545,7 @@ fn bake_face(
         positions,
         uv,
         facing: normal.unwrap_or(Direction::Up),
-        cull: face.cull.map(|d| transform.direction(d)),
+        cull: face.cull.map(|d| transform.direction(root.direction(d))),
         material,
         tint_index: face.tint_index,
         shade_direction_override: element.shade_direction_override,
@@ -590,6 +664,87 @@ mod loader_tests {
         assert!(library.resolve("t:loop").is_err());
     }
 
+    /// Resolved composite children, all levels.
+    fn children(model: &crate::resolve::ResolvedCuboidModel) -> usize {
+        match model.loader() {
+            Some(ResolvedLoader::Composite(c)) => c.iter().map(|m| 1 + children(m)).sum(),
+            _ => 0,
+        }
+    }
+    #[test]
+    fn composite_children_share_one_budget_per_resolve() {
+        // `levels` files of 6 children, each naming the next file: 6 + 36 + ... children,
+        // each costing itself plus its one inherited slot.
+        let fan_out = |levels: usize| {
+            let mut models: Vec<(String, String)> = (0..levels)
+                .map(|i| {
+                    let child = format!(r#"{{"parent":"t:m{}"}}"#, i + 1);
+                    let children: Vec<String> =
+                        (0..6).map(|c| format!(r#""c{c}":{child}"#)).collect();
+                    let json = format!(
+                        r#"{{"loader":"neoforge:composite","textures":{{"a":"block/a"}},"children":{{{}}}}}"#,
+                        children.join(",")
+                    );
+                    (format!("t:m{i}"), json)
+                })
+                .collect();
+            models.push((format!("t:m{levels}"), "{}".to_owned()));
+            let models: Vec<(&str, &str)> = models
+                .iter()
+                .map(|(n, j)| (n.as_str(), j.as_str()))
+                .collect();
+            library(&models, &[]).resolve("t:m0")
+        };
+        // 4 levels: 1 554 children of about 230 bytes each; 6 levels would be 55 986 children.
+        assert_eq!(children(&fan_out(4).unwrap()), 6 + 36 + 216 + 1296);
+        assert!(fan_out(6).is_err());
+        // One file is enough when every child copies many slots...
+        let wide = |slots: usize| {
+            let textures: Vec<String> =
+                (0..slots).map(|i| format!(r#""s{i}":"block/a""#)).collect();
+            let children: Vec<String> = (0..64).map(|c| format!(r#""c{c}":{{}}"#)).collect();
+            let json = format!(
+                r#"{{"loader":"neoforge:composite","textures":{{{}}},"children":{{{}}}}}"#,
+                textures.join(","),
+                children.join(",")
+            );
+            library(&[("t:wide", &json)], &[]).resolve("t:wide")
+        };
+        assert_eq!(children(&wide(10).unwrap()), 64);
+        assert!(wide(1000).is_err());
+        // ...or a parent whose `visibility` every child copies into the objects it hides.
+        let hiding = |entries: usize| {
+            let hidden: Vec<String> = (0..entries).map(|i| format!(r#""o{i}":false"#)).collect();
+            let obj = format!(
+                r#"{{"loader":"neoforge:obj","model":"t:x.obj","visibility":{{{}}}}}"#,
+                hidden.join(",")
+            );
+            let children: Vec<String> = (0..64)
+                .map(|c| format!(r#""c{c}":{{"parent":"t:o"}}"#))
+                .collect();
+            let json = format!(
+                r#"{{"loader":"neoforge:composite","children":{{{}}}}}"#,
+                children.join(",")
+            );
+            library(&[("t:o", &obj), ("t:c", &json)], &[]).resolve("t:c")
+        };
+        assert_eq!(children(&hiding(100).unwrap()), 64);
+        assert!(hiding(2000).is_err());
+        // ...or a few slots of long names: bytes count, not entries. Each child copies the
+        // inherited 100 KiB sprite twice (its slot, then its material).
+        let long = |count: usize| {
+            let sprite = format!("block/{}", "a".repeat(100 << 10));
+            let children: Vec<String> = (0..count).map(|c| format!(r#""c{c}":{{}}"#)).collect();
+            let json = format!(
+                r#"{{"loader":"neoforge:composite","textures":{{"all":"{sprite}"}},"children":{{{}}}}}"#,
+                children.join(",")
+            );
+            library(&[("t:long", &json)], &[]).resolve("t:long")
+        };
+        assert_eq!(children(&long(2).unwrap()), 2);
+        assert!(long(8).is_err());
+    }
+
     const OBJ: &str = "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nv 0 1 0\n\
         vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
         usemtl top\nf 1/1 4/4 3/3 2/2\nusemtl side\nf 1/1 2/2 5/4\nusemtl bare\nf 1/1 2/2 5/4\n";
@@ -666,5 +821,195 @@ mod loader_tests {
         assert_eq!(quads.len(), 1);
         assert_eq!(quads[0].facing, Direction::Down);
         assert_eq!(bake(&library, "t:restoring").len(), 2);
+    }
+
+    const EMPTY: &str = r#"{"loader":"neoforge:empty","textures":{"particle":"block/oak_planks"}}"#;
+    #[test]
+    fn empty_loader_bakes_nothing_and_keeps_its_particle_texture() {
+        let forged = EMPTY.replace("neoforge:empty", "forge:empty");
+        let blanked = r#"{"parent":"t:cube","loader":"neoforge:empty"}"#;
+        let library = library(
+            &[
+                ("t:cube", CUBE),
+                ("t:empty", EMPTY),
+                ("t:forged", &forged),
+                ("t:blanked", blanked),
+            ],
+            &[],
+        );
+        assert!(bake(&library, "t:empty").is_empty());
+        assert!(bake(&library, "t:forged").is_empty());
+        // An empty loader blanks even geometry inherited from its parent.
+        assert!(bake(&library, "t:blanked").is_empty());
+        let resolved = library.resolve("t:empty").unwrap();
+        assert_eq!(
+            resolved.material("particle").unwrap().unwrap().sprite,
+            "minecraft:block/oak_planks"
+        );
+    }
+
+    const TEXTURED_CUBE: &str = r##"{"textures":{"all":"block/a"},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"#all","cullface":"north"}}}]}"##;
+    fn transformed_cube(transform: &str) -> String {
+        TEXTURED_CUBE.replacen("{", &format!(r#"{{"transform":{transform},"#), 1)
+    }
+    fn close(actual: [f32; 3], expected: [f32; 3]) {
+        for (value, want) in actual.into_iter().zip(expected) {
+            assert!((value - want).abs() < 1e-4, "{actual:?} != {expected:?}");
+        }
+    }
+    fn bake_transformed(transform: &str) -> Vec<ModelQuad> {
+        let model = transformed_cube(transform);
+        let library = library(&[("t:moved", &model)], &[]);
+        bake(&library, "t:moved")
+    }
+    #[test]
+    fn root_transform_object_translation_and_scale_about_the_center() {
+        let quads = bake_transformed(
+            r#"{"translation":[0.25,0,0],"scale":[0.5,0.5,0.5],"origin":"center"}"#,
+        );
+        // The up face's first corner (0,1,0) halves toward the centre, then shifts.
+        assert_eq!(quads[0].positions[0], [0.5, 0.75, 0.25]);
+        assert_eq!(quads[0].positions[2], [1.0, 0.75, 0.75]);
+        assert_eq!(quads[0].facing, Direction::Up);
+        assert_eq!(quads[0].cull, Some(Direction::North));
+    }
+    #[test]
+    fn root_transform_matrix_forms_move_positions_and_cull() {
+        // The bare affine form is three rows of four; a 4x4 with an affine last
+        // row means the same, and `"matrix"` as the sole object key likewise.
+        for transform in [
+            "[[1,0,0,0.25],[0,1,0,0],[0,0,1,0]]",
+            "[[1,0,0,0.25],[0,1,0,0],[0,0,1,0],[0,0,0,1]]",
+            r#"{"matrix":[[1,0,0,0.25],[0,1,0,0],[0,0,1,0]]}"#,
+        ] {
+            let quads = bake_transformed(transform);
+            assert_eq!(quads[0].positions[0], [0.25, 1.0, 0.0], "{transform}");
+            assert_eq!(quads[0].cull, Some(Direction::North), "{transform}");
+        }
+        // A matrix scales about the corner: no pivot is folded in.
+        let quads = bake_transformed("[[0.5,0,0,0],[0,0.5,0,0],[0,0,0.5,0]]");
+        assert_eq!(quads[0].positions[0], [0.0, 0.5, 0.0]);
+    }
+    #[test]
+    fn root_transform_identity_forms_bake_like_no_transform() {
+        let plain = {
+            let library = library(&[("t:plain", TEXTURED_CUBE)], &[]);
+            bake(&library, "t:plain")
+        };
+        for transform in [
+            "\"identity\"",
+            "null",
+            r#"{"left_rotation":[0,0,0,1],"origin":"corner"}"#,
+        ] {
+            let quads = bake_transformed(transform);
+            assert_eq!(quads.len(), plain.len(), "{transform}");
+            assert_eq!(quads[0].positions, plain[0].positions, "{transform}");
+            assert_eq!(quads[0].cull, plain[0].cull, "{transform}");
+        }
+    }
+    #[test]
+    fn root_transform_rotation_spellings_agree_and_turn_the_cull() {
+        let forms = [
+            r#"{"left_rotation":[0,90,0],"origin":"center"}"#,
+            r#"{"left_rotation":[0,0.7071068,0,0.7071068],"origin":"center"}"#,
+            r#"{"left_rotation":{"y":90},"origin":"center"}"#,
+            r#"{"left_rotation":{"axis":[0,1,0],"angle":1.5707964},"origin":"center"}"#,
+            r#"{"rotation":[{"y":90}],"origin":"center"}"#,
+            r#"{"left_rotation":{"x":0,"y":90,"z":0},"origin":[0.5,0.5,0.5]}"#,
+        ];
+        let mut expected: Option<[[f32; 3]; 4]> = None;
+        for transform in forms {
+            let quads = bake_transformed(transform);
+            // Corner (0,1,0) turns about the centre to (0,1,1); north turns west.
+            close(quads[0].positions[0], [0.0, 1.0, 1.0]);
+            assert_eq!(quads[0].facing, Direction::Up, "{transform}");
+            assert_eq!(quads[0].cull, Some(Direction::West), "{transform}");
+            if let Some(want) = expected {
+                for (got, want) in quads[0].positions.into_iter().zip(want) {
+                    close(got, want);
+                }
+            } else {
+                expected = Some(quads[0].positions);
+            }
+        }
+    }
+    #[test]
+    fn root_transform_rotation_reevaluates_facing() {
+        let quads = bake_transformed(r#"{"left_rotation":[90,0,0],"origin":"center"}"#);
+        // The up face now looks south, with its first corner swung to (0,1,1).
+        assert_eq!(quads[0].facing, Direction::South);
+        close(quads[0].positions[0], [0.0, 1.0, 1.0]);
+        // North turns up under a quarter turn about X.
+        assert_eq!(quads[0].cull, Some(Direction::Up));
+    }
+    #[test]
+    fn invalid_root_transforms_are_rejected_without_panicking() {
+        for bad in [
+            r#""sideways""#,
+            "42",
+            "[[1,0,0,0],[0,1,0,0]]",
+            "[[1,0,0],[0,1,0],[0,0,1]]",
+            "[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,1,1]]",
+            r#"{"translation":[0,0]}"#,
+            r#"{"translation":[1e400,0,0]}"#,
+            r#"{"left_rotation":[0,0,0,0]}"#,
+            r#"{"left_rotation":[]}"#,
+            r#"{"left_rotation":[0,90]}"#,
+            r#"{"origin":"middle"}"#,
+            r#"{"scale":[1,1]}"#,
+            r#"{"unknown":1}"#,
+            r#"{"rotation":[0,90,0],"left_rotation":[0,0,0,1]}"#,
+            r#"{"matrix":[[1,0,0,0],[0,1,0,0],[0,0,1,0]],"scale":[1,1,1]}"#,
+        ] {
+            let json = format!(r#"{{"transform":{bad}}}"#);
+            assert!(CuboidModel::from_json(&json).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn root_transform_is_inherited_until_a_model_replaces_it() {
+        let parent = r##"{"textures":{"all":"block/a"},"transform":{"translation":[0.25,0,0]},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"up":{"texture":"#all"}}}]}"##;
+        let library = library(
+            &[
+                ("t:parent", parent),
+                ("t:child", r#"{"parent":"t:parent"}"#),
+                ("t:reset", r#"{"parent":"t:parent","transform":"identity"}"#),
+            ],
+            &[],
+        );
+        assert_eq!(bake(&library, "t:child")[0].positions[0], [0.25, 1.0, 0.0]);
+        assert_eq!(bake(&library, "t:reset")[0].positions[0], [0.0, 1.0, 0.0]);
+    }
+    #[test]
+    fn composite_bakes_an_empty_child_and_transformed_children() {
+        let composite = r#"{"loader":"neoforge:composite","transform":{"translation":[0.25,0,0]},
+            "textures":{"all":"block/shared"},
+            "children":{
+                "gone":{"parent":"t:empty"},
+                "cube":{"parent":"t:cube"},
+                "moved":{"parent":"t:cube","transform":[[1,0,0,0],[0,1,0,0.25],[0,0,1,0]]}}}"#;
+        let library = library(
+            &[("t:cube", CUBE), ("t:empty", EMPTY), ("t:comp", composite)],
+            &[],
+        );
+        let quads = bake(&library, "t:comp");
+        assert_eq!(
+            sprites(&quads),
+            ["minecraft:block/shared", "minecraft:block/shared"]
+        );
+        // The composite's own shift reaches both children; the moved child's
+        // own shift stacks inside it.
+        assert_eq!(quads[0].positions[0], [0.25, 1.0, 0.0]);
+        assert_eq!(quads[1].positions[0], [0.25, 1.25, 0.0]);
+    }
+    #[test]
+    fn obj_root_transform_moves_obj_faces() {
+        let model = OBJ_MODEL.replacen(
+            "{",
+            r#"{"transform":{"translation":[0.25,0,0],"origin":"corner"},"#,
+            1,
+        );
+        let library = library(&[("t:o", &model)], &OBJ_FILES);
+        let quads = bake(&library, "t:o");
+        assert_eq!(quads[0].positions[0], [0.25, 0.0, 0.0]);
     }
 }

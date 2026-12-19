@@ -6,9 +6,11 @@
 //! server writes it down every minute for playhorizon.dev/stats (`history`, the `official`
 //! series). [`OFFICIAL_ADDRESS`] is the official server's built-in address for both; the launcher
 //! takes the current one from `launcher/links.json`.
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use horizon_platform::protocol::resolve_server_addresses;
 
 /// Horizon's official survival server (SMP), from `horizon_addresses`. The launcher's server list
 /// offers the same entry (`launcher/src/server_list.rs`) until links.json names another; the
@@ -60,8 +62,10 @@ pub fn split_address(address: &str) -> Option<(String, u16)> {
     }
 }
 
-/// Asks `address` for its status within `timeout` (to connect, and again for each read and
-/// write), and returns its player count.
+/// Asks `address` for its status within `timeout` -- one deadline for the whole exchange
+/// (connect, write, answer), so a server sending slowly cannot hold the call past it -- and
+/// returns its player count. The deadline starts once the name is resolved; looking the name
+/// (and the address's SRV record, by the caller) up keeps the system resolver's own timeouts.
 pub fn players(address: &str, timeout: Duration) -> Result<Players, String> {
     let (host, port) = split_address(address).ok_or("not a server address")?;
     players_at(address, (&host, port), timeout)
@@ -75,21 +79,68 @@ pub fn players_at(
     timeout: Duration,
 ) -> Result<Players, String> {
     let (host, port) = split_address(address).ok_or("not a server address")?;
-    let addr = target
-        .to_socket_addrs()
-        .map_err(|e| e.to_string())?
-        .next()
-        .ok_or("the name has no address")?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
+    let addr = first_address(target)?;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 3600));
+    let mut stream =
+        TcpStream::connect_timeout(&addr, left(deadline)?).map_err(|e| e.to_string())?;
     stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .set_write_timeout(Some(left(deadline)?))
         .map_err(|e| e.to_string())?;
     stream
         .write_all(&request(&host, port))
         .map_err(|e| e.to_string())?;
-    let json = read_answer(&mut stream)?;
+    let json = read_answer(&mut DeadlineReader {
+        stream: &mut stream,
+        deadline,
+    })?;
     parse_players(&json)
+}
+
+fn first_address(target: (&str, u16)) -> Result<SocketAddr, String> {
+    resolve_server_addresses(target.0, target.1)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "the name has no address".to_owned())
+}
+
+/// What is left until `deadline`, or the exchange is out of time.
+fn left(deadline: Instant) -> Result<Duration, String> {
+    match deadline.checked_duration_since(Instant::now()) {
+        Some(d) if !d.is_zero() => Ok(d),
+        _ => Err("no answer in time".into()),
+    }
+}
+
+/// The socket's reader for a status answer, holding the exchange to one deadline: before every
+/// read it sets the read timeout to what is left, so a server trickling a byte at a time cannot
+/// stretch the exchange past it (a per-read timeout would allow the whole timeout again for
+/// every byte). A read the socket's timeout ends is reported as the deadline passing, not as
+/// the OS's error: on Unix that is `WouldBlock`, on Windows `TimedOut`.
+struct DeadlineReader<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let timeout =
+            left(self.deadline).map_err(|e| io::Error::new(io::ErrorKind::TimedOut, e))?;
+        self.stream.set_read_timeout(Some(timeout))?;
+        match self.stream.read(buf) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))
+            }
+            other => other,
+        }
+    }
 }
 
 /// The handshake (next state: status) and the status request, each framed with its length.
@@ -167,7 +218,7 @@ pub fn parse_players(json: &str) -> Result<Players, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
+    use std::net::{SocketAddrV6, TcpListener};
 
     fn answer(json: &str) -> Vec<u8> {
         let mut packet = Vec::new();
@@ -198,6 +249,14 @@ mod tests {
     }
 
     #[test]
+    fn scoped_ipv6_status_target_keeps_its_numeric_interface_scope() {
+        assert_eq!(
+            first_address(("fe80::1%7", 25565)).unwrap(),
+            SocketAddr::V6(SocketAddrV6::new("fe80::1".parse().unwrap(), 25565, 0, 7,))
+        );
+    }
+
+    #[test]
     fn varints_are_vanillas() {
         for (value, bytes) in [
             (0, vec![0x00]),
@@ -214,6 +273,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_server_answers_its_player_count() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -240,7 +300,7 @@ mod tests {
     #[test]
     fn bad_answers_are_refused() {
         assert!(read_answer(&mut [0x00].as_slice()).is_err());
-        assert!(read_answer(&mut answer("{}")[..2].as_ref()).is_err());
+        assert!(read_answer(&mut &answer("{}")[..2]).is_err());
         let mut wrong_id = answer("{}");
         wrong_id[1] = 0x01;
         assert!(read_answer(&mut wrong_id.as_slice()).is_err());
@@ -256,7 +316,47 @@ mod tests {
         );
     }
 
+    /// A server that announces a whole answer and then trickles it a byte at a time must not
+    /// hold the call past the timeout: the timeout is one deadline for the exchange, not a
+    /// fresh allowance for every read. The answer sent is well-formed, so reading it whole
+    /// (about 2 s here) would succeed; the call must instead stop at its 200 ms.
     #[test]
+    #[ignore = "daily"]
+    fn a_trickling_answer_stops_at_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let expected = request("127.0.0.1", port);
+            let mut got = vec![0; expected.len()];
+            socket.read_exact(&mut got).unwrap();
+            assert_eq!(got, expected);
+            let json = format!("{:<98}", r#"{"players":{"online":1,"max":2}}"#);
+            let wire = answer(&json);
+            // The length goes at once; the packet then a byte every 20 ms.
+            if socket.write_all(&wire[..1]).is_err() {
+                return;
+            }
+            for byte in &wire[1..] {
+                std::thread::sleep(Duration::from_millis(20));
+                if socket.write_all(&[*byte]).is_err() {
+                    return;
+                }
+            }
+        });
+        let started = Instant::now();
+        let result = players(&format!("127.0.0.1:{port}"), Duration::from_millis(200));
+        let elapsed = started.elapsed();
+        assert_eq!(result, Err("no answer in time".to_string()));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the call took {elapsed:?}"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn nobody_listening_fails_within_the_timeout() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

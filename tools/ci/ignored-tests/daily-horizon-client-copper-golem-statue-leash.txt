@@ -1,0 +1,2 @@
+# A copper golem turning to statue drops its lead only under entity_drops, using prepared vanilla resources.
+horizon-client game::copper_golems::statue_leash_tests::a_leashed_golem_turning_to_statue_drops_its_lead_only_with_entity_drops lib daily resources

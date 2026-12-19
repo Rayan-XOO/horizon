@@ -6,6 +6,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import net.minecraft.client.*;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.util.datafix.DataFixers;
 
 /**
@@ -15,6 +17,33 @@ import net.minecraft.util.datafix.DataFixers;
  * supplies the data fixer.
  */
 public final class VanillaOptionsOracle {
+    /** Options.percentValueLabel is private static: replay it through reflection. */
+    static final Method PERCENT_LABEL = percentLabelMethod();
+
+    static Method percentLabelMethod() {
+        try {
+            Method m = Options.class.getDeclaredMethod("percentValueLabel", Component.class, double.class);
+            m.setAccessible(true);
+            return m;
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    static Object percentLabel(double value) throws Exception {
+        Component label = (Component) PERCENT_LABEL.invoke(null, Component.literal("Caption"), value);
+        return ((TranslatableContents) label.getContents()).getArgs()[1];
+    }
+
+    /** The same message function used by OptionInstanceSliderButton.updateMessage. */
+    @SuppressWarnings("unchecked")
+    static String caption(OptionInstance<Double> option) throws Exception {
+        Field field = OptionInstance.class.getDeclaredField("toString");
+        field.setAccessible(true);
+        var label = (java.util.function.Function<Double, Component>) field.get(option);
+        return label.apply(option.get()).getString();
+    }
+
     public static void main(String[] args) throws Exception {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
@@ -39,6 +68,18 @@ public final class VanillaOptionsOracle {
         try (var out = new PrintWriter(Files.newBufferedWriter(Path.of(args[1]), StandardCharsets.UTF_8))) {
             boolean first = true;
             for (Path file : files) {
+                if (file.getFileName().toString().equals("percent.txt")) {
+                    // One stored double per line: print percentValueLabel's
+                    // whole-percent argument, the label's second translatable arg.
+                    out.print("== percent.txt\n");
+                    for (String line : Files.readString(file, StandardCharsets.UTF_8).split("\n")) {
+                        String value = line.strip();
+                        if (!value.isEmpty()) {
+                            out.print(value + " " + percentLabel(Double.parseDouble(value)) + "\n");
+                        }
+                    }
+                    continue;
+                }
                 Path target = work.resolve("options.txt");
                 Files.deleteIfExists(target);
                 if (!file.getFileName().toString().equals("absent.txt")) {
@@ -48,6 +89,12 @@ public final class VanillaOptionsOracle {
                 options.save();
                 out.print("== " + file.getFileName() + "\n");
                 out.print(Files.readString(target, StandardCharsets.UTF_8));
+                if (file.getFileName().toString().startsWith("captions-")) {
+                    for (var option : List.of(options.mouseWheelSensitivity(), options.chunkSectionFadeInTime(),
+                            options.chatDelay(), options.notificationDisplayTime())) {
+                        out.print(caption(option) + "\n");
+                    }
+                }
                 if (first) {
                     first = false;
                     out.print("== keys\n");

@@ -8,6 +8,7 @@ use wgpu::TextureFormat as T;
 
 #[test]
 fn a_float_output_into_an_integer_buffer_writes_its_bits() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Gpu::new() else { return };
     let files = vec![
         ("composite.vsh".into(), VERTEX.into()),
@@ -52,10 +53,10 @@ fn a_float_output_into_an_integer_buffer_writes_its_bits() {
         },
         horizon_shaders::GameInputs::default(),
     );
-    let hud = HudBatch::new(SIZE);
+    let hud = HudBatch::scratch(SIZE);
     let mut frame = fixture_frame(&hud);
     frame.title = false;
-    let pixels = gpu.render(&mut post, &color, &depth, &frame, &mut |_, _, _, _| {});
+    let pixels = gpu.render(&mut post, &color, &depth, &frame, &mut |_, _, _, _, _| {});
     let width = SIZE[0] as usize;
     let (top, bottom) = (pixels[0], pixels[(SIZE[1] as usize - 1) * width]);
     assert!(

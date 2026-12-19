@@ -1,0 +1,3 @@
+# A content mod's living type that declares its box (#20595), read through a content root over prepared resources.
+horizon-client-lib mobs::content_box_tests::a_template_type_with_a_declared_box_is_that_size lib daily resources
+horizon-client-lib mobs::content_box_tests::a_template_type_without_a_box_keeps_its_templates lib daily resources

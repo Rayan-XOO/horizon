@@ -10,12 +10,12 @@ use wgpu::util::DeviceExt;
 /// matrix holds a third of 16777 rounded to a float, which leaves an error near 1e-4 after the
 /// subtraction.
 #[test]
+#[ignore = "daily"]
 fn ftransform_applies_the_model_view_matrix_before_the_projection() {
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let third = 1.0f32 / 3.0;
     let model_view = glam::Mat4::from_translation(glam::Vec3::new(-16777.0, 2.0, 0.0));
     let projection = glam::Mat4::from_scale(glam::Vec3::new(third, 0.5, 1.0));
@@ -174,6 +174,7 @@ fn ftransform(
         format: wgpu::TextureFormat::Rgba32Uint,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,

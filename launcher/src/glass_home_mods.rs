@@ -4,8 +4,9 @@
 //! and its on/off `Toggle` at the row's end. Dark appearance only.
 use super::*;
 use crate::glass_ui::{self as ui, white};
+use build_mode::ModKind;
 use glass_home_lists::Listener;
-use horizon_launcher::browser::horizon::Standing;
+use horizon_launcher::github_mods;
 use horizon_theme::glass::{ink, radius};
 use instance_mods::ModRow;
 use servers_page::Field;
@@ -15,7 +16,7 @@ impl Launcher {
     pub(super) fn glass_instance_mods(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let busy = self.mods.busy.is_some();
-        let updates = self.mods.updates.len();
+        let updates = self.mods_updatable().len();
         let name = self
             .selected_instance()
             .map(|i| i.name.clone())
@@ -25,7 +26,9 @@ impl Launcher {
         let mut body = div().flex().flex_col();
         body = body.children(self.mods_busy_plate());
         if !fresh {
-            return body.child(ui::empty().child(tr("Reading the mods…")));
+            return body
+                .child(ui::empty().child(tr("Reading the mods…")))
+                .child(m.pending_list(&self.content_scroll.handle));
         }
         if count == 0 {
             return body.child(
@@ -33,7 +36,9 @@ impl Launcher {
                     .flex()
                     .gap(px(4.))
                     .child(trf("No mods in {name} yet.", &[("name", &name)]))
-                    .child(ui::link("instance-mods-find", tr("Find mods")).on_click(find_mods(cx))),
+                    .child(
+                        ui::link("instance-mods-find", tr("Find mods"), &t).on_click(find_mods(cx)),
+                    ),
             );
         }
         let note = match count {
@@ -61,6 +66,82 @@ impl Launcher {
                 cx.notify();
             }))
         });
+        let visible: Vec<ModRow> = self
+            .instance_mods
+            .list
+            .iter()
+            .filter(|r| filter.is_empty() || r.name.to_lowercase().contains(&filter))
+            .cloned()
+            .collect();
+        let selected = self.instance_mods.selected.len();
+        let all_visible_selected = !visible.is_empty()
+            && visible
+                .iter()
+                .all(|r| self.instance_mods.selected.contains(&r.file));
+        let select_all = (visible.len() > 1 && !busy).then(|| {
+            ui::quiet(
+                "instance-mods-select-all",
+                if all_visible_selected {
+                    tr("Select none")
+                } else {
+                    tr("Select all")
+                },
+                36.,
+                &t,
+            )
+            .on_click(cx.listener({
+                let visible = visible.clone();
+                move |this, _: &ClickEvent, _, cx| {
+                    this.instance_mods.select_visible(&visible);
+                    cx.notify();
+                }
+            }))
+        });
+        let confirming = self.instance_mods.confirm_remove_selected;
+        let remove_selected = (selected > 0 && !busy).then(|| {
+            ui::tabular(
+                ui::quiet(
+                    "instance-mods-remove-selected",
+                    if confirming {
+                        trf(
+                            "Remove {count} for good",
+                            &[("count", &selected.to_string())],
+                        )
+                    } else {
+                        trf(
+                            "Remove selected ({count})",
+                            &[("count", &selected.to_string())],
+                        )
+                    },
+                    36.,
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.instance_mods.confirm_remove_selected {
+                        this.remove_selected_mods();
+                    } else {
+                        this.instance_mods.confirm_remove_selected = true;
+                    }
+                    cx.notify();
+                })),
+            )
+        });
+        let missing = self.missing_mods();
+        let remove_missing = (missing > 0 && !busy).then(|| {
+            ui::quiet(
+                "instance-mods-remove-missing",
+                trf(
+                    "Remove missing ({count})",
+                    &[("count", &missing.to_string())],
+                ),
+                36.,
+                &t,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.forget_missing_mods(None);
+                cx.notify();
+            }))
+        });
         body = body.child(
             ui::list_head(note).child(
                 div()
@@ -68,7 +149,10 @@ impl Launcher {
                     .items_center()
                     .gap(px(8.))
                     .child(field)
+                    .children(select_all)
+                    .children(remove_selected)
                     .children(update_all)
+                    .children(remove_missing)
                     .child(
                         ui::quiet_icon(
                             "instance-mods-add",
@@ -83,19 +167,61 @@ impl Launcher {
         );
         let native = self.mods.java.is_none()
             && self.instance_mods.list.iter().any(|r| {
-                r.native.is_some()
+                r.native_id().is_some()
                     || r.entry
                         .as_ref()
                         .is_some_and(|e| native_status::is_native_file(&e.file))
             });
         body = body.children(native.then(|| self.native_build(cx)).flatten());
-        let rows: Vec<ModRow> = self
-            .instance_mods
-            .list
+        // Mods the last build left out stay installed: the build says which, and why.
+        let left_out = if native {
+            self.native_left_out()
+        } else {
+            Vec::new()
+        };
+        // Each with Switch off, which stops the build trying it until its author updates it.
+        let t = self.theme;
+        let lines: Vec<Div> = left_out
             .iter()
-            .filter(|r| filter.is_empty() || r.name.to_lowercase().contains(&filter))
-            .cloned()
+            .map(|left| {
+                let row = self
+                    .instance_mods
+                    .list
+                    .iter()
+                    .find(|r| r.on && r.has_switch() && r.native_id() == Some(left.id.as_str()))
+                    .cloned();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        ui::text(13., FontWeight::NORMAL, 1.)
+                            .text_color(ui::warn())
+                            .flex_1()
+                            .min_w_0()
+                            .child(left.label()),
+                    )
+                    .children(row.map(|row| {
+                        ui::quiet(
+                            SharedString::from(format!("left-off-{}", left.id)),
+                            tr("Switch off"),
+                            32.,
+                            &t,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                match &row.native {
+                                    Some(native) => this.switch_native_mod(native, true),
+                                    None => this.switch_mod(&row),
+                                }
+                                cx.notify();
+                            },
+                        ))
+                    }))
+            })
             .collect();
+        body = body.children((!lines.is_empty()).then(|| self.panel().gap(px(8.)).children(lines)));
+        let rows = visible;
         if rows.is_empty() {
             return body.child(ui::empty().child(tr("No mod matches.")));
         }
@@ -109,20 +235,34 @@ impl Launcher {
             self.instance_mods.cull.clone(),
             self.content_scroll.handle.clone(),
         );
+        let native_snapshot = native.then(|| self.native_row_snapshot(cx));
         let list = cull.column(
             &scroll,
             rows.len(),
             0.,
             |_| false,
             |i| {
-                self.glass_mod_row(rows[i].clone(), busy, cx)
-                    .into_any_element()
+                self.glass_mod_row(
+                    rows[i].clone(),
+                    &left_out,
+                    native_snapshot.as_ref(),
+                    busy,
+                    cx,
+                )
+                .into_any_element()
             },
         );
         body.child(list)
     }
 
-    fn glass_mod_row(&mut self, row: ModRow, busy: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn glass_mod_row(
+        &mut self,
+        row: ModRow,
+        left_out: &[native_mods::LeftOut],
+        native_snapshot: Option<&build_mode::NativeRowSnapshot>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let t = self.theme;
         let key = SharedString::from(format!("mod-{}", row.file));
         let hovered = self.list_hover.as_ref() == Some(&key);
@@ -145,26 +285,41 @@ impl Launcher {
         } else {
             glass_home_lists::picture(None, "puzzle")
         };
-        let source = if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
-            trf("from GitHub: {source}", &[("source", &origin.label())])
+        let source = if row.missing {
+            tr("File missing").to_string()
+        } else if let Some(error) = &row.error {
+            error.clone()
         } else {
-            match &row.entry {
-                Some(e) if e.dependency => trf(
-                    "{source} · needed by another mod",
-                    &[("source", e.source.label())],
-                ),
-                Some(e) => e.source.label().to_string(),
-                None => trf(
-                    "Local file · {file}",
-                    &[("file", row.file.trim_start_matches("mods/"))],
-                ),
+            let base = if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
+                trf("from GitHub: {source}", &[("source", &origin.label())])
+            } else {
+                match &row.entry {
+                    Some(e) => e.source.label().to_string(),
+                    None => tr("Local file").to_string(),
+                }
+            };
+            let mut parts = vec![base];
+            if !row.required_by.is_empty() {
+                parts.push(trf(
+                    "Needed by {mods}",
+                    &[("mods", &row.required_by.join(", "))],
+                ));
+            } else if row.entry.as_ref().is_some_and(|e| e.dependency) {
+                parts.push(tr("needed by another mod").to_string());
             }
+            if !row.missing_deps.is_empty() {
+                parts.push(trf(
+                    "Missing: {deps}",
+                    &[("deps", &row.missing_deps.join(", "))],
+                ));
+            }
+            parts.join(" · ")
         };
         let note = match row.version.is_empty() {
             true => source,
             false => format!("{} · {source}", row.version),
         };
-        let update = row.entry.as_ref().and_then(|e| {
+        let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
             let number = self.mods.updates.get(&key)?.clone();
             let (source, id) = key;
@@ -177,49 +332,98 @@ impl Launcher {
             Some(match busy {
                 true => chip.opacity(0.4).cursor_default(),
                 false => chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods_install(source, id.clone(), None);
+                    this.mods_install(crate::mods_page::InstallRequest::Installed(
+                        source,
+                        id.clone(),
+                    ));
                     cx.notify();
                 })),
             })
         });
-        let controls = match &row.native {
-            Some(native) => self.native_mod_actions(native, busy, cx),
-            None => {
-                let switch_row = row.clone();
-                div().child(
-                    ui::toggle(
-                        SharedString::from(format!("mod-switch-{}", row.file)),
-                        row.on,
-                        self.look.accent,
-                        self.look.on_accent,
-                        &t,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.switch_mod(&switch_row);
-                            cx.notify();
-                        },
-                    )),
+        let status = self.mod_status(&row, left_out, native_snapshot, cx);
+        // A GitHub mod keeps its Update (or Check for updates) and Source on the row.
+        let github = row
+            .native
+            .as_ref()
+            .and_then(|n| n.origin.as_ref())
+            .map(|origin| self.github_actions(origin, busy || self.github.busy(), cx));
+        let menu = self.mod_menu(&row, busy, cx);
+        let switch_row = row.clone();
+        // A missing file has nothing to switch: its one action is Remove.
+        let controls = if row.missing {
+            let chip = ui::quiet(
+                SharedString::from(format!("mod-remove-missing-{}", row.file)),
+                tr("Remove"),
+                32.,
+                &t,
+            );
+            div().child(match busy {
+                true => chip.opacity(0.4).cursor_default(),
+                false => chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.forget_missing_mods(Some(&switch_row.file));
+                    cx.notify();
+                })),
+            })
+        } else {
+            div().children(row.has_switch().then(|| {
+                ui::toggle(
+                    SharedString::from(format!("mod-switch-{}", row.file)),
+                    row.on,
+                    self.look.accent,
+                    self.look.on_accent,
+                    &t,
                 )
-            }
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    match &switch_row.native {
+                        Some(native) => this.switch_native_mod(native, switch_row.on),
+                        None => this.switch_mod(&switch_row),
+                    }
+                    cx.notify();
+                }))
+            }))
         };
-        let standing = row.standing.as_ref().map(|s| {
-            let (tone, line) = match s {
-                Standing::Built(line) => (ui::live(), line),
-                Standing::Moved(line) => (ui::warn(), line),
-                Standing::LeftOut(line) => (ui::danger(), line),
-                Standing::Expected(true, line) => (white(ink::QUIET), line),
-                Standing::Expected(false, line) => (ui::warn(), line),
-            };
-            ui::text(13., FontWeight::MEDIUM, ink::FULL)
-                .line_height(px(19.5))
-                .text_color(tone)
-                .child(line.clone())
-        });
+        let ticked = self.instance_mods.selected.contains(&row.file);
+        let select_file = row.file.clone();
+        let select = div()
+            .id(SharedString::from(format!("mod-select-{}", row.file)))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(white(if ticked { 0.45 } else { 0.22 }))
+            .bg(white(if ticked { 0.14 } else { 0.03 }))
+            .tooltip(ui::tip(if ticked {
+                tr("Selected for removal")
+            } else {
+                tr("Select for removal")
+            }))
+            .children(ticked.then(|| ui::icon("tick-02", 14., white(0.95)).relative()));
+        let select = match busy {
+            true => select.opacity(0.4).cursor_default(),
+            false => crate::keyboard(select.cursor_pointer(), &t).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.instance_mods.toggle_select(&select_file);
+                    cx.notify();
+                },
+            )),
+        };
         ui::list_row(key, hovered, hover, &t)
+            .child(select)
             .child(icon)
-            .child(ui::list_text(row.name.clone(), note).children(standing))
+            .child(ui::list_text(row.name.clone(), note))
+            .children(row.kind.as_ref().map(|(kind, _)| {
+                self.with_reason(
+                    kind_pill(*kind).id(SharedString::from(format!("kind-{}", row.file))),
+                    kind.hint(),
+                )
+            }))
+            .child(status.relative())
             .children(update.map(|u| u.relative()))
+            .children(github.map(|g| g.relative()))
             .child(
                 controls
                     .relative()
@@ -227,15 +431,460 @@ impl Launcher {
                     .items_center()
                     .rounded(px(radius::CONTROL)),
             )
+            .child(menu)
             .text_color(white(1.))
+    }
+
+    /// The row's one status: a dot and a short word, in the colour of what it says. Each native
+    /// mod has its own: only the mods that changed need a build, and a failed build marks only
+    /// the mods that stopped it.
+    fn mod_status(
+        &self,
+        row: &ModRow,
+        left_out: &[native_mods::LeftOut],
+        native_snapshot: Option<&build_mode::NativeRowSnapshot>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = row.native_id().map(str::to_owned);
+        let mine = self
+            .selected_instance()
+            .is_some_and(|i| self.native_for.as_deref() == Some(i.id.as_str()));
+        let unbuilt = id
+            .as_deref()
+            .and_then(|id| native_snapshot.and_then(|snap| snap.mod_unbuilt(id)));
+        let left = id
+            .as_deref()
+            .and_then(|id| left_out.iter().find(|l| l.id == id));
+        let (word, color) = match id.as_deref() {
+            _ if row.missing => (tr("File missing"), ui::warn()),
+            _ if !row.on => (tr("Off"), white(ink::QUIET)),
+            _ if row.error.is_some() => (tr("Failed"), ui::danger()),
+            _ if !row.missing_deps.is_empty() => (tr("Missing dependency"), ui::warn()),
+            None => (tr("Ready"), ui::live()),
+            // The last build left it out: the card above says why, with Switch off.
+            Some(_) if left.is_some() => (tr("Left out"), ui::warn()),
+            Some(id) if mine && self.native_failed_mods.iter().any(|f| f == id) => {
+                (tr("Failed"), ui::danger())
+            }
+            Some(_) if mine && unbuilt == Some(true) && self.native_step.is_some() => {
+                (tr("Building"), ui::color(self.look.accent))
+            }
+            // Native mods run as real code: nothing builds until the player allows them.
+            Some(_) if self.settings.native_mods_allowed_at.is_none() => {
+                (tr("Needs permission"), ui::warn())
+            }
+            Some(id) if native_snapshot.is_some_and(|snap| snap.route_is_invalid(id)) => {
+                (tr("Does not fit"), ui::warn())
+            }
+            Some(_) if unbuilt.is_none() => (tr("Reading the mods…"), white(ink::QUIET)),
+            Some(_) if unbuilt == Some(true) => (tr("Needs build"), ui::warn()),
+            Some(_) => (tr("Ready"), ui::live()),
+        };
+        let shown = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .child(div().size(px(6.)).rounded_full().bg(color))
+            .child(
+                ui::text(12., FontWeight::MEDIUM, 1.)
+                    .text_color(color)
+                    .child(word),
+            )
+            .id(SharedString::from(format!("mod-status-{}", row.file)));
+        // Nothing here grants the permission: say where it is asked for.
+        let shown = match left {
+            Some(left) => self.with_reason(shown, &left.label()),
+            None if word == tr("Missing dependency") => self.with_reason(
+                shown,
+                &trf(
+                    "Missing required dependencies: {deps}",
+                    &[("deps", &row.missing_deps.join(", "))],
+                ),
+            ),
+            None if word == tr("Needs permission") => self.with_reason(
+                shown,
+                tr("Native mods need your permission before they build. Build asks you first."),
+            ),
+            None => shown,
+        };
+        // A native mod's word opens what its chip says on the old look: how it reaches the game
+        // (fits, exact build only, does not fit, did not build) and what can be done.
+        let facts = id
+            .as_deref()
+            // Its menu can turn the mod off: not from a row that may not switch that id.
+            .filter(|_| row.on && row.has_switch())
+            .and_then(|id| {
+                native_snapshot
+                    .and_then(|snap| self.route_facts_in(id, snap))
+                    .map(|facts| (id.to_owned(), facts))
+            });
+        let Some((id, facts)) = facts else {
+            return div().child(shown);
+        };
+        let open = self.mods.route_open.as_deref() == Some(id.as_str());
+        let toggle = id.clone();
+        let button = crate::keyboard(
+            div()
+                .id(SharedString::from(format!("mod-route-{}", row.file)))
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(radius::SMALL))
+                .cursor_pointer()
+                .bg(facts.color().opacity(if open { 0.2 } else { 0. }))
+                .hover(|s| s.bg(white(0.07)))
+                .child(shown),
+            &self.theme,
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if this.closed_by_this_press(event) {
+                return;
+            }
+            this.mods.route_open = match this.mods.route_open.as_deref() {
+                Some(open) if open == toggle => None,
+                _ => Some(toggle.clone()),
+            };
+            cx.notify();
+        }));
+        let menu = open.then(|| {
+            gpui::deferred(
+                div().absolute().top(px(32.)).right_0().child(
+                    gpui::anchored()
+                        .anchor(gpui::Anchor::TopRight)
+                        .child(self.route_menu(&id, &facts, cx)),
+                ),
+            )
+            .with_priority(1)
+        });
+        div().relative().child(button).children(menu)
+    }
+
+    /// A local file's switch, with the native consent step for a native one.
+    fn switch_native_mod(&mut self, native: &native_status::Installed, on: bool) {
+        if native.native() && !on && self.settings.native_mods_allowed_at.is_none() {
+            self.pending_consent = Some(PendingConsent::Local(
+                native_consent::NamedMod::untracked(native.id.clone(), native.display_name()),
+            ));
+            return;
+        }
+        let home = self.mods.home();
+        let Some(_lock) = horizon_launcher::browser::try_lock_home(&home) else {
+            self.mods.message = Some(Err(tr("Wait for the current operation to finish.").into()));
+            return;
+        };
+        self.mods.message = horizon_launcher::browser::java::set_enabled(&home, &native.id, !on)
+            .err()
+            .map(Err);
+        self.instance_mods_changed();
+    }
+
+    /// The ⋮ button and, when open, its menu.
+    fn mod_menu(&mut self, row: &ModRow, busy: bool, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let id = format!("mod-menu:{}", row.file);
+        let open = self
+            .mods
+            .route_open
+            .as_deref()
+            .is_some_and(|o| o.starts_with(&id));
+        // The confirmation belongs to the row's state when it started: if a missing file comes
+        // back meanwhile, the row asks again before the ordinary Remove, which deletes the file.
+        let again = if row.missing {
+            format!("{id}:forget")
+        } else {
+            format!("{id}:remove")
+        };
+        let confirming = self.mods.route_open.as_deref() == Some(again.as_str());
+        let button = ui::icon_button(
+            format!("mod-more-{}", row.file),
+            "more-vertical",
+            32.,
+            18.,
+            radius::SMALL,
+            open,
+            &t,
+        )
+        .tooltip(ui::tip(tr("More for this mod")))
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if this.closed_by_this_press(event) {
+                return;
+            }
+            this.mods.route_open = match this.mods.route_open.as_deref() {
+                Some(o) if o.starts_with(&id) => None,
+                _ => Some(id.clone()),
+            };
+            cx.notify();
+        }));
+        let mut wrap = div().relative().flex_none().child(button);
+        if !open {
+            return wrap;
+        }
+        let home = self.mods.home();
+        let path = home.join(&row.file);
+        let folder = path.parent().map_or(home, |p| p.to_path_buf());
+        let item = |name: &str, label: SharedString, note: String, locked: bool| {
+            ui::menu_item(format!("mod-menu-{name}"), label, note, locked, &t)
+        };
+        let mut menu = ui::popover(260.)
+            .bg(if ui::light() {
+                gpui::white().opacity(0.94)
+            } else {
+                ui::color(0x16112b).opacity(0.94)
+            })
+            .id("mod-menu")
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.mods.route_open = None;
+                cx.notify();
+            }))
+            .child(
+                item(
+                    "folder",
+                    tr("Open folder").into(),
+                    tr("Where the file is").to_string(),
+                    false,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mods.route_open = None;
+                    cx.open_with_system(&folder);
+                    cx.notify();
+                })),
+            );
+        if row.native_id().is_some() {
+            menu = menu.child(
+                item(
+                    "log",
+                    tr("View build log").into(),
+                    tr("What the last build printed").to_string(),
+                    false,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.mods.route_open = None;
+                    this.native_log_open();
+                    cx.notify();
+                })),
+            );
+        }
+        // What it reaches inside the game: off the row, never hidden (it runs as real code).
+        if !row.internals.is_empty() {
+            menu = menu.child(item(
+                "internals",
+                trf(
+                    "Uses game internals ({count})",
+                    &[("count", &row.internals.len().to_string())],
+                )
+                .into(),
+                row.internals.join(", "),
+                true,
+            ));
+        }
+        menu = menu.child(
+            item("file", tr("Show file").into(), row.file.clone(), false).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.mods.route_open = None;
+                    cx.reveal_path(&path);
+                    cx.notify();
+                },
+            )),
+        );
+        let label = if confirming {
+            tr("Remove for good")
+        } else {
+            tr("Remove")
+        };
+        let remove_note = if !row.required_by.is_empty() {
+            if confirming {
+                trf(
+                    "Required by {mods}. Click again to remove.",
+                    &[("mods", &row.required_by.join(", "))],
+                )
+            } else {
+                trf("Needed by {mods}", &[("mods", &row.required_by.join(", "))])
+            }
+        } else {
+            tr("Takes it out of this instance").to_string()
+        };
+        let doomed = row.clone();
+        menu = menu.child(
+            item("remove", label.into(), remove_note, busy)
+                .when(confirming && !row.required_by.is_empty(), |d| {
+                    d.text_color(ui::danger())
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if confirming && doomed.missing {
+                        this.forget_missing_mods(Some(&doomed.file));
+                        this.mods.route_open = None;
+                    } else if confirming {
+                        this.remove_mod_row(&doomed);
+                        this.mods.route_open = None;
+                    } else {
+                        this.mods.route_open = Some(again.clone());
+                    }
+                    cx.notify();
+                })),
+        );
+        wrap = wrap.child(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .top(px(34.))
+                    .right_0()
+                    .child(gpui::anchored().anchor(gpui::Anchor::TopRight).child(menu)),
+            )
+            .with_priority(1),
+        );
+        wrap
+    }
+
+    /// Takes a mod out of the instance, whatever put it there.
+    fn remove_mod_row(&mut self, row: &ModRow) {
+        if let Some(entry) = row
+            .entry
+            .as_ref()
+            .filter(|_| row.native.as_ref().is_none_or(|n| n.origin.is_none()))
+        {
+            // `mods_remove` says what it did itself.
+            let project = entry.project.clone();
+            let _ = self.mods_remove(&project);
+            self.instance_mods.untick(&row.file);
+            self.instance_mods_changed();
+            return;
+        }
+        let result = self.remove_one_mod(row);
+        self.mods.message = Some(result.map(|()| trf("Removed {name}.", &[("name", &row.name)])));
+        self.instance_mods.untick(&row.file);
+        self.instance_mods_changed();
+    }
+
+    /// One row's removal with no message of its own, for Remove selected: a GitHub mod, a
+    /// browser entry, a missing entry (list only, no file), or a local file.
+    fn remove_one_mod(&mut self, row: &ModRow) -> Result<(), String> {
+        let home = self.mods.home();
+        let Some(_lock) = horizon_launcher::browser::try_lock_home(&home) else {
+            return Err(tr("Wait for the current operation to finish.").into());
+        };
+        match (&row.native, &row.entry) {
+            (Some(n), _) if n.origin.is_some() => github_mods::remove_installed(&home, n),
+            (_, Some(e)) if row.missing => forget_missing_result(
+                horizon_launcher::browser::installed::forget_missing(&home, e),
+                &row.name,
+            ),
+            (_, Some(e)) => match self.mods.java {
+                Some(_) => {
+                    horizon_launcher::browser::java_instance::remove(&home, &e.project).map(|_| ())
+                }
+                None => horizon_launcher::browser::installed::remove(&home, &e.project).map(|_| ()),
+            },
+            _ => std::fs::remove_file(home.join(row.actual_file())).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Remove selected, confirmed: every ticked row leaves the instance, failures are
+    /// counted and the first named, and the selection clears either way.
+    fn remove_selected_mods(&mut self) {
+        let rows: Vec<ModRow> = self
+            .instance_mods
+            .list
+            .iter()
+            .filter(|r| self.instance_mods.selected.contains(&r.file))
+            .cloned()
+            .collect();
+        self.instance_mods.selected.clear();
+        self.instance_mods.confirm_remove_selected = false;
+        let mut removed = 0usize;
+        let mut failures: Vec<String> = Vec::new();
+        for row in &rows {
+            match self.remove_one_mod(row) {
+                Ok(()) => removed += 1,
+                Err(error) => failures.push(format!("{}: {error}", row.name)),
+            }
+        }
+        self.mods.message = Some(if failures.is_empty() {
+            Ok(trf(
+                "Removed {count} mods.",
+                &[("count", &removed.to_string())],
+            ))
+        } else {
+            Err(trf(
+                "Removed {removed} mods; {failed} could not be removed: {error}",
+                &[
+                    ("removed", &removed.to_string()),
+                    ("failed", &failures.len().to_string()),
+                    ("error", &failures[0]),
+                ],
+            ))
+        });
+        self.mods.reload_installed();
+        self.mods.reset_lists();
+        self.instance_mods_changed();
+    }
+}
+
+fn forget_missing_result(result: Result<bool, String>, name: &str) -> Result<(), String> {
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(trf(
+            "Kept, as its file changed since the list was read: {mods}",
+            &[("mods", name)],
+        )),
+        Err(error) => Err(error),
     }
 }
 
 /// Find mods: the Mods page, to add some to this instance.
 fn find_mods(cx: &mut Context<Launcher>) -> Listener<ClickEvent> {
     Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
-        this.mods_find_for_instance();
         this.go(Page::Mods);
         cx.notify();
     }))
+}
+
+/// What a Horizon mod is (Native, WebAssembly, Content), as the old look's badge says it: a
+/// native one is real code, never hidden.
+fn kind_pill(kind: ModKind) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(20.))
+        .px(px(8.))
+        .rounded_full()
+        .bg(white(0.07))
+        .child(ui::text(11., FontWeight::MEDIUM, 0.6).child(kind.label()))
+}
+
+impl Launcher {
+    /// Under Home's head: a build that stopped or was refused, with its remedy, even when the
+    /// Mods tab is not the one open (Build and play starts from the Play button).
+    pub(super) fn glass_build_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let mine = self
+            .selected_instance()
+            .is_some_and(|i| self.native_for.as_deref() == Some(i.id.as_str()));
+        if !mine
+            || self.home_tab == home_tabs::HomeTab::Mods
+            || (self.native_error.is_none() && self.native_worlds.is_none())
+        {
+            return None;
+        }
+        let card = self.native_build(cx)?;
+        Some(crate::glass::plate(radius::PANEL).p(px(20.)).child(card))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_missing_row_maps_to_changed_error() {
+        assert_eq!(forget_missing_result(Ok(true), "back"), Ok(()));
+        let kept = forget_missing_result(Ok(false), "back").unwrap_err();
+        assert!(kept.contains("back"), "{kept}");
+        assert_eq!(
+            forget_missing_result(Err("disk error".into()), "back"),
+            Err("disk error".to_string())
+        );
+    }
 }

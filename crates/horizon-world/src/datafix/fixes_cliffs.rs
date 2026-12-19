@@ -8,7 +8,7 @@ use super::fixes_a::block_rename;
 use super::fixes_b::advancements_rename;
 use super::schema::{Key, Ty, key};
 use super::{Cx, FixFn, renamer};
-use crate::nbt::{Compound, JavaString, Tag};
+use horizon_core::nbt::{Compound, JavaString, Tag};
 
 pub(super) fn register(out: &mut Vec<(Key, FixFn)>) {
     out.push((key(2679, 0), cauldron_rename));
@@ -893,8 +893,8 @@ const HEIGHTMAP_TYPES: &[&str] = &[
 ];
 
 /// `ChunkHeightAndBiomeFix.BIOMES_BY_ID`.
-fn biome_by_id(id: i32) -> &'static str {
-    match id {
+pub(super) fn biome_by_id(id: i32) -> Option<&'static str> {
+    Some(match id {
         0 => "minecraft:ocean",
         1 => "minecraft:plains",
         2 => "minecraft:desert",
@@ -982,8 +982,8 @@ fn biome_by_id(id: i32) -> &'static str {
         180 => "minecraft:snowcapped_peaks",
         181 => "minecraft:lofty_peaks",
         182 => "minecraft:stony_peaks",
-        _ => "minecraft:plains",
-    }
+        _ => return None,
+    })
 }
 
 fn paletted(palette: Tag, data: Option<Tag>) -> Tag {
@@ -1003,7 +1003,11 @@ fn biome_container(source: impl Fn(usize) -> i32) -> Tag {
             ids.push(id);
         }
     }
-    let palette = Tag::List(ids.iter().map(|&id| string(biome_by_id(id))).collect());
+    let palette = Tag::List(
+        ids.iter()
+            .map(|&id| string(biome_by_id(id).unwrap_or("minecraft:plains")))
+            .collect(),
+    );
     let bits = ceillog2(ids.len()) as usize;
     if bits == 0 {
         return paletted(palette, None);
@@ -1108,6 +1112,14 @@ fn optimized_container(palette: &Tag, data: &Tag) -> Tag {
     let bits = as_long_stream(Some(data)).map_or(0, |d| d.len() as i64) * 64 / 4096;
     let expected = i64::from(ceillog2(list.len()));
     if bits <= expected {
+        return paletted(palette.clone(), Some(data.clone()));
+    }
+    // A width no packed 4096-cell container can carry (4096 palette
+    // entries need 12 bits) cannot come from well-formed packed data:
+    // a byte-array BlockStates expands one long per byte above, and
+    // padding to such a width would allocate ~2^(bits-1) entries
+    // (#24277). Keep the container unpadded instead.
+    if bits > 12 {
         return paletted(palette.clone(), Some(data.clone()));
     }
     let air = Tag::compound([("Name", string("minecraft:air"))]);
@@ -1621,3 +1633,45 @@ const CAVES_AND_CLIFFS: &[(&str, &str)] = &[
     ("minecraft:lofty_peaks", "minecraft:jagged_peaks"),
     ("minecraft:snowcapped_peaks", "minecraft:frozen_peaks"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette3() -> Tag {
+        Tag::List(vec![
+            Tag::compound([("Name", string("minecraft:stone"))]),
+            Tag::compound([("Name", string("minecraft:dirt"))]),
+            Tag::compound([("Name", string("minecraft:grass_block"))]),
+        ])
+    }
+
+    #[test]
+    fn optimized_container_does_not_pad_a_byte_array_into_oblivion() {
+        // #24277: a 4096-byte BlockStates derives bits=64 (one long per
+        // byte) and used to pad ~2^63 air entries. The container now
+        // falls back unpadded instead.
+        let palette = palette3();
+        let data = Tag::ByteArray(vec![0; 4096]);
+        let out = optimized_container(&palette, &data);
+        assert_eq!(out.get("palette"), Some(&palette));
+        assert_eq!(out.get("data"), Some(&data));
+        // A truncated 1280-byte array derives bits=20: still far beyond
+        // any width a 4096-cell palette can need, so it falls back too
+        // instead of padding to 524,289 entries.
+        let truncated = Tag::ByteArray(vec![0; 1280]);
+        let out = optimized_container(&palette, &truncated);
+        assert_eq!(out.get("palette"), Some(&palette));
+        assert_eq!(out.get("data"), Some(&truncated));
+    }
+
+    #[test]
+    fn optimized_container_still_pads_a_real_packed_width() {
+        // 256 longs at 4 bits over a 3-entry palette pads to the 4-bit
+        // minimum of 9 entries, as before.
+        let palette = palette3();
+        let data = Tag::LongArray(vec![0; 256]);
+        let out = optimized_container(&palette, &data);
+        assert_eq!(stream(out.get("palette")).len(), 9);
+    }
+}

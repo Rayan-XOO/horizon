@@ -50,6 +50,7 @@ fn atlas(gpu: &Fixture) -> wgpu::TextureView {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     for (level, side, value) in [(0u32, 4u32, 0u8), (1, 2, 255)] {
         gpu.queue.write_texture(
@@ -77,6 +78,7 @@ fn atlas(gpu: &Fixture) -> wgpu::TextureView {
 
 #[test]
 fn the_atlas_blends_its_two_nearest_levels() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Fixture::new() else { return };
     // The pack reads no lightmap: any texture serves.
     let lightmap = atlas(&gpu);
@@ -103,6 +105,11 @@ fn the_atlas_blends_its_two_nearest_levels() {
     )
     .expect("the pack runs");
     for p in gpu.render(&mut post, [4, 4]) {
+        if !gpu.blends_exactly() {
+            // A hardware adapter: both between the two levels, 0.25 nearer level 0.
+            assert!(0 < p[1] && p[1] < p[0] && p[0] < 255, "{p:?}");
+            continue;
+        }
         // Half of white, and a quarter (within the blend's 8-bit weight).
         assert!(p[0].abs_diff(128) <= 2 && p[1].abs_diff(64) <= 2, "{p:?}");
     }

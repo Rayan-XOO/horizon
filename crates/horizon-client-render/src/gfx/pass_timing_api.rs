@@ -1,5 +1,5 @@
 //! The world pass after culling, and the renderer's GPU pass timing switches and readings.
-use super::{Renderer, native_pack, pack_post, pack_timing};
+use super::{Renderer, external, pack_post, pack_timing};
 
 pub(super) fn world_pass_after_culling<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
@@ -78,6 +78,15 @@ impl Renderer {
     pub fn set_keep_timed_frames(&mut self, on: bool) {
         self.keep_timed_frames = on;
     }
+    /// Forgets both timers' pass times (a bench's start), so they hold only the passes that run after.
+    pub fn reset_pass_times(&mut self) {
+        if let Some(own) = &mut self.own_timing {
+            own.clear_samples();
+        }
+        if let Some(Some(pack)) = Self::pass_timer(&mut self.pack_post, &mut self.external) {
+            pack.clear_samples();
+        }
+    }
     /// The frames both timers timed since the last call, without waiting on the GPU.
     pub fn take_timed_frames(&mut self) -> pack_timing::TimedFrames {
         let own = self
@@ -85,29 +94,68 @@ impl Renderer {
             .as_mut()
             .map(pack_timing::PassTiming::take_frames)
             .unwrap_or_default();
-        let pack = match Self::pass_timer(&mut self.pack_post, &mut self.native) {
+        let pack = match Self::pass_timer(&mut self.pack_post, &mut self.external) {
             Some(Some(t)) => t.take_frames(),
             _ => Vec::new(),
         };
         pack_timing::TimedFrames { own, pack }
     }
+    /// The running shader pack's timer, of either kind, follows `set_pass_timing`,
+    /// `set_pass_timing_gap` and `set_keep_timed_frames`, before the world passes.
+    pub(super) fn set_up_pack_timing(&mut self) {
+        match (&mut self.pack_post, &mut self.external) {
+            (Some((_, Some(post))), _) => {
+                let timer = &mut post.timing;
+                if timer.is_some() != self.pass_timing {
+                    *timer = self
+                        .pass_timing
+                        .then(|| pack_timing::PassTiming::new(&self.device, &self.queue))
+                        .flatten();
+                }
+                if let Some(t) = timer {
+                    t.gap = self.pass_timing_gap;
+                    t.keep_frames(self.keep_timed_frames);
+                }
+            }
+            (_, Some(native)) => native.set_up_timing(external::TimingSetup {
+                device: &self.device,
+                queue: &self.queue,
+                on: self.pass_timing,
+                gap: self.pass_timing_gap,
+                keep_frames: self.keep_timed_frames,
+            }),
+            _ => {}
+        }
+    }
+    /// The running shader pack's timer, of either kind: the frame it timed was submitted.
+    pub(super) fn pack_timing_submitted(&mut self) {
+        match (&mut self.pack_post, &mut self.external) {
+            (Some((_, Some(post))), _) => {
+                if let Some(timer) = &mut post.timing {
+                    timer.submitted(&self.queue);
+                }
+            }
+            (_, Some(native)) => native.timing_submitted(&self.queue),
+            _ => {}
+        }
+    }
     /// The running shader pack's timer, of either kind.
     pub(super) fn pass_timer<'a>(
         pack: &'a mut Option<(i32, Option<pack_post::PackPost>)>,
-        native: &'a mut Option<native_pack::NativePack>,
+        native: &'a mut Option<Box<dyn external::ExternalPipeline>>,
     ) -> Option<&'a mut Option<pack_timing::PassTiming>> {
         match (pack, native) {
             (Some((_, Some(post))), _) => Some(&mut post.timing),
-            (_, Some(native)) => Some(&mut native.timing),
+            (_, Some(native)) => native.timer(),
             _ => None,
         }
     }
     /// Each pass of the running shader pack with its median GPU time in milliseconds, while
     /// they are timed (`set_pass_timing`).
     pub fn shader_pass_times(&self) -> Vec<(String, f32)> {
-        let timer = match (&self.pack_post, &self.native) {
+        let timer = match (&self.pack_post, &self.external) {
             (Some((_, Some(post))), _) => post.timing.as_ref(),
-            (_, Some(native)) => native.timing.as_ref(),
+            (_, Some(native)) => native.timing(),
             _ => None,
         };
         timer
@@ -143,9 +191,9 @@ impl Renderer {
             .as_ref()
             .map(pack_timing::PassTiming::readings)
             .filter(|r| !r.is_empty());
-        let pack = match (&self.pack_post, &self.native) {
+        let pack = match (&self.pack_post, &self.external) {
             (Some((_, Some(post))), _) => post.timing.as_ref(),
-            (_, Some(native)) => native.timing.as_ref(),
+            (_, Some(native)) => native.timing(),
             _ => None,
         }
         .map(pack_timing::PassTiming::readings)

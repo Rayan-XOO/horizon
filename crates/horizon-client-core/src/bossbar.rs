@@ -4,7 +4,7 @@ use crate::{
     scoreboard::{Comp, bracketed, comp_text, json_to_tag, literal, tag_to_json},
     text::{self, Style, Text},
 };
-use horizon_world::nbt::{Compound, Tag};
+use horizon_core::nbt::{Compound, Tag};
 
 pub const COLORS: [&str; 7] = ["pink", "blue", "red", "green", "yellow", "purple", "white"];
 pub const STYLES: [&str; 5] = [
@@ -78,17 +78,33 @@ impl BossBar {
     pub fn display_name(&self) -> Text {
         let style = Style {
             color: Some(color_rgb(&self.color)),
-            hover: Some(Box::new(Text::literal(self.id.clone()))),
+            hover: Some(std::sync::Arc::new(Text::literal(self.id.clone()))),
+            insertion: Some(self.id.clone()),
             ..Style::default()
         };
         // ComponentUtils.wrapInSquareBrackets(name).withStyle(...): the
         // brackets take the colour too.
         bracketed(comp_text(&self.name)).with_style(&style)
     }
-    /// The filled fraction of the bar (`BossEvent.getProgress`).
+    /// The filled fraction of the bar: `Mth.clamp(value / max, 0, 1)` as
+    /// `CustomBossEvent.setValue` computes it (a 0 of 0 bar reads 0).
     pub fn progress(&self) -> f32 {
-        (self.value as f32 / self.max.max(1) as f32).clamp(0.0, 1.0)
+        (self.value as f32 / self.max as f32).clamp(0.0, 1.0)
     }
+}
+
+/// One change to the custom boss bars ([`BossBars::diff`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum BarOp {
+    /// A bar made, or its settings changed (its players aside).
+    Set(BossBar),
+    Removed(String),
+    /// `player` is told about bar `id` now, or no longer.
+    Player {
+        id: String,
+        player: [i32; 4],
+        told: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,6 +127,73 @@ impl BossBars {
     }
     pub fn remove(&mut self, id: &str) {
         self.bars.retain(|b| b.id != id);
+    }
+    /// What `now` changed since `self`: a bar's settings are the last writer's, and each player told about a bar
+    /// or no longer told is a change of its own, so two regions that add players to one bar in the same tick keep
+    /// both (docs/server-levels.md#the-global-tick).
+    pub fn diff(&self, now: &Self) -> Vec<BarOp> {
+        let mut ops = Vec::new();
+        if self == now {
+            return ops;
+        }
+        for b in &self.bars {
+            if now.get(&b.id).is_none() {
+                ops.push(BarOp::Removed(b.id.clone()));
+            }
+        }
+        for b in &now.bars {
+            let was = self.get(&b.id);
+            let settings = |x: &BossBar| BossBar {
+                players: Vec::new(),
+                ..x.clone()
+            };
+            if was.is_none_or(|w| settings(w) != settings(b)) {
+                ops.push(BarOp::Set(settings(b)));
+            }
+            let before: &[[i32; 4]] = was.map_or(&[], |w| &w.players);
+            for p in &b.players {
+                if !before.contains(p) {
+                    ops.push(BarOp::Player {
+                        id: b.id.clone(),
+                        player: *p,
+                        told: true,
+                    });
+                }
+            }
+            for p in before {
+                if !b.players.contains(p) {
+                    ops.push(BarOp::Player {
+                        id: b.id.clone(),
+                        player: *p,
+                        told: false,
+                    });
+                }
+            }
+        }
+        ops
+    }
+    /// Takes in one change another copy made ([`BossBars::diff`]).
+    pub fn apply(&mut self, op: &BarOp) {
+        match op {
+            BarOp::Set(bar) => match self.get_mut(&bar.id) {
+                Some(b) => {
+                    let players = std::mem::take(&mut b.players);
+                    *b = bar.clone();
+                    b.players = players;
+                }
+                None => self.bars.push(bar.clone()),
+            },
+            BarOp::Removed(id) => self.remove(id),
+            BarOp::Player { id, player, told } => {
+                if let Some(b) = self.get_mut(id) {
+                    if *told && !b.players.contains(player) {
+                        b.players.push(*player);
+                    } else if !*told {
+                        b.players.retain(|p| p != player);
+                    }
+                }
+            }
+        }
     }
     pub fn ids(&self) -> Vec<String> {
         self.bars.iter().map(|b| b.id.clone()).collect()
@@ -214,5 +297,71 @@ mod tests {
         assert_eq!(color_rgb("purple"), text::named_color("dark_blue").unwrap());
         b.remove("test:x");
         assert!(b.bars.is_empty());
+    }
+
+    /// `CustomBossEvent.setValue`/`setMax`: the progress is `value / max`
+    /// clamped, divided by the stored max and not by a max raised to one.
+    #[test]
+    fn progress_divides_by_the_stored_max() {
+        let mut bar = BossBar::new("test:x", literal("Hello"));
+        bar.value = 50;
+        bar.max = 10;
+        assert_eq!(bar.progress(), 1.0);
+        bar.max = 100;
+        assert_eq!(bar.progress(), 0.5);
+        // 50 / -5 is negative, so the clamp floors it.
+        bar.max = -5;
+        assert_eq!(bar.progress(), 0.0);
+        // 50 / 0 is infinite, so the clamp caps it.
+        bar.max = 0;
+        assert_eq!(bar.progress(), 1.0);
+        // 0 / 0 is NaN, as Java's `(float)value / max` is.
+        bar.value = 0;
+        assert!(bar.progress().is_nan());
+    }
+
+    /// `CustomBossEvent.getDisplayName`: `withInsertion(customId)`, so a
+    /// shift-click of the bracketed name types the bar's id.
+    #[test]
+    fn the_shown_name_inserts_the_bar_id_on_shift_click() {
+        let mut b = BossBars::default();
+        b.add("demo:bar", literal("Demo"));
+        let shown = b.get("demo:bar").unwrap().display_name();
+        let styles: Vec<_> = shown.chars().map(|(_, style)| style).collect();
+        assert!(!styles.is_empty());
+        assert!(
+            styles
+                .iter()
+                .all(|s| s.insertion.as_deref() == Some("demo:bar")),
+            "{:?}",
+            shown.component()
+        );
+        // The hover still names the id, as it did.
+        assert_eq!(
+            styles[0].hover.as_deref().map(Text::plain),
+            Some("demo:bar".into())
+        );
+        // The component a vanilla client receives carries it at the root.
+        let component = shown.component();
+        assert_eq!(component["insertion"], "demo:bar", "{component}");
+    }
+
+    #[test]
+    fn two_regions_that_tell_players_of_one_bar_in_the_same_tick_keep_both() {
+        let mut global = BossBars::default();
+        global.add("test:bar", literal("Bar"));
+        global.get_mut("test:bar").unwrap().players = vec![[0, 0, 0, 1]];
+        let (mut a, mut b) = (global.clone(), global.clone());
+        a.get_mut("test:bar").unwrap().players.push([0, 0, 0, 2]);
+        a.get_mut("test:bar").unwrap().value = 40;
+        let bar = b.get_mut("test:bar").unwrap();
+        bar.players = vec![[0, 0, 0, 3]];
+        let mut out = global.clone();
+        for op in global.diff(&a).iter().chain(&global.diff(&b)) {
+            out.apply(op);
+        }
+        let bar = out.get("test:bar").unwrap();
+        assert_eq!(bar.players, vec![[0, 0, 0, 2], [0, 0, 0, 3]]);
+        assert_eq!(bar.value, 40);
     }
 }

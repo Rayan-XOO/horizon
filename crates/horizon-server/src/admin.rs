@@ -13,6 +13,7 @@ use crate::{
 use horizon_platform::server_files::user_lists::{
     BanList, IpBanList, OpList, UserList, WhiteList, format_date,
 };
+use horizon_server_launch::{self as launch, config};
 use serde_json::{Value, json};
 use std::{fmt::Write, path::Path, sync::Mutex};
 
@@ -198,17 +199,48 @@ fn load<E: horizon_platform::server_files::user_lists::Entry>(
     list
 }
 
-/// `GET /api/v1/mods`: the native mods the game program was built with. The launcher writes them to
-/// `native-mods.json` beside a build it makes; a release or Nightly has none, so the list is empty.
-pub fn mods(shared: &Shared) -> Response {
-    let built = crate::config::Config::load(&shared.dir)
-        .ok()
-        .and_then(|c| engine::program_in(&c, &shared.dir, shared.install.as_ref()).ok())
-        .and_then(|p| std::fs::read_to_string(p.with_file_name("native-mods.json")).ok());
-    Response::json(200, &built_with(built.as_deref()))
+/// The inventory response at the engine control boundary.
+#[derive(serde::Deserialize)]
+struct RuntimeMods {
+    mods: Vec<RuntimeMod>,
 }
 
-/// [`mods`]' answer for the text of a `native-mods.json` (None: no program, or no such file).
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RuntimeMod {
+    id: String,
+    version: String,
+}
+
+/// `GET /api/v1/mods`: the running engine's package inventory, with build provenance kept separate.
+pub fn mods(shared: &Shared) -> Response {
+    let mut game = match running(shared) {
+        Ok(game) => game,
+        Err(response) => return response,
+    };
+    let reply = match game.ask("server-mods") {
+        Ok(reply) => reply,
+        Err(e) => return Response::error(409, &format!("the game didn't answer: {e}")),
+    };
+    let runtime: RuntimeMods = match serde_json::from_value(reply) {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            return Response::error(
+                409,
+                &format!("the game's mod inventory is unavailable: {e}"),
+            );
+        }
+    };
+    let built = config::Config::load(&shared.dir)
+        .ok()
+        .and_then(|c| launch::program_in(&c, &shared.dir, shared.install.as_ref()).ok())
+        .and_then(|p| std::fs::read_to_string(p.with_file_name("native-mods.json")).ok());
+    Response::json(
+        200,
+        &json!({ "mods": runtime.mods, "provenance": built_with(built.as_deref()) }),
+    )
+}
+
+/// Build provenance from `native-mods.json` (None: no program, or no such file).
 fn built_with(built: Option<&str>) -> Value {
     let info: Value = built
         .and_then(|b| serde_json::from_str(b).ok())
@@ -278,7 +310,7 @@ pub fn players(shared: &Shared) -> Response {
             "max_players": game.as_ref().map(|g| g["max_players"].clone()),
             "ops": ops,
             "whitelist": {
-                "enabled": whitelist_on(dir),
+                "enabled": whitelist_on(dir, shared.phase() == crate::api::Phase::Stopped),
                 "players": white.entries().iter()
                     .map(|e| json!({ "name": e.user.name, "uuid": uuid(e.user.id) }))
                     .collect::<Vec<_>>(),
@@ -311,21 +343,22 @@ fn uuid(id: u128) -> String {
     )
 }
 
-/// Whether the whitelist is on: the game writes `white-list` to server.properties when `/whitelist on|off`
-/// changes it; server.toml catches up when it stops.
-fn whitelist_on(dir: &Path) -> bool {
-    std::fs::read(dir.join(crate::config::PROPERTIES))
+/// Whether the whitelist is on: while the game runs, `white-list` in server.properties is live (the game
+/// writes it for `/whitelist on|off`). Once it is stopped that file is only the last run's copy, and the
+/// documented stopped edits (`horizon-server whitelist`, `PATCH /api/v1/config`) change server.toml alone,
+/// which the next start writes out: so a stopped server is read from the setting.
+fn whitelist_on(dir: &Path, stopped: bool) -> bool {
+    let properties = std::fs::read(dir.join(config::PROPERTIES))
         .ok()
-        .and_then(|b| {
-            horizon_platform::server_files::java_properties::Properties::load_file(&b).ok()
-        })
-        .and_then(|p| p.get("white-list").map(|v| v == "true"))
-        .or_else(|| {
-            crate::config::Config::load(dir)
-                .ok()
-                .map(|c| c.server.whitelist)
-        })
-        .unwrap_or(false)
+        .and_then(|b| horizon_platform::java_properties::Properties::load_file(&b).ok())
+        .and_then(|p| p.get("white-list").map(|v| v == "true"));
+    let settings = config::Config::load(dir).ok().map(|c| c.server.whitelist);
+    if stopped {
+        settings.or(properties)
+    } else {
+        properties.or(settings)
+    }
+    .unwrap_or(false)
 }
 
 /// `GET /api/v1/metrics/prometheus`: the latest sample in Prometheus's text format, for any monitoring
@@ -506,9 +539,9 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(crate::config::FILE), crate::config::TEMPLATE).unwrap();
-        crate::config::update(&dir, "server", "online_mode", toml::Value::Boolean(false)).unwrap();
-        crate::config::update(&dir, "server", "whitelist", toml::Value::Boolean(false)).unwrap();
+        std::fs::write(dir.join(config::FILE), config::TEMPLATE).unwrap();
+        config::update(&dir, "server", "online_mode", toml::Value::Boolean(false)).unwrap();
+        config::update(&dir, "server", "whitelist", toml::Value::Boolean(false)).unwrap();
         let shared = Shared::with_install(&dir, None);
         shared.set_phase(Phase::Stopped);
 
@@ -547,7 +580,7 @@ mod tests {
                 .unwrap()
                 .contains("Alex")
         );
-        assert!(crate::config::Config::load(&dir).unwrap().server.whitelist);
+        assert!(config::Config::load(&dir).unwrap().server.whitelist);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -664,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn mods_come_from_the_build_record() {
+    fn build_record_is_only_provenance() {
         let none = built_with(None);
         assert_eq!(
             (none["engine"]["found"].clone(), none["native"].clone()),
@@ -681,6 +714,141 @@ mod tests {
         // A release has no record's mods; a broken file is no mods.
         assert_eq!(built_with(Some("{}"))["native"], json!([]));
         assert_eq!(built_with(Some("nope"))["native"], json!([]));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn mods_use_runtime_inventory_and_report_unavailability() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            time::Duration,
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-runtime-mods-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(config::FILE), config::TEMPLATE).unwrap();
+        config::update(&dir, "engine", "path", toml::Value::String("engine".into())).unwrap();
+        std::fs::write(dir.join("engine"), "test program").unwrap();
+        std::fs::write(
+            dir.join("native-mods.json"),
+            r#"{"horizon":"old-build","mods":[{"id":"built_only","version":"0","sha256":"ff"}]}"#,
+        )
+        .unwrap();
+        let shared = Shared::with_install(&dir, None);
+        let call = || {
+            crate::api::route(
+                &shared,
+                &crate::http::Request {
+                    method: "GET".into(),
+                    path: "/api/v1/mods".into(),
+                    query: String::new(),
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                },
+            )
+        };
+        shared.set_phase(Phase::Stopped);
+        let stopped = call();
+        assert_eq!(stopped.status, 409);
+        assert!(stopped.body.contains("isn't running"));
+        assert!(!stopped.body.contains("built_only"));
+
+        shared.set_phase(Phase::Running);
+        // A running phase with a missing control endpoint is not an empty inventory.
+        assert_eq!(call().status, 409);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let path = launch::control_path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            json!({"port": listener.local_addr().unwrap().port(), "token": "test-token"})
+                .to_string(),
+        )
+        .unwrap();
+        let inventory = json!([
+            {"id": "native_loaded", "version": "2"},
+            {"id": "wasm_loaded", "version": "3"},
+            {"id": "content_loaded", "version": "4"},
+        ]);
+        // The mock owns only the transport: the real endpoint must authenticate and issue the query.
+        let replies = [
+            Some(json!({"mods": inventory})),
+            Some(json!({"mods": []})),
+            Some(json!({"error": "unknown request"})),
+            Some(json!({"mods": [{"id": "broken", "version": null}]})),
+            None,
+        ];
+        let peer = std::thread::spawn(move || {
+            for reply in replies {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), "auth test-token");
+                writeln!(socket, "{{\"ok\":true}}").unwrap();
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), "server-mods");
+                if let Some(reply) = reply {
+                    writeln!(socket, "{reply}").unwrap();
+                }
+            }
+        });
+        let running = call();
+        assert_eq!(running.status, 200);
+        let body: Value = serde_json::from_str(&running.body).unwrap();
+        assert_eq!(body["mods"], inventory);
+        assert_eq!(body["provenance"]["engine"]["horizon"], "old-build");
+        assert_eq!(body["provenance"]["native"][0]["id"], "built_only");
+        assert!(body.get("native").is_none());
+        let empty = call();
+        assert_eq!(empty.status, 200);
+        let empty: Value = serde_json::from_str(&empty.body).unwrap();
+        assert_eq!(empty["mods"], json!([]));
+        assert_eq!(empty["provenance"]["native"][0]["id"], "built_only");
+        for _ in 0..3 {
+            let unavailable = call();
+            assert_eq!(unavailable.status, 409);
+            assert!(!unavailable.body.contains("built_only"));
+            let body: Value = serde_json::from_str(&unavailable.body).unwrap();
+            assert!(body.get("mods").is_none());
+        }
+        peer.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A stopped whitelist edit changes server.toml alone: the players reply
+    /// must not keep reporting the previous run's `white-list`.
+    #[test]
+    fn a_stopped_whitelist_edit_is_reported_from_server_toml() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-admin-whitelist-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.properties"), "white-list=true\n").unwrap();
+        std::fs::write(
+            dir.join(config::FILE),
+            config::TEMPLATE.replace("whitelist = true", "whitelist = false"),
+        )
+        .unwrap();
+        let shared = Shared::with_install(&dir, None);
+        shared.set_phase(crate::api::Phase::Stopped);
+        let read: Value = serde_json::from_str(&players(&shared).body).unwrap();
+        assert_eq!(read["whitelist"]["enabled"], false, "the stopped setting");
+        // While the game runs its own file is the live one.
+        shared.set_phase(crate::api::Phase::Running);
+        let read: Value = serde_json::from_str(&players(&shared).body).unwrap();
+        assert_eq!(read["whitelist"]["enabled"], true, "the game's live file");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

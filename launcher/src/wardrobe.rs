@@ -9,9 +9,9 @@
 //! the service fails, and a change made offline waits there until the service answers again.
 //!
 //! The service learns who the player is the way an online-mode server does: it hands out a
-//! one-time server id, the launcher tells Mojang's session server that the account joins it
-//! (`account::session::join_server`), and the service asks Mojang. The Minecraft token goes to
-//! Mojang only; the service gives back a session of its own, kept in memory here.
+//! one-time challenge, the launcher derives the v2 value and tells Mojang's session server that
+//! the account joins it (`account::session::join_server`), and the service asks Mojang. The
+//! Minecraft token goes to Mojang only; the service gives back a session of its own, kept in memory here.
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Where cosmetics are bought and the founder set is claimed: the website's shop.
-pub const SHOP_URL: &str = "https://playhorizon.dev/shop";
+pub const SHOP_URL: &str = horizon_addresses::SHOP;
 
 /// Why a request to the service failed, in words for the player.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,12 +374,44 @@ impl Saved {
     pub fn save(&self, dir: &Path, uuid: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let path = Self::path(dir, uuid);
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec(self).map_err(std::io::Error::other)?,
-        )?;
-        std::fs::rename(tmp, path)
+        // A private temporary file, not one fixed name per account: a click saved
+        // by the window and a trip saving its clone in the background must not
+        // truncate each other's file and rename a half-written one into place.
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        use std::io::Write as _;
+        tmp.write_all(&serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
+        tmp.as_file().sync_all()?;
+        // On Windows, replacing a file another thread is also replacing can
+        // transiently report access denied; retry the same temporary file
+        // with bounded backoff so concurrent saves still leave one whole file.
+        let mut delay = Duration::from_millis(2);
+        for attempt in 0..10 {
+            match tmp.persist(&path) {
+                Ok(_) => return Ok(()),
+                Err(err)
+                    if err.error.kind() == std::io::ErrorKind::PermissionDenied
+                        && attempt + 1 < 10 =>
+                {
+                    tmp = err.file;
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_millis(50));
+                }
+                Err(err) => return Err(err.error),
+            }
+        }
+        unreachable!("the last persist attempt always returns")
+    }
+
+    /// Keeps the changes made after the trip started (`started_with` was already
+    /// waiting then, and its sync sent them): the reply was built from a clone
+    /// taken before them, so they are put back — shown on the account they were
+    /// applied to — and wait for the next sync.
+    pub fn absorb(&mut self, live: &Saved, started_with: &[Change]) {
+        for change in &live.pending {
+            if !started_with.contains(change) && !self.pending.contains(change) {
+                self.change(change.clone());
+            }
+        }
     }
 
     /// Make `change` here: the outfit shows it at once and it waits to be sent. A newer change of
@@ -506,8 +538,8 @@ impl Service {
         Ok(bytes)
     }
 
-    /// Sign `name` in: `join` tells Mojang the account joins the server id the service chose
-    /// (`account::session::join_server` for a real account).
+    /// Sign `name` in: `join` tells Mojang the account joins the v2 value derived from the
+    /// service's challenge (`account::session::join_server` for a real account).
     pub fn sign_in(
         &self,
         name: &str,
@@ -515,7 +547,8 @@ impl Service {
     ) -> Result<Session, Error> {
         #[derive(Deserialize)]
         struct Start {
-            server_id: String,
+            nonce: String,
+            v: u8,
         }
         #[derive(Deserialize)]
         struct Finish {
@@ -525,8 +558,13 @@ impl Service {
             expires_in: u64,
         }
         let start: Start = parse(self.call("POST", "/v1/auth/start", None, Some(json!({})))?)?;
-        join(&start.server_id).map_err(Error::Account)?;
-        let body = json!({ "server_id": start.server_id, "name": name });
+        if start.v != 2 {
+            return Err(Error::Service(426));
+        }
+        let server_id = horizon_cosmetics::account::derive_server_id(&start.nonce)
+            .ok_or(Error::Service(400))?;
+        join(&server_id).map_err(Error::Account)?;
+        let body = json!({ "nonce": start.nonce, "name": name, "v": 2 });
         let finish: Finish = match self.call("POST", "/v1/auth/finish", None, Some(body)) {
             Err(Error::SignedOut) => {
                 return Err(Error::Account(

@@ -8,6 +8,7 @@ use wgpu::TextureFormat as T;
 
 #[test]
 fn a_runtime_arrays_length_is_the_buffers() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Gpu::new() else { return };
     let files = vec![
         ("shaders.properties".into(), "bufferObject.0 = 32\n".into()),
@@ -40,10 +41,10 @@ fn a_runtime_arrays_length_is_the_buffers() {
         },
         horizon_shaders::GameInputs::default(),
     );
-    let hud = HudBatch::new(SIZE);
+    let hud = HudBatch::scratch(SIZE);
     let mut frame = fixture_frame(&hud);
     frame.title = false;
-    let pixels = gpu.render(&mut post, &color, &depth, &frame, &mut |_, _, _, _| {});
+    let pixels = gpu.render(&mut post, &color, &depth, &frame, &mut |_, _, _, _, _| {});
     // 32 bytes of floats: 8 entries, 8 / 32 = 0.25.
     let p = pixels[0];
     assert!(p[0].abs_diff(64) <= 1, "{p:?}, notes {:?}", post.notes);

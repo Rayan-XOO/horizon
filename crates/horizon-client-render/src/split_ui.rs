@@ -5,7 +5,7 @@ use crate::{
     hud::{HudAtlas, HudBatch, rgba},
     lang,
     split_layout::{Draft, Monitor, Placement, Spot, Warning, ordered},
-    split_map::{self, BOTTOM, uncovered},
+    split_map::{self, BOTTOM},
     text::Text,
     ui,
 };
@@ -42,6 +42,8 @@ pub struct SplitUi {
     pub live: Option<Draft>,
     pub monitors: Vec<Monitor>,
     pub main: String,
+    /// The system doesn't say where free windows are on the desktop (the game sets it).
+    pub unplaced: bool,
     pub names: Vec<String>,
     pub apply: Option<Draft>,
     /// Identify pressed: every view says which window it is in.
@@ -260,7 +262,7 @@ impl SplitUi {
     }
     /// `draft` on the map (the one shown, or one a drag would make).
     fn map_of(&self, draft: &Draft, w: f32, h: f32) -> split_map::Map {
-        split_map::project(draft, &self.monitors, &self.main, w, h)
+        split_map::project(draft, &self.monitors, &self.main, self.unplaced, w, h)
     }
     fn editing(&mut self) -> Option<&mut Draft> {
         if self.edit.is_none() {
@@ -409,8 +411,11 @@ impl SplitUi {
             return out;
         }
         let (_, windows, tiles) = self.map(w, h);
+        let visible = split_map::visible(&windows, &tiles, w, h);
         let mut order: Vec<usize> = (0..tiles.len()).collect();
-        order.sort_by_key(|&i| windows.iter().position(|(n, _)| *n == tiles[i].0));
+        // One raised over the windows that cover it comes after them all.
+        let window = |i: usize| windows.iter().position(|(n, _)| *n == tiles[i].0);
+        order.sort_by_key(|&i| (visible[i].1, window(i)));
         let mut out: Vec<Button> = order
             .into_iter()
             .map(|i| {
@@ -419,11 +424,8 @@ impl SplitUi {
                     .get(i)
                     .cloned()
                     .unwrap_or_else(|| tr("player", &[&(i + 1)]));
-                // The part no later window covers: what can be seen and pressed.
-                let at = windows.iter().position(|(n, _)| *n == tiles[i].0);
-                let covers = at.map_or(&[][..], |k| &windows[k + 1..]);
-                let rect = uncovered(tiles[i].1, covers.iter().map(|(_, r)| *r));
-                (rect, name, Target::Player(i), true)
+                // What can be seen and pressed of it.
+                (visible[i].0, name, Target::Player(i), true)
             })
             .collect();
         // The move row: one button for the windows, which cycles (the next window after the
@@ -565,9 +567,13 @@ impl SplitUi {
         }
     }
 
-    pub fn draw(&self, batch: &mut HudBatch, atlas: &HudAtlas, cursor: (f32, f32), in_world: bool) {
+    pub(crate) fn draw_contents(
+        &self,
+        batch: &mut HudBatch,
+        atlas: &HudAtlas,
+        cursor: (f32, f32),
+    ) -> Option<String> {
         let (w, h) = (batch.width, batch.height);
-        ui::menu_background(batch, atlas, 0.0, 0.0, w, h, in_world);
         graphics_style::title(
             batch,
             atlas,
@@ -587,7 +593,7 @@ impl SplitUi {
             for b in &self.buttons(w, h) {
                 self.draw_button(batch, atlas, cursor, b);
             }
-            return;
+            return None;
         }
         let (monitors, windows, tiles) = self.map(w, h);
         let grey = rgba(160, 160, 160, 255);
@@ -603,6 +609,7 @@ impl SplitUi {
             );
         }
         let buttons = self.buttons(w, h);
+        let visible = split_map::visible(&windows, &tiles, w, h);
         let yellow = rgba(255, 255, 85, 255);
         // Each window, then its players: a window over another covers it.
         let draft = self.draft();
@@ -626,12 +633,18 @@ impl SplitUi {
                 wh - 2.0,
                 rgba(40, 40, 40, 230),
             );
-            for b in buttons
-                .iter()
-                .filter(|b| matches!(b.2, Target::Player(i) if tiles[i].0 == number))
-            {
+            for b in buttons.iter().filter(
+                |b| matches!(b.2, Target::Player(i) if tiles[i].0 == number && !visible[i].1),
+            ) {
                 self.draw_button(batch, atlas, cursor, b);
             }
+        }
+        // What is left of a covered tile, over the windows that cover it.
+        for b in buttons
+            .iter()
+            .filter(|b| matches!(b.2, Target::Player(i) if visible[i].1))
+        {
+            self.draw_button(batch, atlas, cursor, b);
         }
         // The windows' names over everything, so another window's tiles never hide them.
         for (number, [x, y, _, _]) in windows.iter().copied().filter(|w| !emptied(w.0)) {
@@ -668,7 +681,7 @@ impl SplitUi {
             let label = Text::literal(tr("monitor", &[&(n + 1)]));
             batch.text_styled(atlas, &label, x + 1.0, y + mh + 2.0, grey, true);
         }
-        self.draw_notes(batch, atlas, cursor, &buttons);
+        self.draw_notes(batch, atlas, cursor, &buttons)
     }
 
     fn draw_button(
@@ -758,7 +771,7 @@ impl SplitUi {
         atlas: &HudAtlas,
         cursor: (f32, f32),
         buttons: &[Button],
-    ) {
+    ) -> Option<String> {
         let (w, h) = (batch.width, batch.height);
         let held = self.held.as_ref().map(|h| {
             let who = self
@@ -805,19 +818,11 @@ impl SplitUi {
         }
         // What the pointer's button does (disabled ones too, to say why), as the options screens
         // show theirs. Not the selected player's tile: the pointer is still on it after the click.
-        let help = buttons
+        buttons
             .iter()
             .filter(|b| ui::hovered(cursor, b.0[0], b.0[1], b.0[2], b.0[3]))
             .filter(|b| !matches!(b.2, Target::Player(i) if Some(i) == self.selected))
-            .find_map(|b| self.help(b));
-        if let Some(help) = help {
-            ui::tooltip(
-                batch,
-                atlas,
-                &atlas.font.split(&Text::literal(help), 170.0),
-                cursor,
-            );
-        }
+            .find_map(|b| self.help(b))
     }
     /// A press at `(x, y)` on a screen `w` x `h`, or the mouse moving with it held (`drag`).
     pub fn click(&mut self, (x, y): (f32, f32), (w, h): (f32, f32), drag: bool) -> Click {
@@ -910,8 +915,10 @@ impl SplitUi {
         let open = self.open_now();
         let inside = |[x, y, rw, rh]: [f32; 4]| ui::hovered(at, x, y, rw, rh);
         let (_, windows, tiles) = self.map_of(base, w, h);
-        // Where it is now: no move.
-        if tiles.get(i).is_some_and(|t| inside(t.1)) {
+        // Where it is now, its tile or the button shown for it (raised out of a covered tile):
+        // no move.
+        let shown = split_map::visible(&windows, &tiles, w, h);
+        if tiles.get(i).is_some_and(|t| inside(t.1)) || shown.get(i).is_some_and(|v| inside(v.0)) {
             return None;
         }
         let Some(&(n, _)) = windows.iter().rev().find(|(_, r)| inside(*r)) else {
@@ -1348,12 +1355,6 @@ mod tests {
 
     #[test]
     fn a_tile_under_a_window_is_pressed_where_it_shows() {
-        // The left half of a tile hidden: its right half is left.
-        let r = uncovered([0.0, 0.0, 10.0, 4.0], [[-5.0, -1.0, 10.0, 9.0]].into_iter());
-        assert_eq!(r, [5.0, 0.0, 5.0, 4.0]);
-        // All of it hidden: nothing to press.
-        let r = uncovered([0.0, 0.0, 10.0, 4.0], [[-1.0, -1.0, 20.0, 9.0]].into_iter());
-        assert_eq!(r[2] * r[3], 0.0);
         // P3 in a new window over the middle of Window 1: P2's tile, partly under it, still
         // answers at the middle of what shows of it.
         let mut ui = screen(3);
@@ -1364,6 +1365,74 @@ mod tests {
         let [x, y, w, h] = rect(&ui, "P2");
         ui.click((x + w / 2.0, y + h / 2.0), SIZE, false);
         assert_eq!(ui.selected, Some(1));
+    }
+
+    /// Wayland: Window 1's place is unknown, and P2's window is to fill the monitor the map shows
+    /// it on (`Fill Monitor 1`), before and after Apply.
+    #[test]
+    fn p1_is_still_picked_with_a_window_filling_the_first_monitor() {
+        let mut ui = screen(2);
+        ui.main = String::new();
+        ui.unplaced = true;
+        press(&mut ui, "P2");
+        press(&mut ui, "Fill Monitor 1");
+        press(&mut ui, "P1");
+        assert_eq!(ui.selected, Some(0));
+        press(&mut ui, "Apply");
+        ui.live = ui.apply.take();
+        press(&mut ui, "P2");
+        press(&mut ui, "P1");
+        assert_eq!(ui.selected, Some(0));
+        press(&mut ui, "Window 2");
+        assert_eq!(ui.draft().unwrap().players, [2, 2]);
+    }
+
+    /// Windows on one another, as a desktop that reports places can have them: each player's
+    /// button is its own, for a click and for a controller.
+    #[test]
+    fn players_in_windows_on_the_same_place_are_each_picked() {
+        for n in [2, 4, 16] {
+            let mut ui = screen(n);
+            let window = |number| crate::split_layout::Window {
+                number,
+                placement: Placement::Free(Some(([0, 0], [1000, 600]))),
+            };
+            let draft = ui.live.as_mut().unwrap();
+            draft.windows = (1..=n as u8).map(window).collect();
+            draft.players = (1..=n as u8).collect();
+            for i in 0..n {
+                let (x, y) = centre(&ui, &format!("P{}", i + 1));
+                ui.click((x, y), SIZE, false);
+                assert_eq!(ui.selected, Some(i), "{n} players");
+                ui.release();
+                assert!(ui.pad_pick_up((x, y)));
+                assert_eq!(ui.held.as_ref().map(|h| h.player), Some(i), "{n} players");
+                ui.held = None;
+            }
+        }
+    }
+
+    /// A covered player's button can stand outside its own tile: pressed, nudged within the
+    /// button and let go, the player stays where it is (no new window drafted).
+    #[test]
+    fn a_raised_button_nudged_and_let_go_moves_nobody() {
+        for n in [2, 3, 4, 16] {
+            let mut ui = screen(n);
+            let window = |number| crate::split_layout::Window {
+                number,
+                placement: Placement::Free(Some(([0, 0], [1000, 600]))),
+            };
+            let draft = ui.live.as_mut().unwrap();
+            draft.windows = (1..=n as u8).map(window).collect();
+            draft.players = (1..=n as u8).collect();
+            for i in 0..n {
+                let (x, y) = centre(&ui, &format!("P{}", i + 1));
+                ui.click((x, y), SIZE, false);
+                ui.click((x + 1.0, y), SIZE, true);
+                assert!(!ui.release(), "{n} players, P{}", i + 1);
+                assert!(!ui.changed(), "{n} players, P{}: {:?}", i + 1, ui.edit);
+            }
+        }
     }
 
     #[test]
@@ -1512,13 +1581,15 @@ mod tests {
     #[test]
     fn done_is_declared_off_while_a_player_is_held() {
         use crate::widgets::{Action, end_frame, last_actions, set_action_screen};
-        let atlas =
-            HudAtlas::build(std::path::Path::new("/nonexistent/horizon-test-assets")).unwrap();
+        let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+            (std::path::Path::new("/nonexistent/horizon-test-assets")).to_owned(),
+        ))
+        .unwrap();
         let mut ui = screen(2);
         ui.size = SIZE;
         let done = |ui: &SplitUi, frame: u64| {
-            let mut batch = HudBatch::new([427, 300]);
-            ui.draw(&mut batch, &atlas, (0.0, 0.0), false);
+            let mut batch = HudBatch::scratch([427, 300]);
+            ui.draw_contents(&mut batch, &atlas, (0.0, 0.0));
             set_action_screen(9);
             end_frame(frame);
             last_actions(9)
@@ -1565,6 +1636,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn locale_switch_and_pack_overrides_keep_the_same_draft() {
         // The language table is process-wide. Run this test alone in a child so
         // other UI tests cannot observe its temporary French language.
@@ -1573,6 +1645,7 @@ mod tests {
             let module = module_path!().split_once("::").unwrap().1;
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
+                    "--include-ignored",
                     "--exact",
                     &format!("{module}::locale_switch_and_pack_overrides_keep_the_same_draft"),
                     "--nocapture",
@@ -1612,51 +1685,59 @@ mod tests {
         }
         let mut ui = screen(2);
         ui.names[1] = "Élodie %s".into();
-        lang::set(lang::Language::load(&[], "en_us"));
-        press(&mut ui, "Élodie %s");
-        assert!(labels(&ui).contains(&"New window".to_owned()));
-        lang::set(lang::Language::load(&[], "fr_fr"));
-        assert!(labels(&ui).contains(&"Nouvelle fenêtre".to_owned()));
-        assert!(labels(&ui).contains(&"Appliquer".to_owned()));
-        assert!(labels(&ui).contains(&"Noms : Désactivé".to_owned()));
-        assert!(labels(&ui).contains(&"2 par fenêtre : Auto".to_owned()));
-        assert!(
-            labels(&ui).contains(&"Élodie %s".to_owned()),
-            "player names remain literal"
-        );
-        press(&mut ui, "Nouvelle fenêtre");
-        let draft = ui.edit.clone().unwrap();
-        assert_eq!(draft.players, [1, 2]);
-        lang::set(lang::Language::load(&[&Pack], "fr_fr"));
-        let translated = labels(&ui);
-        assert!(translated.contains(&"Créer une fenêtre".to_owned()));
-        assert!(translated.contains(&"Occuper Écran personnalisé 2".to_owned()));
-        assert_eq!(
-            ui.edit,
-            Some(draft),
-            "a language change must not reset the arrangement"
-        );
-        ui.place(0, Spot::Window(2));
-        assert!(
-            ui.warnings()
-                .contains(&"Fenêtre principale masquée".to_owned())
-        );
-        press(&mut ui, "Appliquer");
-        assert_eq!(ui.apply.take().unwrap().players, [2, 2]);
-        ui.on = false;
-        assert_eq!(
-            ui.status(),
-            "off",
-            "agent protocol states stay language independent"
-        );
-        assert_eq!(
-            ui.status_lines().unwrap()[0],
-            "L'écran partagé est désactivé."
-        );
-        assert!(labels(&ui).contains(&"Écran partagé : Désactivé".to_owned()));
-        // German translates it now; a key a language lacks still falls back to the bundled
-        // English (lang's `layers_selected_language_over_english`).
-        lang::set(lang::Language::load(&[], "de_de"));
-        assert_eq!(ui.status_lines().unwrap()[0], "Splitscreen ist aus.");
+        lang::scoped(lang::Language::load(&[], "en_us"), || {
+            press(&mut ui, "Élodie %s");
+            assert!(labels(&ui).contains(&"New window".to_owned()));
+        });
+        let draft = lang::scoped(lang::Language::load(&[], "fr_fr"), || {
+            assert!(labels(&ui).contains(&"Nouvelle fenêtre".to_owned()));
+            assert!(labels(&ui).contains(&"Appliquer".to_owned()));
+            assert!(labels(&ui).contains(&"Noms : Désactivé".to_owned()));
+            assert!(labels(&ui).contains(&"2 par fenêtre : Auto".to_owned()));
+            assert!(
+                labels(&ui).contains(&"Élodie %s".to_owned()),
+                "player names remain literal"
+            );
+            press(&mut ui, "Nouvelle fenêtre");
+            let draft = ui.edit.clone().unwrap();
+            assert_eq!(draft.players, [1, 2]);
+            draft
+        })
+        .0;
+        lang::scoped(lang::Language::load(&[&Pack], "fr_fr"), || {
+            let translated = labels(&ui);
+            assert!(translated.contains(&"Créer une fenêtre".to_owned()));
+            assert!(translated.contains(&"Occuper Écran personnalisé 2".to_owned()));
+            assert_eq!(
+                ui.edit,
+                Some(draft),
+                "a language change must not reset the arrangement"
+            );
+            ui.place(0, Spot::Window(2));
+            assert!(
+                ui.warnings()
+                    .contains(&"Fenêtre principale masquée".to_owned())
+            );
+            press(&mut ui, "Appliquer");
+            assert_eq!(ui.apply.take().unwrap().players, [2, 2]);
+            ui.on = false;
+            assert_eq!(
+                ui.status(),
+                "off",
+                "agent protocol states stay language independent"
+            );
+            assert_eq!(
+                ui.status_lines().unwrap()[0],
+                "L'écran partagé est désactivé."
+            );
+            assert!(labels(&ui).contains(&"Écran partagé : Désactivé".to_owned()));
+        });
+        lang::scoped(lang::Language::load(&[], "de_de"), || {
+            assert_eq!(
+                ui.status_lines().unwrap()[0],
+                "Splitscreen ist aus.",
+                "German translation"
+            );
+        });
     }
 }

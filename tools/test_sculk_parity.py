@@ -18,8 +18,9 @@ import random
 import subprocess
 
 try:
-    from . import lab, oracle_harness, test_rust_parity as base, test_model_baking_parity as baking
+    from . import fast_bins, lab, oracle_harness, test_rust_parity as base, test_model_baking_parity as baking
 except ImportError:
+    import fast_bins
     import lab
     import oracle_harness
     import test_rust_parity as base
@@ -104,7 +105,16 @@ def handwritten():
     add('shrieker_removed_while_shrieking', 60, [f'block 0 {FLOOR} 0 {SHRIEKER}[can_summon=true]', watch, *near, 'player 3.5 -60 0.5 warn=2',
                                                  'at 2 event minecraft:step 3.5 -60 0.5 player', f'at 20 set 0 {FLOOR} 0 minecraft:air'])
     add('shrieker_summons', 200, [f'block 0 {FLOOR} 0 {SHRIEKER}[can_summon=true]', watch, *near, 'player 3.5 -60 0.5 warn=3',
-                                  'at 2 event minecraft:step 3.5 -60 0.5 player'])
+                                   'at 2 event minecraft:step 3.5 -60 0.5 player'])
+    # `SpawnUtil.trySpawnMob` refuses candidates outside the world border
+    # before ground search or mob creation: a far border refuses every
+    # candidate (the level-random lines pin the draws), a small border
+    # around the shrieker refuses some candidates and retries into one
+    # inside. The centre is relative to the scenario origin.
+    add('shrieker_border_far', 200, [f'block 0 {FLOOR} 0 {SHRIEKER}[can_summon=true]', watch, *near, 'player 3.5 -60 0.5 warn=3',
+                                     'at 2 event minecraft:step 3.5 -60 0.5 player'], 'border=1000,1000,10')
+    add('shrieker_border_retry', 200, [f'block 0 {FLOOR} 0 {SHRIEKER}[can_summon=true]', watch, *near, 'player 3.5 -60 0.5 warn=3',
+                                       'at 2 event minecraft:step 3.5 -60 0.5 player'], 'border=0,0,6')
     add('shrieker_creative', 60, [f'block 0 {FLOOR} 0 {SHRIEKER}[can_summon=true]', watch, *near, 'player 3.5 -60 0.5 creative warn=2',
                                   'at 2 event minecraft:step 3.5 -60 0.5 player'])
     # Catalysts: a mob killed by the player nearby charges the catalyst, which blooms and spreads sculk.
@@ -261,7 +271,16 @@ def write_scenarios(path, chosen):
     for i, (name, ticks, opts, body) in chosen:
         # One origin for all: the oracle resets the area between scenarios.
         ox, oz = 512, 0
-        lines.append(f'scenario {name} ticks={ticks} {opts}'.rstrip())
+        # A border centre is relative to the origin, like every other
+        # coordinate; its size is not.
+        moved = []
+        for tok in opts.split():
+            if tok.startswith('border='):
+                dx, dz, size = tok[7:].split(',')
+                moved.append(f'border={float(dx) + ox!r},{float(dz) + oz!r},{size}')
+            else:
+                moved.append(tok)
+        lines.append(f'scenario {name} ticks={ticks} {" ".join(moved)}'.rstrip())
         lines.append(f'origin {ox} {oz}')
         for line in body:
             f = line.split()
@@ -333,6 +352,10 @@ def compare(vanilla, rust):
         if bad is None:
             clean += 1
             report.append(f'{name}: all {len(v)} ticks match')
+    # The comparison is symmetric: a scenario that only Horizon recorded is a
+    # difference too, not a silently accepted extra that passes as parity.
+    for name in sorted(set(rust) - set(vanilla)):
+        report.append(f'{name}: missing from vanilla')
     return report, clean
 
 
@@ -359,7 +382,7 @@ def main():
                                    'dev.horizonlab.parity.VanillaSculkOracle', inputs, build / 'vanilla.txt'],
                                   build, 'vanilla', timeout=3600)
     if not args.java_only:
-        oracle_harness.run_logged(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'horizon-client', '--bin', 'horizon-client'],
+        oracle_harness.run_logged(fast_bins.command('horizon-client'),
                                   build, 'compile-rust')
         oracle_harness.run_logged([lab.cargo_target() / 'fast/horizon-client', '--resources', resources], build, 'horizon',
                                   env=lab.game_env(HORIZON_SCULK_FIXTURE=f'{inputs},{build / "horizon.txt"}'))
@@ -367,11 +390,13 @@ def main():
         return
     names = {s[0] for _, s in chosen}
     vanilla = {k: v for k, v in parse(build / 'vanilla.txt').items() if k in names}
-    report, clean = compare(vanilla, parse(build / 'horizon.txt'))
+    horizon = parse(build / 'horizon.txt')
+    report, clean = compare(vanilla, horizon)
     (build / 'report.txt').write_text('\n'.join(report) + '\n')
     print('\n'.join(line for line in report if not line.endswith('ticks match')))
-    print(f'{clean}/{len(vanilla)} scenarios match on every tick')
-    if not args.report_only and clean != len(vanilla):
+    total = len(set(vanilla) | set(horizon))
+    print(f'{clean}/{total} scenarios match on every tick')
+    if not args.report_only and clean != total:
         raise SystemExit(1)
 
 

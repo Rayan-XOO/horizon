@@ -8,7 +8,7 @@ use horizon_client::{
     blocks::BlockFacts,
     chunk::{Chunk, Light, MIN_Y, index},
     graphics::LeafCullingMode,
-    mesher::{EMISSION_BITS, FLUID_FACE_BITS, MeshTables, Mesher, OPAQUE_LAYER, TerrainVertex},
+    mesher::{FLUID_BIT, LEVEL_BITS, MeshTables, Mesher, OPAQUE_LAYER, TIER_BITS, TerrainVertex},
     models,
 };
 use horizon_core::biome::BiomeZoom;
@@ -92,12 +92,9 @@ fn scene(
         let i = chunk_index(x, z)?;
         let s = ((y - MIN_Y) >> 4) as usize;
         let section = Arc::make_mut(&mut chunks[i].sections[s]);
-        if let Light::Uniform(v) = section.light {
-            section.light = Light::Full(Box::new([v; 4096]));
-        }
-        if let Light::Full(values) = &mut section.light {
-            values[index(x, y, z)] = packed(int(&cell[3])?, int(&cell[4])?);
-        }
+        let mut values = section.light.to_array();
+        values[index(x, y, z)] = packed(int(&cell[3])?, int(&cell[4])?);
+        section.light = Light::full(&values);
     }
     let (mut zoom, mut blend_radius) = (BiomeZoom::new(0), 2);
     let smooth_lighting = row["smooth"].as_bool().unwrap_or(true);
@@ -131,6 +128,7 @@ fn scene(
         shader_pack_lighting: false,
         separate_ao: false,
         shader_pack: false,
+        looks: false,
         assets,
         render,
         tables,
@@ -143,6 +141,9 @@ fn scene(
         opaque_ice: false,
         translucent_layers: &[],
         leaf_culling: LeafCullingMode::Off,
+        hidden_states: &[],
+        part_tables: Default::default(),
+        model_data: &[],
     };
     let section_y = int(&row["section_y"])?;
     let started = Instant::now();
@@ -174,7 +175,7 @@ fn scene(
                         z,
                         u,
                         w,
-                        argb(v.color | EMISSION_BITS | FLUID_FACE_BITS),
+                        argb(v.color | TIER_BITS | FLUID_BIT | LEVEL_BITS),
                         light_coords(v.light)
                     ])
                 })
@@ -193,11 +194,15 @@ pub fn main() -> Result<()> {
     }
     let root = PathBuf::from(&args[0]);
     let assets = Assets::load(&root)?;
-    let render = assets.reload(&root)?;
+    let render = assets.reload(&horizon_assets::resource_source::ResourceRoot::directory(
+        root.to_path_buf(),
+    ))?;
     let facts = BlockFacts::load(&root, assets.registry)?;
-    let mut biomes = Biomes::load(&root)?;
+    let mut biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+        root.to_path_buf(),
+    ))?;
     let visibility = models::load_visibility(&root, assets.registry)?;
-    let tables = MeshTables::new(&assets, &render, &facts, visibility)?;
+    let tables = MeshTables::new(&assets, &render, &facts, visibility, None)?;
     let names: BTreeMap<u32, &str> = render
         .sprite_layers
         .iter()

@@ -231,6 +231,12 @@ fn acyclic(nodes: &[CommandNode], edges: impl Fn(&CommandNode) -> &[i32]) -> boo
     true
 }
 
+/// The most nodes a command tree may have. Vanilla reads any number; its own tree has about
+/// 2,500 nodes for an operator (the client's copy of it in `horizon-command`), and modded
+/// servers add their commands to it, so this leaves about a hundredfold. A node costs a few
+/// bytes, so without a bound one packet could hold over a million of them.
+pub const MAX_COMMAND_NODES: usize = 262_144;
+
 /// The command tree: nodes and the index of the root.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Commands {
@@ -239,12 +245,16 @@ pub struct Commands {
 }
 impl Codec<Commands> for Commands {
     fn read(r: &mut Reader) -> Result<Self> {
-        let n = r.count(r.remaining())?;
-        let mut nodes = Vec::with_capacity(n.min(4096));
+        let n = r.count(r.remaining().min(MAX_COMMAND_NODES))?;
+        let mut nodes = r.vec_for(n)?;
         for _ in 0..n {
             let flags = r.u8()?;
             let count = r.count(r.remaining())?;
-            let children = (0..count).map(|_| r.varint()).collect::<Result<_>>()?;
+            let mut children = r.vec_for(count)?;
+            for _ in 0..count {
+                Reader::grow_charged(&mut children, count);
+                children.push(r.varint()?);
+            }
             let redirect = if flags & 8 != 0 {
                 Some(r.varint()?)
             } else {
@@ -264,6 +274,7 @@ impl Codec<Commands> for Commands {
                     suggestions = Some(r.string(32767)?);
                 }
             }
+            Reader::grow_charged(&mut nodes, n);
             nodes.push(CommandNode {
                 kind,
                 executable: flags & 4 != 0,
@@ -278,13 +289,17 @@ impl Codec<Commands> for Commands {
         // ClientboundCommandsPacket.validateEntries: every node's redirect builds
         // first (canBuild), then its children (canResolve). A cycle in either never
         // does, and walking it would recurse without end.
-        if !acyclic(&nodes, |n| n.redirect.as_slice()) || !acyclic(&nodes, |n| &n.children) {
+        // The root must be one of the nodes: getRoot looks `rootIndex` up in the list, which
+        // an empty tree or an index outside it fails, and the client disconnects.
+        let root = r.varint()?;
+        let root_in_tree = usize::try_from(root).is_ok_and(|i| i < nodes.len());
+        if !root_in_tree
+            || !acyclic(&nodes, |n| n.redirect.as_slice())
+            || !acyclic(&nodes, |n| &n.children)
+        {
             return Err(crate::Error::new("Server sent an impossible command tree"));
         }
-        Ok(Self {
-            nodes,
-            root: r.varint()?,
-        })
+        Ok(Self { nodes, root })
     }
     fn write(v: &Self, w: &mut Writer) {
         w.varint(v.nodes.len() as i32);
@@ -323,3 +338,74 @@ impl Codec<Commands> for Commands {
         w.varint(v.root);
     }
 }
+
+// Generated retained-allocation traversals; regenerate with protocol-retained-gen.
+impl crate::retained::OwnedHeap for CommandNode {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self {
+            kind,
+            executable,
+            restricted,
+            children,
+            redirect,
+            name,
+            parser,
+            suggestions,
+        } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(kind))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(executable))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(restricted))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(children))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(redirect))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(name))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(parser))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(suggestions))
+    }
+}
+impl crate::retained::OwnedHeap for ArgumentProperties {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::None => 0usize,
+            Self::Integer { min, max } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(min))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(max)),
+            Self::Long { min, max } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(min))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(max)),
+            Self::Float { min, max } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(min))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(max)),
+            Self::Double { min, max } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(min))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(max)),
+            Self::String(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Entity {
+                single,
+                players_only,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(single))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(players_only)),
+            Self::ScoreHolder { multiple } => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(multiple))
+            }
+            Self::Time { min } => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(min))
+            }
+            Self::Registry(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
+    }
+}
+impl crate::retained::OwnedHeap for Commands {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self { nodes, root } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(nodes))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(root))
+    }
+}
+// End generated retained traversals.

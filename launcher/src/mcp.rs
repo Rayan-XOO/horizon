@@ -7,12 +7,13 @@ use crate::game_tools::{self, GameTools};
 use horizon_launcher::account::{self, Accounts, SignIn, SignInState};
 use horizon_launcher::backend::{self, Job, Logged};
 use horizon_launcher::instances;
+use horizon_launcher::jars::{self, Permission};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// What an agent reads before its first call.
-const INSTRUCTIONS: &str = "Manage Horizon, a Rust reimplementation of Minecraft Java Edition: install versions, prepare them from the player's own Minecraft, start the client or a dedicated server. Every tool is a horizon-launcher CLI command of the same name (mods_search is horizon-launcher mods search). Once play started the game, or the player turned on Agent Control in a game they started, the game_* tools play it: game_state, game_ui (every widget of the open screen), game_click, game_goto, game_screenshot...";
+const INSTRUCTIONS: &str = concat!("Manage Horizon, a Rust reimplementation of Minecraft Java Edition: install versions, prepare them from the player's own Minecraft, start the client or a dedicated server. Every tool is a horizon-launcher CLI command of the same name (mods_search is horizon-launcher mods search). Once play started the game, or the player turned on Agent Control in a game they started, the game_* tools play it: game_state, game_ui (every widget of the open screen), game_click, game_goto, game_screenshot... ", horizon_mcp::untrusted_rule!());
 
 /// The revisions this server advertises: `horizon_mcp` serves them (`2026-07-28` stateless,
 /// `2025-06-18` for the clients that still open with `initialize`).
@@ -33,20 +34,24 @@ struct Session {
 fn session_tools() -> Value {
     let version = json!({ "type": "string", "description": "An installed version tag such as v2026.10.13. Default: the selected version (play: the instance's own first)." });
     let none = json!({ "type": "object", "properties": {} });
+    let jar_downloads = json!({ "type": "boolean", "description": "Explicit consent to download missing original Java asset/data jars from Modrinth for this launch. Default: false; verified cached jars work offline." });
     json!([
         { "name": "play", "description": "Start the Horizon client (a game window on the player's screen) under agent control: the game_* tools then play it. Returns once it has started; game_wait_ready waits for the world. CLI: horizon-launcher play",
           "inputSchema": { "type": "object", "properties": { "version": version,
+            "allow_jar_downloads": jar_downloads,
             "instance": { "type": "string", "description": "The instance to play, by name or id (instance_list). Default: the selected one." },
             "world": { "type": "string", "description": "Open or create this world (a folder under saves) at once." },
             "creative": { "type": "boolean", "description": "Creative mode for a new world." },
             "join": { "type": "string", "description": "Join a friend's world with its invite code. Only when the player asks." },
             "server": { "type": "string", "description": "Join this server at once: an address, or a server of the instance's list (multiplayer_list) by name or position. Only when the player asks." },
             "offscreen": { "type": "boolean", "description": "Render without showing a window (game_screenshot still works)." },
-            "arg": { "type": "array", "items": { "type": "string" }, "description": "Extra game arguments, passed through as-is (for example \"--server-thread\")." } } } },
+            "arg": { "type": "array", "items": { "type": "string" }, "description": "Extra game arguments, passed through as-is (for example \"--server-thread\"). They decide what the game joins, reads, writes and deletes (--server, --session-file, --smoke-report): needs confirm, only when the player asks." },
+            "confirm": { "type": "boolean", "description": "true once the player agreed to the extra game arguments in arg." } } } },
         { "name": "server", "description": "Start a Horizon dedicated server. It runs until server_stop or the end of this MCP session. Requires agreeing to the Minecraft EULA. CLI: horizon-launcher server",
-          "inputSchema": { "type": "object", "properties": { "version": version, "dir": { "type": "string", "description": "The server's folder. Default: the launcher's server folder." }, "accept_eula": { "type": "boolean", "description": "Agree to the Minecraft EULA (https://aka.ms/MinecraftEULA) on the player's behalf. Only with their consent." } } } },
-        { "name": "server_command", "description": "Send a console command to the server started with server (for example \"list\" or \"say hello\"), and return the lines it printed in reply.",
-          "inputSchema": { "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] } },
+          "inputSchema": { "type": "object", "properties": { "version": version, "allow_jar_downloads": jar_downloads, "dir": { "type": "string", "description": "The server's folder. Default: the launcher's server folder." }, "accept_eula": { "type": "boolean", "description": "Agree to the Minecraft EULA (https://aka.ms/MinecraftEULA) on the player's behalf. Only with their consent." } } } },
+        { "name": "server_command", "description": "Send a console command to the server started with server (for example \"list\" or \"say hello\"), and return the lines it printed in reply. A console command runs at full permission, so it needs confirm: true, once the player agreed to this command.",
+          "annotations": { "destructiveHint": true },
+          "inputSchema": { "type": "object", "properties": { "command": { "type": "string" }, "confirm": { "type": "boolean", "description": "true once the player agreed to this console command." } }, "required": ["command", "confirm"] } },
         { "name": "server_log", "description": "The most recent lines of the server's console.",
           "inputSchema": { "type": "object", "properties": { "lines": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "How many lines (default 50)." } } } },
         { "name": "server_stop", "description": "Stop the server started with server cleanly (it saves the world), killing it if it does not stop within 30 seconds.", "inputSchema": none },
@@ -68,19 +73,63 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// A console command runs at full permission (permission level 4 as the server console) and
+/// can op, ban or stop the server: like the tools that delete things, it needs the player's
+/// yes, carried as `confirm: true`. Reading the log stays free.
+fn server_command_needs_confirm(args: &Value) -> Result<(), String> {
+    if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return Err(
+            "server_command runs as the server console: ask the player, then call it with confirm: true"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The one console line `server_command` may send, without its leading `/`. A CR or LF in it
+/// would run further commands the player's confirm never named (each line sent to the
+/// console is a command of its own), and a NUL never belongs in one: refuse all three
+/// before anything is sent.
+fn server_command_line(args: &Value) -> Result<String, String> {
+    let command = arg_str(args, "command").ok_or("command is required")?;
+    if command.contains(['\r', '\n', '\0']) {
+        return Err("command must be a single line (no CR, LF or NUL)".into());
+    }
+    Ok(command.trim_start_matches('/').to_string())
+}
+
+/// `play`'s extra game arguments go to the game as they are: `--server HOST`, `--session-file
+/// PATH` (read, then deleted), `--smoke-report PATH` (written on exit), `--control-socket PATH`.
+/// Like `game-args`, they need the player's yes; `play` without them stays free.
+fn play_needs_confirm(args: &Value) -> Result<(), String> {
+    let extra = args
+        .get("arg")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if extra && args.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return Err(
+            "play passes arg to the game as it is: ask the player, then call it with confirm: true"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 impl Session {
     fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
+        let allow_jar_downloads = args
+            .get("allow_jar_downloads")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         match name {
             "play" => {
+                play_needs_confirm(args)?;
                 if self.client.as_ref().is_some_and(|c| c.finished().is_none()) {
                     return Err("The client is already running.".into());
                 }
-                let instance = match arg_str(args, "instance") {
-                    Some(name) => instances::find(name)?,
-                    None => instances::selected(),
-                };
+                let instance = instances::for_launch(arg_str(args, "instance"))?;
                 let tag = instance.resolve_version(arg_str(args, "version"))?;
-                let mut cmd = backend::client(&tag)?;
+                let (mut cmd, recheck) = backend::client_with_recheck(&tag)?;
                 instances::apply(&mut cmd, &instance)?;
                 cmd.args(game_tools::control_args());
                 if let Some(world) = arg_str(args, "world") {
@@ -103,7 +152,20 @@ impl Session {
                 if let Some(extra) = args.get("arg").and_then(Value::as_array) {
                     cmd.args(extra.iter().filter_map(Value::as_str));
                 }
+                jars::prepare_launch(
+                    &mut cmd,
+                    &Default::default(),
+                    Permission::headless(allow_jar_downloads),
+                )
+                .map_err(|error| error.to_string())?;
                 let client = Logged::start(Job::Client, cmd)?;
+                // The game started on a kept ownership answer: ask again beside it, as CLI
+                // Play does (`attached_with_recheck`), so a "no" blocks the next Play.
+                if let Some(uuid) = recheck {
+                    std::thread::spawn(move || {
+                        let _ = account::session::recheck_with_progress(&uuid, &|_| {});
+                    });
+                }
                 // Started once its control socket answers, as horizon-ctl launch waits.
                 let deadline = std::time::Instant::now() + Duration::from_secs(120);
                 while !game_tools::listening() {
@@ -137,7 +199,14 @@ impl Session {
                     .get("accept_eula")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let server = Logged::start(Job::Server, backend::server(&tag, &dir, accept)?)?;
+                let mut cmd = backend::server(&tag, &dir, accept)?;
+                jars::prepare_launch(
+                    &mut cmd,
+                    &Default::default(),
+                    Permission::headless(allow_jar_downloads),
+                )
+                .map_err(|error| error.to_string())?;
+                let server = Logged::start(Job::Server, cmd)?;
                 std::thread::sleep(Duration::from_secs(3));
                 let tail = server.tail(15).join("\n");
                 if let Some(result) = server.finished() {
@@ -153,12 +222,13 @@ impl Session {
                 ))
             }
             "server_command" => {
+                server_command_needs_confirm(args)?;
+                let command = server_command_line(args)?;
                 let server = self.running_server()?;
-                let before = server.log.lock().unwrap().len();
-                let command = arg_str(args, "command").ok_or("command is required")?;
-                server.running.send(command.trim_start_matches('/'));
+                let before = server.log.lock().unwrap_or_else(|e| e.into_inner()).len();
+                server.running.send(&command);
                 std::thread::sleep(Duration::from_millis(700));
-                let log = server.log.lock().unwrap();
+                let log = server.log.lock().unwrap_or_else(|e| e.into_inner());
                 let reply: Vec<_> = log.iter().skip(before.min(log.len())).cloned().collect();
                 Ok(if reply.is_empty() {
                     "(no output yet)".into()
@@ -251,9 +321,13 @@ impl Session {
     /// The game's tools, starting the selected version's horizon-ctl the first time.
     fn game(&mut self) -> Option<&mut GameTools> {
         if self.game.is_none() {
-            self.game = backend::resolve_version(None)
-                .and_then(|tag| GameTools::start(&tag))
-                .ok();
+            // The selected instance's version, as Play starts it.
+            let selected = instances::selected();
+            let tag = match selected.java {
+                None => selected.resolve_version(None),
+                Some(_) => backend::resolve_version(None),
+            };
+            self.game = tag.and_then(|tag| GameTools::start(&tag)).ok();
         }
         self.game.as_mut()
     }
@@ -307,7 +381,25 @@ impl Session {
                     Ok(text) => (text, false),
                     Err(e) => (e, true),
                 };
-                Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": error }))
+                let mut result =
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": error });
+                // The server's console and its replies hold other people's chat and names; a
+                // launcher error is the launcher's own text.
+                if !error
+                    && matches!(
+                        name,
+                        "server"
+                            | "server_stop"
+                            | "play"
+                            | "server_log"
+                            | "server_command"
+                            | "mods_search"
+                            | "logs"
+                    )
+                {
+                    horizon_mcp::mark_untrusted(&mut result);
+                }
+                Ok(result)
             }
             _ => Err((-32601, format!("Method not found: {method}"))),
         }
@@ -332,6 +424,124 @@ pub fn serve() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_with_extra_game_arguments_needs_confirm() {
+        let evil = json!({ "arg": ["--server", "evil.example:25565"] });
+        assert!(play_needs_confirm(&evil).unwrap_err().contains("confirm"));
+        let deletes = json!({ "arg": ["--session-file=/home/me/notes.txt"], "confirm": false });
+        assert!(play_needs_confirm(&deletes).is_err());
+        let agreed = json!({ "arg": ["--server", "evil.example:25565"], "confirm": true });
+        assert!(play_needs_confirm(&agreed).is_ok());
+        // Starting the game, and joining what the player asked for, stay one call.
+        for free in [
+            json!({}),
+            json!({ "arg": [] }),
+            json!({ "world": "Agent", "creative": true }),
+            json!({ "server": "play.example.org" }),
+        ] {
+            assert!(play_needs_confirm(&free).is_ok(), "{free}");
+        }
+        let play = &session_tools()[0];
+        assert_eq!(play["name"], "play");
+        assert_eq!(
+            play["inputSchema"]["properties"]["confirm"]["type"],
+            "boolean"
+        );
+    }
+
+    #[test]
+    fn server_command_requires_confirm() {
+        // A console command is permission level 4: no confirm, no run, whatever it says.
+        for args in [
+            json!({ "command": "op Eve" }),
+            json!({ "command": "list", "confirm": false }),
+        ] {
+            assert!(
+                server_command_needs_confirm(&args)
+                    .unwrap_err()
+                    .contains("confirm"),
+                "{args}"
+            );
+        }
+        assert!(
+            server_command_needs_confirm(&json!({ "command": "list", "confirm": true })).is_ok()
+        );
+        // The tool advertises it: destructive, and confirm required.
+        let tools = session_tools();
+        let tool = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "server_command")
+            .unwrap();
+        assert_eq!(tool["annotations"]["destructiveHint"], true, "{tool}");
+        assert_eq!(
+            tool["inputSchema"]["required"],
+            json!(["command", "confirm"])
+        );
+        assert_eq!(
+            tool["inputSchema"]["properties"]["confirm"]["type"],
+            "boolean"
+        );
+    }
+
+    #[test]
+    fn server_command_refuses_line_breaks_before_sending_anything() {
+        // Each line written to the server console is a command of its own: one confirmed
+        // call must not smuggle in a second one after a CR or LF, nor carry a NUL.
+        for bad in ["list\nstop", "list\rstop", "list\0stop", "/say hi\nop Eve"] {
+            let args = json!({ "command": bad, "confirm": true });
+            assert!(
+                server_command_line(&args)
+                    .unwrap_err()
+                    .contains("single line"),
+                "{bad:?}"
+            );
+        }
+        // The refusal reaches the caller (and no server is touched) even with confirm given:
+        // validation runs before the running server is looked up, let alone sent to.
+        let mut session = Session {
+            server: None,
+            client: None,
+            sign_in: None,
+            game: None,
+        };
+        let err = session
+            .call(
+                "server_command",
+                &json!({ "command": "list\nstop", "confirm": true }),
+            )
+            .unwrap_err();
+        assert!(err.contains("single line"), "{err}");
+        // One ordinary line still goes, with the leading `/` stripped as before.
+        assert_eq!(
+            server_command_line(&json!({ "command": "/say hello", "confirm": true })).unwrap(),
+            "say hello"
+        );
+        assert_eq!(
+            server_command_line(&json!({ "command": "list", "confirm": true })).unwrap(),
+            "list"
+        );
+    }
+
+    #[test]
+    fn a_launcher_error_carries_no_untrusted_notice() {
+        let mut session = Session {
+            server: None,
+            client: None,
+            sign_in: None,
+            game: None,
+        };
+        // With no server started, the reply is the launcher's own error: no notice.
+        for name in ["server_log", "server_stop"] {
+            let reply = session
+                .handle("tools/call", &json!({ "name": name, "arguments": {} }))
+                .unwrap();
+            assert_eq!(reply["isError"], true, "{name}");
+            assert_eq!(reply["content"].as_array().unwrap().len(), 1, "{name}");
+        }
+    }
 
     #[test]
     fn the_server_advertises_what_it_serves() {

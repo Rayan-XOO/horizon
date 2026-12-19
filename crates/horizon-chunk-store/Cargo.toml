@@ -1,0 +1,28 @@
+[package]
+name = "horizon-chunk-store"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+test-support = ["dep:tempfile"]
+
+[[example]]
+name = "power_cut_windows"
+required-features = ["test-support"]
+# Run the checker tests with `cargo test -p horizon-chunk-store --features test-support`.
+test = true
+
+[dependencies]
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+tempfile = { version = "3", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

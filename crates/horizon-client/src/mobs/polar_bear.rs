@@ -88,13 +88,11 @@ impl Goal for PolarBearPanic {
         self.0.stop(m, cx)
     }
 }
-/// `DamageTypeTags.PANIC_ENVIRONMENTAL_CAUSES` (`armadillo::environmental`), or
-/// burning.
+/// `DamageTypeTags.PANIC_ENVIRONMENTAL_CAUSES` (`armadillo::environmental`):
+/// burning picks the water, it does not start the panic.
 fn environmental_panic(m: &Mob) -> bool {
-    m.fire_ticks > 0 && !m.kind.flags.fire_immune
-        || m.last_damage.is_some_and(|(d, t)| {
-            super::armadillo::environmental(d.kind) && i64::from(m.age) - t <= 40
-        })
+    m.last_damage
+        .is_some_and(|(d, t)| super::armadillo::environmental(d.kind) && i64::from(m.age) - t <= 40)
 }
 
 /// `PolarBear.setStanding`.
@@ -167,10 +165,11 @@ pub fn stand_box_scale(m: &Mob) -> f32 {
     }
 }
 
-/// `PolarBear.tick`: the stand animation, the warning sound's delay and
-/// `NeutralMob.updatePersistentAnger`.
+/// `PolarBear.tick`'s server half: the warning sound's delay and
+/// `NeutralMob.updatePersistentAnger`. The stand animation (`client_tick`)
+/// runs only where `level().isClientSide()`: a server's bear keeps its resting
+/// box and eye height while it rears up, so it looks at its target from there.
 pub fn ai_step(m: &mut Mob, w: &MobWorld) {
-    client_tick(m);
     if m.extra.counter > 0 {
         m.extra.counter -= 1;
     }
@@ -182,12 +181,15 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld) {
     } else if m.extra.anger > 0 {
         m.extra.anger -= 1;
         if m.extra.anger == 0 {
-            stop_being_angry(m);
+            stop_being_angry_with_world(m, Some(w));
         }
     }
     // A player in creative or spectator mode is forgiven at once.
-    if m.extra.flag2 && w.player.as_ref().is_some_and(|p| p.creative || p.spectator) {
-        stop_being_angry(m);
+    if m.extra.flag2
+        && w.selected_player()
+            .is_some_and(|p| p.creative || p.spectator)
+    {
+        stop_being_angry_with_world(m, Some(w));
     }
 }
 /// `NeutralMob.playerDied`: a bear angry at the player (its target, kept in
@@ -199,9 +201,17 @@ pub fn forgive_dead_player(m: &mut Mob) {
 }
 /// `NeutralMob.stopBeingAngry`.
 fn stop_being_angry(m: &mut Mob) {
+    stop_being_angry_with_world(m, None);
+}
+
+fn stop_being_angry_with_world(m: &mut Mob, world: Option<&MobWorld>) {
     m.ai.last_hurt_by = None;
     m.ai.last_hurt_by_ref = None;
-    m.ai.target = None;
+    if let Some(world) = world {
+        m.set_ai_target(world, None);
+    } else {
+        m.ai.target = None;
+    }
     super::neutral_anger::stop(m);
     m.extra.flag2 = false;
 }

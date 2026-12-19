@@ -10,18 +10,22 @@
 //! other `GateBehavior`s shuffle with a random of their own, seeded with
 //! `Brain::shuffle_seed` when the brain is built.
 mod reputation;
+mod restock;
 pub use reputation::murder_witnesses;
 use reputation::targetable;
 
 use super::{
     Mob, MobEvent, MobWorld, Species, Who,
-    brain::{Timed, living_near},
+    brain::Timed,
     path::{Path, PathNode},
 };
+use crate::entities::ItemEntity;
+use crate::health::DamageLevel;
 use horizon_core::{
     geometry::Vec3,
-    random::{LegacyRandom, RandomSource},
+    random::{LegacyRandom, LevelRandom, RandomSource},
 };
+pub(super) use restock::restock_if_due;
 
 /// `MemorySlot.NEVER_EXPIRE`.
 pub(super) const NEVER: i64 = i64::MAX;
@@ -68,6 +72,12 @@ impl<T> Slot<T> {
     pub fn clear(&mut self) {
         self.v = None;
         self.ttl = NEVER;
+    }
+    /// Takes the value out (the slot reads absent until it is set again):
+    /// lets a sensor refill the same allocation instead of cloning it.
+    fn take(&mut self) -> Option<T> {
+        self.ttl = NEVER;
+        self.v.take()
     }
     pub fn get(&self) -> Option<&T> {
         self.v.as_ref()
@@ -344,11 +354,13 @@ fn brain(m: &Mob) -> Option<&Brain> {
 }
 fn brain_mut(m: &mut Mob) -> &mut Brain {
     let (baby, farmer) = (m.is_baby(), super::villager::is_farmer(m));
-    let e = super::villager::ext_mut(m);
-    e.brain
-        .get_or_insert_with(|| Box::new(Brain::new(baby, 0, farmer)))
+    if brain(m).is_none() {
+        let id = m.kind.id.clone();
+        super::villager::ext_mut(m).brain = Some(Box::new(Brain::new(&id, baby, 0, farmer)));
+    }
+    super::villager::ext_mut(m).brain.as_deref_mut().unwrap()
 }
-fn mem(m: &mut Mob) -> &mut Memories {
+pub(super) fn mem(m: &mut Mob) -> &mut Memories {
     &mut brain_mut(m).mem
 }
 /// `CANT_REACH_WALK_TARGET_SINCE`, for `compute_path`.
@@ -360,7 +372,7 @@ pub(super) fn mem_ref(m: &Mob) -> Option<&Memories> {
 }
 
 impl Brain {
-    fn new(baby: bool, shuffle_seed: i64, farmer: bool) -> Self {
+    fn new(mob_id: &str, baby: bool, shuffle_seed: i64, farmer: bool) -> Self {
         let mut b = Brain {
             mem: Memories::default(),
             sensors: [0; 9],
@@ -374,6 +386,14 @@ impl Brain {
             scan_items: false,
         };
         b.list = packages(baby, shuffle_seed, farmer);
+        // The parts' behaviors join before the sort, so each lands after
+        // vanilla's of its priority and activity (arismoko/horizon#824). Nothing joins a
+        // type no part attached to, and nothing is asked or built then.
+        let before = b.list.len();
+        attach_behaviors(mob_id, &mut b.list);
+        if b.list.len() > before {
+            b.list.sort_by_key(|e| (e.prio, e.act.slot()));
+        }
         b
     }
     fn requirements_met(&self, a: Act) -> bool {
@@ -427,7 +447,12 @@ fn schedule(baby: bool, day_time: i64) -> Act {
 /// from the packed memories (the sensors' first scans are delayed by draws
 /// from the mob's random), on the timeline's activity.
 fn make_brain(m: &mut Mob, packed: Memories, shuffle_seed: i64, w_times: (i64, i64)) -> Brain {
-    let mut b = Brain::new(m.is_baby(), shuffle_seed, super::villager::is_farmer(m));
+    let mut b = Brain::new(
+        &m.kind.id,
+        m.is_baby(),
+        shuffle_seed,
+        super::villager::is_farmer(m),
+    );
     for (i, rate) in SENSOR_RATES.iter().enumerate() {
         b.sensors[i] = i64::from(m.random.next_int_bound(*rate as i32).unwrap_or(0));
     }
@@ -454,28 +479,28 @@ pub fn init(m: &mut Mob, game_time: i64, day_time: i64, shuffle_seed: i64) {
 }
 
 /// What behaviours read and emit during a brain tick.
-pub struct Bx<'a, 'w> {
+pub struct Bx<'a, 'w, 'l> {
     pub w: &'a MobWorld<'w>,
-    pub lr: &'a mut LegacyRandom,
+    pub level: &'a mut DamageLevel<'l>,
     pub events: &'a mut Vec<MobEvent>,
     pub now: i64,
     /// `Villager.refreshBrain` was asked for.
     refresh: bool,
 }
 
-/// `Brain.tick`, called from the villager's server AI phase.
-pub fn tick(m: &mut Mob, w: &MobWorld, lr: &mut LegacyRandom, events: &mut Vec<MobEvent>) {
+/// `Brain.tick` (from `Villager.customServerAiStep`).
+pub fn tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut Vec<MobEvent>) {
     if brain(m).is_none() {
         let seed = i64::from(m.id);
         init(m, w.game_time, w.day_time, seed);
     }
     // forgetOutdatedMemories
     mem(m).tick();
-    tick_sensors(m, w, lr);
+    tick_sensors(m, w, level.random(), events);
     let mut list = std::mem::take(&mut brain_mut(m).list);
     let mut cx = Bx {
         w,
-        lr,
+        level,
         events,
         now: w.game_time,
         refresh: false,
@@ -515,7 +540,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, lr: &mut LegacyRandom, events: &mut Vec<M
 pub fn age_boundary_reached(
     m: &mut Mob,
     w: &MobWorld,
-    lr: &mut LegacyRandom,
+    level: &mut DamageLevel<'_>,
     events: &mut Vec<MobEvent>,
 ) {
     if brain(m).is_none() {
@@ -524,7 +549,7 @@ pub fn age_boundary_reached(
     let mut list = std::mem::take(&mut brain_mut(m).list);
     let mut cx = Bx {
         w,
-        lr,
+        level,
         events,
         now: w.game_time,
         refresh: false,
@@ -550,7 +575,7 @@ fn refresh(m: &mut Mob, list: &mut [Entry], current: usize, cx: &mut Bx) {
 /// Mirrors the remembered positions onto the mob (saved, seen by others),
 /// and the sleep and golem memories onto `villager::Ext`.
 fn sync(m: &mut Mob, now: i64) {
-    let (job, home, meeting, slept, golem) = {
+    let (job, home, meeting, slept, golem, potential_present) = {
         let b = brain_mut(m);
         (
             b.mem.job_site.value(),
@@ -561,6 +586,7 @@ fn sync(m: &mut Mob, now: i64) {
                 .golem_detected_recently
                 .get()
                 .map(|_| now + b.mem.golem_detected_recently.ttl + 1),
+            b.mem.potential_job_site.present(),
         )
     };
     m.extra.home = job;
@@ -569,11 +595,26 @@ fn sync(m: &mut Mob, now: i64) {
     let e = super::villager::ext_mut(m);
     e.last_slept = slept;
     e.golem_until = golem.unwrap_or(0);
+    // A memory cleared or expired this tick leaves no dimension behind for
+    // the next one made here (in the overworld) to inherit. The slots are
+    // in `memory_dimensions` order: home, job_site, meeting, potential.
+    if job.is_none() {
+        e.memory_dimensions[1] = None;
+    }
+    if home.is_none() {
+        e.memory_dimensions[0] = None;
+    }
+    if meeting.is_none() {
+        e.memory_dimensions[2] = None;
+    }
+    if !potential_present {
+        e.memory_dimensions[3] = None;
+    }
 }
 
 // ---- Sensors ------------------------------------------------------------
 
-fn tick_sensors(m: &mut Mob, w: &MobWorld, lr: &mut LegacyRandom) {
+fn tick_sensors(m: &mut Mob, w: &MobWorld, lr: &mut LevelRandom, events: &mut Vec<MobEvent>) {
     for i in 0..9 {
         let fire = {
             let b = brain_mut(m);
@@ -590,7 +631,7 @@ fn tick_sensors(m: &mut Mob, w: &MobWorld, lr: &mut LegacyRandom) {
         }
         match i {
             0 => sense_living(m, w),
-            1 => sense_players(m, w),
+            1 => sense_players(m, w, events),
             2 => brain_mut(m).scan_items = true,
             3 => sense_bed(m, w, lr),
             4 => sense_hurt(m, w),
@@ -605,13 +646,27 @@ const FOLLOW_RANGE: f64 = 16.0;
 /// `NearestLivingEntitySensor`: everything alive within the follow range,
 /// nearest first.
 fn sense_living(m: &mut Mob, w: &MobWorld) {
-    let list = living_near(m, w);
+    // Refill the two memories' own lists (the visible cache starts empty,
+    // as a fresh `NearestVisibleLivingEntities`): same contents and order
+    // as building both from the scan, without allocating or cloning.
+    let (mut mobs_buf, mut visible) = {
+        let mm = mem(m);
+        (
+            mm.mobs.take().unwrap_or_default(),
+            mm.visible_mobs.take().unwrap_or_default(),
+        )
+    };
+    visible.cache.clear();
+    super::brain::living_near_into(m, w, &mut visible.list);
+    mobs_buf.clear();
+    mobs_buf.extend_from_slice(&visible.list);
     let mm = mem(m);
-    mm.mobs.set_list(list.clone());
-    mm.visible_mobs.set(Visible {
-        list,
-        cache: Vec::new(),
-    });
+    if mobs_buf.is_empty() {
+        mm.mobs.clear();
+    } else {
+        mm.mobs.set(mobs_buf);
+    }
+    mm.visible_mobs.set(visible);
 }
 /// The visible-entities memory's line-of-sight test, cached per memory.
 fn visible_test(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
@@ -628,11 +683,19 @@ fn visible_test(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     }
     r
 }
-/// `NearestVisibleLivingEntities.findClosest`.
+/// `NearestVisibleLivingEntities.findClosest`: walks the list by index
+/// (copying each `Who` out) instead of cloning it, so the mutable
+/// visibility cache can be filled as it goes; the order and the first
+/// match are the same.
 fn find_closest(m: &mut Mob, w: &MobWorld, filter: impl Fn(&Mob, Who) -> bool) -> Option<Who> {
-    let list = mem_ref(m)?.visible_mobs.get()?.list.clone();
-    list.into_iter()
-        .find(|&who| filter(m, who) && visible_test(m, w, who))
+    let n = mem_ref(m)?.visible_mobs.get()?.list.len();
+    for i in 0..n {
+        let who = mem_ref(m)?.visible_mobs.get()?.list[i];
+        if filter(m, who) && visible_test(m, w, who) {
+            return Some(who);
+        }
+    }
+    None
 }
 /// `NearestVisibleLivingEntities.contains(entity)`.
 fn visible_contains(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
@@ -644,35 +707,30 @@ fn visible_contains(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     };
     list && visible_test(m, w, who)
 }
-/// `PlayerSensor`.
-fn sense_players(m: &mut Mob, w: &MobWorld) {
+/// `PlayerSensor`, over every player of the level (`MobWorld::sense_players`).
+fn sense_players(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let range = m.attrs.follow_range;
-    let near = w
-        .player
-        .as_ref()
-        .is_some_and(|p| !p.spectator && m.distance_sqr(p.position) < range * range);
-    let players: Vec<Who> = if near { vec![Who::Player] } else { vec![] };
-    let visible: Vec<Who> = players
-        .iter()
-        .copied()
-        .filter(|&p| targetable(m, w, p))
-        .collect();
-    let attackable: Vec<Who> = visible
-        .iter()
-        .copied()
-        .filter(|_| m.can_target_player(w, FOLLOW_RANGE, true))
-        .collect();
+    let found = w.sense_players(
+        m,
+        range,
+        false,
+        events,
+        |m, w| targetable(m, w, Who::Player),
+        |m, w| m.can_target_player(w, FOLLOW_RANGE, true),
+    );
+    let player = |on: bool| on.then_some(Who::Player);
     let mm = mem(m);
-    mm.nearest_players.set_list(players);
-    mm.nearest_visible_player.set_opt(visible.first().copied());
+    mm.nearest_players
+        .set_list(player(found.near).into_iter().collect());
+    mm.nearest_visible_player.set_opt(player(found.visible));
     mm.nearest_visible_targetable_players
-        .set_list(attackable.clone());
+        .set_list(player(found.attackable).into_iter().collect());
     mm.nearest_visible_targetable_player
-        .set_opt(attackable.first().copied());
+        .set_opt(player(found.attackable));
 }
 /// `NearestBedSensor`: babies remember the nearest reachable bed, trying
 /// at most four beds a scan and skipping the ones tried lately.
-fn sense_bed(m: &mut Mob, w: &MobWorld, lr: &mut LegacyRandom) {
+fn sense_bed(m: &mut Mob, w: &MobWorld, lr: &mut LevelRandom) {
     if !m.is_baby() {
         return;
     }
@@ -732,35 +790,19 @@ fn sense_hurt(m: &mut Mob, w: &MobWorld) {
         mm.hurt_by_entity.clear();
     }
 }
-/// `VillagerHostilesSensor.ACCEPTABLE_DISTANCE_FROM_HOSTILES`.
-fn hostile_distance(s: Species) -> Option<f32> {
-    Some(match s {
-        Species::Drowned
-        | Species::Husk
-        | Species::Vex
-        | Species::Zombie
-        | Species::ZombieVillager => 8.0,
-        Species::Evoker | Species::Illusioner | Species::Ravager => 12.0,
-        Species::Pillager => 15.0,
-        Species::Vindicator | Species::Zoglin => 10.0,
-        _ => return None,
-    })
-}
-fn sense_hostiles(m: &mut Mob, w: &MobWorld) {
-    let hostile = find_closest(m, w, |m, who| {
-        let Who::Mob(id) = who else { return false };
-        let Some(s) = w.seen(id) else { return false };
-        hostile_distance(s.species).is_some_and(|d| m.distance_sqr(s.position) <= f64::from(d * d))
-    });
-    mem(m).nearest_hostile.set_opt(hostile);
-}
+include!("villager_brain/hostile_sensor.rs");
 fn sense_babies(m: &mut Mob, w: &MobWorld) {
-    let list = mem_ref(m)
+    let n = mem_ref(m)
         .and_then(|mm| mm.visible_mobs.get())
-        .map(|v| v.list.clone())
-        .unwrap_or_default();
+        .map_or(0, |v| v.list.len());
     let mut babies = Vec::new();
-    for who in list {
+    for i in 0..n {
+        let Some(who) = mem_ref(m)
+            .and_then(|mm| mm.visible_mobs.get())
+            .map(|v| v.list[i])
+        else {
+            break;
+        };
         let Who::Mob(id) = who else { continue };
         if w.seen(id)
             .is_some_and(|s| s.species == Species::Villager && s.baby)
@@ -771,24 +813,9 @@ fn sense_babies(m: &mut Mob, w: &MobWorld) {
     }
     mem(m).visible_villager_babies.set_list(babies);
 }
-/// `SecondaryPoiSensor.doTick`: a farmer's farmland within four blocks.
-fn sense_secondary(m: &mut Mob, w: &MobWorld) {
-    let mut sites = Vec::new();
-    if super::villager::is_farmer(m) {
-        let c = block_of(m.position);
-        for x in -4..=4 {
-            for y in -2..=2 {
-                for z in -4..=4 {
-                    let p = [c[0] + x, c[1] + y, c[2] + z];
-                    if farmland(w, p) {
-                        sites.push(p);
-                    }
-                }
-            }
-        }
-    }
-    mem(m).secondary_job_site.set_list(sites);
-}
+#[path = "villager_secondary.rs"]
+mod secondary;
+use secondary::sense_secondary;
 /// `GolemSensor`.
 fn sense_golem(m: &mut Mob, w: &MobWorld) {
     let golem = mem_ref(m)
@@ -803,6 +830,37 @@ fn sense_golem(m: &mut Mob, w: &MobWorld) {
     }
 }
 
+/// `UseBonemeal.tick` after `BoneMealItem.growCrop` grew the crop the
+/// villager worked on: in the same tick the next crop (`crop`, picked by the
+/// caller with [`pick_bonemeal_crop_at`] as it stands after the growth)
+/// becomes the target, and the next work cycle is 40 ticks away.
+pub fn bonemeal_grown(m: &mut Mob, now: i64, crop: Option<[i32; 3]>) {
+    // `UseBonemeal` runs inside its activity's `RunOne` gate, so the update
+    // walks into gate kids as the tick does.
+    fn apply(b: &mut B, now: i64, crop: Option<[i32; 3]>) -> bool {
+        match b {
+            B::UseBonemeal {
+                next_work,
+                crop: current,
+                ..
+            } => {
+                *current = crop;
+                *next_work = now + 40;
+                true
+            }
+            B::Gate(g) => g.kids.iter_mut().any(|k| apply(&mut k.0, now, crop)),
+            _ => false,
+        }
+    }
+    let applied = brain_mut(m)
+        .list
+        .iter_mut()
+        .any(|entry| apply(&mut entry.b, now, crop));
+    if applied {
+        bonemeal_target(m, crop);
+    }
+}
+
 /// `GolemSensor.golemDetected`: a golem was summoned near this villager;
 /// for 599 ticks it wants no other.
 pub fn golem_detected(m: &mut Mob, now: i64) {
@@ -812,67 +870,18 @@ pub fn golem_detected(m: &mut Mob, now: i64) {
 }
 
 // ---- Behaviours ---------------------------------------------------------
+use horizon_world::poi::{PoiIdentity as Poi, PoiType};
 
-pub use crate::poi_sections::Poi;
-/// The POI a block state is (`PoiTypes`): job site blocks, bed heads, bells.
-pub fn poi_at(w: &MobWorld, x: i32, y: i32, z: i32) -> Option<Poi> {
-    poi_of_state(w, w.world.block(x, y, z))
-}
-/// The POI a block state is, if any (`PoiTypes.forState`), from the table
-/// of every state built on first use.
-fn poi_of_state(w: &MobWorld, state: horizon_world::registry::BlockStateId) -> Option<Poi> {
-    let table = w.data.pois.get_or_init(|| {
-        (0..w.registry.len())
-            .map(|i| state_poi(w, horizon_world::registry::BlockStateId(i as u32)))
-            .collect()
-    });
-    match table.get(state.0 as usize) {
-        Some(poi) => *poi,
-        None => state_poi(w, state),
-    }
-}
-fn state_poi(w: &MobWorld, state: horizon_world::registry::BlockStateId) -> Option<Poi> {
-    let name = &*w.facts.get(state).name;
-    if name == "minecraft:bell" {
-        return Some(Poi::Meeting);
-    }
-    if name.ends_with("_bed") {
-        let part = w
-            .registry
-            .state(state)
-            .and_then(|s| s.properties.get("part"));
-        return (part.map(String::as_str) == Some("head")).then_some(Poi::Home);
-    }
-    super::villager::job_site_profession(name).map(Poi::Job)
-}
-/// Which POI types a predicate accepts.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum PoiFilter {
-    /// `VillagerProfession.heldJobSite` of the current profession.
-    Held,
-    /// `acquirableJobSite` of the current profession.
-    Acquirable,
-    Home,
-    Meeting,
-}
-fn poi_matches(m: &Mob, f: PoiFilter, p: Poi) -> bool {
-    let profession = m.extra.variant2;
-    let employed = profession != super::villager::NONE && profession != super::villager::NITWIT;
-    match (f, p) {
-        (PoiFilter::Held, Poi::Job(j)) => employed && j == profession,
-        (PoiFilter::Acquirable, Poi::Job(j)) => {
-            if profession == super::villager::NONE {
-                true
-            } else {
-                employed && j == profession
-            }
-        }
-        (PoiFilter::Home, Poi::Home) | (PoiFilter::Meeting, Poi::Meeting) => true,
-        _ => false,
-    }
-}
+#[path = "villager_jobs.rs"]
+mod profession_jobs;
+
+pub(super) use profession_jobs::poi_of_state;
+use profession_jobs::*;
+pub use profession_jobs::{apply_yield_job_site, poi_at};
+
 /// Tickets taken on a POI: by this villager's memories and by others'
-/// (counted once per search by [`others_tickets`]).
+/// (the map from [`others_tickets`], or empty when the others were counted
+/// only for the candidates at hand, as in [`pois_in_range`]).
 fn tickets(m: &Mob, others: &crate::fast_hash::FxHashMap<[i32; 3], usize>, p: [i32; 3]) -> usize {
     let mut n = 0;
     if let Some(mm) = mem_ref(m) {
@@ -895,7 +904,7 @@ pub(super) fn others_tickets(
     w: &MobWorld,
 ) -> crate::fast_hash::FxHashMap<[i32; 3], usize> {
     let mut taken = crate::fast_hash::FxHashMap::default();
-    for o in w.others {
+    let mut count = |o: &super::Seen| {
         if o.id != m.id && o.alive && o.species == Species::Villager {
             for q in [o.job, o.bed, o.potential_job, o.meeting]
                 .into_iter()
@@ -903,6 +912,43 @@ pub(super) fn others_tickets(
             {
                 *taken.entry(q).or_insert(0) += 1;
             }
+        }
+    };
+    match w.others_villagers {
+        Some(slots) => {
+            slots.iter().for_each(|&i| count(&w.others[i as usize]));
+        }
+        None => w.others.iter().for_each(count),
+    }
+    taken
+}
+/// The tickets taken on each POI by the living villagers among `mobs`, by
+/// position: every villager's job site, potential job site, home and meeting
+/// point memories count one (`PoiRecord.acquireTicket`, as [`tickets`] reads
+/// them). What a POI save subtracts from its type's max to write the record's
+/// live `free_tickets`.
+pub fn taken_poi_tickets(mobs: &[Mob]) -> std::collections::HashMap<[i32; 3], i32> {
+    let mut taken = std::collections::HashMap::new();
+    for m in mobs {
+        if !m.alive() || m.species() != Species::Villager {
+            continue;
+        }
+        // A villager whose brain was never built (NoAI) still holds its
+        // tickets in the memories it was loaded with, as entity_nbt writes.
+        let saved = super::villager::ext(m).and_then(|e| e.saved_memories.as_deref());
+        let Some(mm) = mem_ref(m).or(saved) else {
+            continue;
+        };
+        for p in [
+            mm.job_site.value(),
+            mm.potential_job_site.value(),
+            mm.home.value(),
+            mm.meeting_point.value(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *taken.entry(p).or_insert(0) += 1;
         }
     }
     taken
@@ -915,15 +961,17 @@ fn chunk_pois(
     (qx, qz): (i32, i32),
     y0: i32,
     y1: i32,
+    lists: &mut Vec<(i32, std::sync::Arc<[(u16, Poi)]>)>,
     mut visit: impl FnMut(Poi, [i32; 3]),
 ) {
     let Some(chunk) = w.world.chunks.get(&(qx, qz)) else {
         return;
     };
     let kind = |state: u32| poi_of_state(w, horizon_world::registry::BlockStateId(state));
-    let (min, mut lists) = (w.world.bottom_y(), Vec::new());
-    w.world.pois.column(chunk, min, (y0, y1), kind, &mut lists);
-    for (base, pois) in &lists {
+    let min = w.world.bottom_y();
+    lists.clear();
+    w.world.pois.column(chunk, min, (y0, y1), kind, lists);
+    for (base, pois) in lists.iter() {
         for &(i, poi) in pois.iter() {
             let i = i32::from(i);
             let y = base + (i >> 8);
@@ -945,22 +993,19 @@ fn pois_in_range(
 ) -> Vec<(Poi, [i32; 3])> {
     let c = block_of(m.position);
     let mut found = Vec::new();
-    // Every candidate asks how taken it is: count the others' once.
-    let mut taken = None;
+    let mut lists = Vec::new();
     let r2 = i64::from(radius) * i64::from(radius);
-    let (cx, cz) = (c[0] >> 4, c[2] >> 4);
-    let chunks = radius.div_euclid(16) + 1;
+    // Exactly the chunks holding a block within `radius` on x/z (a POI
+    // further out fails the distance test anyway), in scan order.
     let y0 = (c[1] - radius).max(w.world.bottom_y());
     let y1 = (c[1] + radius).min(w.world.top_y() - 1);
-    for qz in cz - chunks..=cz + chunks {
-        for qx in cx - chunks..=cx + chunks {
-            chunk_pois(w, (qx, qz), y0, y1, |poi, p| {
+    for qz in (c[2] - radius) >> 4..=(c[2] + radius) >> 4 {
+        for qx in (c[0] - radius) >> 4..=(c[0] + radius) >> 4 {
+            chunk_pois(w, (qx, qz), y0, y1, &mut lists, |poi, p| {
                 if (p[0] - c[0]).abs() > radius
                     || (p[2] - c[2]).abs() > radius
                     || dist_sqr(p, c) > r2
-                    || !poi_matches(m, f, poi)
-                    || tickets(m, taken.get_or_insert_with(|| others_tickets(m, w)), p)
-                        >= poi.max_tickets()
+                    || !poi_matches(m, f, poi, w.professions)
                 {
                     return;
                 }
@@ -969,6 +1014,40 @@ fn pois_in_range(
                 }
             });
         }
+    }
+    if !found.is_empty() {
+        // How taken each candidate is, counted once over the other living
+        // villagers but only for the candidates themselves (binary search
+        // over their sorted positions) instead of a ticket map over every
+        // villager's memories. The only caller accepts every candidate, so
+        // testing `accept` before the (pure) ticket count changes nothing.
+        let mut sorted: Vec<[i32; 3]> = found.iter().map(|&(_, p)| p).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut counts = vec![0usize; sorted.len()];
+        let mut count = |o: &super::Seen| {
+            if o.id != m.id && o.alive && o.species == Species::Villager {
+                for q in [o.job, o.bed, o.potential_job, o.meeting]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(i) = sorted.binary_search(&q) {
+                        counts[i] += 1;
+                    }
+                }
+            }
+        };
+        match w.others_villagers {
+            Some(slots) => {
+                slots.iter().for_each(|&i| count(&w.others[i as usize]));
+            }
+            None => w.others.iter().for_each(count),
+        }
+        let no_others = crate::fast_hash::FxHashMap::default();
+        found.retain(|&(poi, p)| {
+            let idx = sorted.binary_search(&p).expect("a candidate");
+            tickets(m, &no_others, p) + counts[idx] < poi.max_tickets()
+        });
     }
     found.sort_by_key(|&(_, p)| dist_sqr(p, c));
     found
@@ -983,14 +1062,13 @@ pub(super) fn occupied_pois_in_range(
     radius: i32,
 ) -> Vec<[i32; 3]> {
     let mut found = Vec::new();
+    let mut lists = Vec::new();
     let r2 = i64::from(radius) * i64::from(radius);
-    let (cx, cz) = (center[0] >> 4, center[2] >> 4);
-    let chunks = radius.div_euclid(16) + 1;
     let y0 = (center[1] - radius).max(w.world.bottom_y());
     let y1 = (center[1] + radius).min(w.world.top_y() - 1);
-    for qz in cz - chunks..=cz + chunks {
-        for qx in cx - chunks..=cx + chunks {
-            chunk_pois(w, (qx, qz), y0, y1, |_, p| {
+    for qz in (center[2] - radius) >> 4..=(center[2] + radius) >> 4 {
+        for qx in (center[0] - radius) >> 4..=(center[0] + radius) >> 4 {
+            chunk_pois(w, (qx, qz), y0, y1, &mut lists, |_, p| {
                 if (p[0] - center[0]).abs() <= radius
                     && (p[2] - center[2]).abs() <= radius
                     && dist_sqr(p, center) <= r2
@@ -1003,9 +1081,31 @@ pub(super) fn occupied_pois_in_range(
     }
     found
 }
+/// The POI blocks in the block box `lo..=hi`, in scan order (`chunk_pois`): every
+/// POI block the box holds, whatever its type. The parallel mob tick's planner
+/// asks which points of interest a villager could claim in one tick.
+pub fn pois_in_block_box(w: &MobWorld, lo: [i32; 3], hi: [i32; 3]) -> Vec<[i32; 3]> {
+    let y0 = lo[1].max(w.world.bottom_y());
+    let y1 = hi[1].min(w.world.top_y() - 1);
+    if lo[0] > hi[0] || y0 > y1 || lo[2] > hi[2] {
+        return Vec::new();
+    }
+    let mut lists = Vec::new();
+    let mut out = Vec::new();
+    for qz in (lo[2] >> 4)..=(hi[2] >> 4) {
+        for qx in (lo[0] >> 4)..=(hi[0] >> 4) {
+            chunk_pois(w, (qx, qz), y0, y1, &mut lists, |_, p| {
+                if (lo[0]..=hi[0]).contains(&p[0]) && (lo[2]..=hi[2]).contains(&p[2]) {
+                    out.push(p);
+                }
+            });
+        }
+    }
+    out
+}
 /// `PoiManager.exists(pos, predicate)`.
 fn poi_exists(m: &Mob, w: &MobWorld, p: [i32; 3], f: PoiFilter) -> bool {
-    poi_at(w, p[0], p[1], p[2]).is_some_and(|poi| poi_matches(m, f, poi))
+    poi_at(w, p[0], p[1], p[2]).is_some_and(|poi| poi_matches(m, f, poi, w.professions))
 }
 /// `BlockPos.closerToCenterThan(position, d)`.
 pub(super) fn closer_to_center(p: [i32; 3], at: Vec3, d: f64) -> bool {
@@ -1020,14 +1120,8 @@ fn manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
     (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
 }
 /// The village sections: sections holding a taken village POI.
-pub(super) fn village_sections(m: &Mob, w: &MobWorld) -> Vec<[i32; 3]> {
-    let mut out = Vec::new();
-    let mut add = |p: [i32; 3]| {
-        let s = [p[0] >> 4, p[1] >> 4, p[2] >> 4];
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    };
+pub(super) fn village_sections(m: &Mob, w: &MobWorld) -> super::village_index::Villages {
+    let mut own = Vec::new();
     if let Some(mm) = mem_ref(m) {
         for s in [
             &mm.job_site,
@@ -1038,42 +1132,16 @@ pub(super) fn village_sections(m: &Mob, w: &MobWorld) -> Vec<[i32; 3]> {
             if let Some(&p) = s.get()
                 && poi_at(w, p[0], p[1], p[2]).is_some()
             {
-                add(p);
+                own.push([p[0] >> 4, p[1] >> 4, p[2] >> 4]);
             }
         }
     }
-    let mut villager = |o: &super::Seen| {
-        if o.alive && o.species == Species::Villager {
-            for p in [o.job, o.bed, o.potential_job, o.meeting]
-                .into_iter()
-                .flatten()
-            {
-                if poi_at(w, p[0], p[1], p[2]).is_some() {
-                    add(p);
-                }
-            }
-        }
-    };
-    match w.others_villagers {
-        Some(slots) => slots.iter().for_each(|&i| villager(&w.others[i as usize])),
-        None => w.others.iter().for_each(villager),
-    }
-    out
+    super::village_index::Villages::new(w, &own)
 }
 /// `PoiManager.sectionsToVillage`: the Chebyshev distance in sections to a
 /// village section, at most 7.
-pub(super) fn sections_to_village(villages: &[[i32; 3]], s: [i32; 3]) -> i32 {
-    villages
-        .iter()
-        .map(|v| {
-            (v[0] - s[0])
-                .abs()
-                .max((v[1] - s[1]).abs())
-                .max((v[2] - s[2]).abs())
-        })
-        .min()
-        .unwrap_or(7)
-        .min(7)
+pub(super) fn sections_to_village(villages: &super::village_index::Villages, s: [i32; 3]) -> i32 {
+    villages.distance(s)
 }
 
 /// A memory a gate or behaviour conditions on.
@@ -1228,7 +1296,7 @@ enum B {
         running: bool,
         filter: PoiFilter,
         /// The memory filled (and checked absent): job site, home, meeting.
-        poi: Poi,
+        poi: PoiFilter,
         only_adult: bool,
         event: bool,
         next: i64,
@@ -1285,6 +1353,8 @@ enum B {
         what: LookAt,
     },
     UpdateActivity(bool),
+    /// A mod's behavior (arismoko/horizon#824), wrapped by `mod_behaviors`.
+    Mod(super::mod_behaviors::ModBehavior),
     WorkAtPoi {
         t: Timed,
         last_check: i64,
@@ -1318,9 +1388,6 @@ enum B {
         last_session: i64,
         worked: i32,
         crop: Option<[i32; 3]>,
-        /// The next crop is picked on the next tick, when the level shows the
-        /// age the meal gave (vanilla grows the crop at once).
-        repick: bool,
     },
     WalkToBlockMemory {
         running: bool,
@@ -1399,7 +1466,7 @@ impl Retry {
     }
     fn mark(&mut self, cx: &mut Bx, now: i64) {
         self.previous = now;
-        let suggested = self.delay + cx.lr.next_int_bound(40).unwrap_or(0) + 40;
+        let suggested = self.delay + cx.level.random().next_int_bound(40).unwrap_or(0) + 40;
         self.delay = suggested.min(400);
         self.next = now + i64::from(self.delay);
     }
@@ -1468,6 +1535,7 @@ impl B {
             | B::RingBell(r)
             | B::ResetRaidStatus(r)
             | B::PlayTag(r) => *r,
+            B::Mod(e) => e.running(),
             B::Gate(g) => g.running,
         }
     }
@@ -1520,23 +1588,24 @@ impl B {
         let now = cx.now;
         match self {
             B::Gate(g) => g.try_start(m, cx),
+            B::Mod(e) => e.try_start(m, cx.w, cx.level.random(), cx.now),
             // -- Behaviours with a duration.
             B::Swim(t) => {
                 if !swim_condition(m) {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 true
             }
             B::LookAtTargetSink(t) => {
                 if !mem(m).look_target.present() {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 true
             }
             B::PanicTrigger(t) => {
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 // VillagerPanicTrigger.start
                 if panic_condition(m) {
                     if !brain_mut(m).is_active(Act::Panic) {
@@ -1571,7 +1640,7 @@ impl B {
                 let reached = reached(m, cx.w, &walk);
                 if !reached && compute_path(m, cx.w, cx.now, &walk, path, speed, cant_reach) {
                     *last_target = walk.target.block(cx.w);
-                    t.begin(cx.lr, cx.now);
+                    t.begin(cx.level.random(), cx.now);
                     // start
                     mem(m).path.set_opt(path.clone());
                     m.nav_move_to_path(cx.w, path.clone(), f64::from(*speed));
@@ -1588,7 +1657,7 @@ impl B {
                 if !follow_trading_condition(m, cx.w) {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 follow_trading_player(m);
                 true
             }
@@ -1600,7 +1669,7 @@ impl B {
                 if !matches!(a, Act::Idle | Act::Work | Act::Play) {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 true
             }
             B::JumpOnBed {
@@ -1617,16 +1686,16 @@ impl B {
                 if mm.walk_target.present() || !m.is_baby() {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 *bed = Some(nearest);
                 *time_left = 100;
-                *jumps = 3 + cx.lr.next_int_bound(4).unwrap_or(0);
+                *jumps = 3 + cx.level.random().next_int_bound(4).unwrap_or(0);
                 *cooldown = 0;
                 mem(m).walk_target.set(WalkTarget::block(nearest, 0.5, 0));
                 true
             }
             B::DoNothing(t) => {
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 true
             }
             B::GiveGiftToHero {
@@ -1645,7 +1714,7 @@ impl B {
                     *until_next -= 1;
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 *given = false;
                 *started = now;
                 let mm = mem(m);
@@ -1663,7 +1732,7 @@ impl B {
                 if !mem(m).interaction_target.present() || !show_trades_condition(m, cx.w) {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 // start
                 if let Some(target) = mem(m).interaction_target.value() {
                     mem(m).look_target.set(Tracker::Entity(target, true));
@@ -1681,7 +1750,7 @@ impl B {
                 if !villager_target_valid(m, cx.w, Mem::InteractionTarget) {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 let target = mem(m).interaction_target.value().unwrap();
                 lock_gaze(m, target, cx);
                 true
@@ -1694,7 +1763,7 @@ impl B {
                 if !breeding_possible(m, cx.w) {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 let target = mem(m).breed_target.value().unwrap();
                 lock_gaze(m, target, cx);
                 *birth = now + 275 + i64::from(m.random.next_int_bound(50).unwrap_or(0));
@@ -1712,14 +1781,14 @@ impl B {
                 if now - *last_check < 300 {
                     return false;
                 }
-                if cx.lr.next_int_bound(2).unwrap_or(0) != 0 {
+                if cx.level.random().next_int_bound(2).unwrap_or(0) != 0 {
                     return false;
                 }
                 *last_check = now;
                 if !closer_to_center(site, m.position, 1.73) {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 // start
                 let mm = mem(m);
                 mm.last_worked_at_poi.set(now);
@@ -1732,7 +1801,7 @@ impl B {
                         pos: site,
                     });
                 }
-                restock_if_due(m, cx.w);
+                restock_if_due(m, cx.w, cx.events);
                 true
             }
             B::HarvestFarmland {
@@ -1749,13 +1818,13 @@ impl B {
                 {
                     return false;
                 }
-                if !cx.w.mob_griefing || !super::villager::is_farmer(m) {
+                if !cx.w.can_grief(m.id) || !super::villager::is_farmer(m) {
                     return false;
                 }
                 *valid = farmland_around(m, cx.w);
                 *target = pick_farmland(valid, cx);
                 let Some(p) = *target else { return false };
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 if now > *next_ok {
                     let mm = mem(m);
                     mm.look_target.set(Tracker::Block(p));
@@ -1769,7 +1838,6 @@ impl B {
                 last_session,
                 worked,
                 crop,
-                repick,
             } => {
                 let mm = mem(m);
                 if mm.look_target.present() || mm.walk_target.present() {
@@ -1788,12 +1856,11 @@ impl B {
                 if crop.is_none() {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 bonemeal_target(m, *crop);
                 m.extra.set_main_hand(Some("minecraft:bone_meal".into()));
                 *next_work = cx.now;
                 *worked = 0;
-                *repick = false;
                 true
             }
             // -- OneShots.
@@ -1805,23 +1872,25 @@ impl B {
                 if !mem(m).path.present() {
                     return false;
                 }
-                let Some(path) = m.ai.nav.path.clone() else {
-                    return false;
-                };
-                if path.next == 0 || path.is_done() {
-                    return false;
-                }
-                let next = path.next_node();
-                if *last_node == Some(next) {
-                    *cooldown = 20;
-                } else {
-                    *cooldown -= 1;
-                    if *cooldown > 0 {
+                let (from, next) = {
+                    let Some(path) = m.ai.nav.path.as_ref() else {
+                        return false;
+                    };
+                    if path.next == 0 || path.is_done() {
                         return false;
                     }
-                }
-                *last_node = Some(next);
-                let from = path.nodes[path.next - 1];
+                    let next = path.next_node();
+                    if *last_node == Some(next) {
+                        *cooldown = 20;
+                    } else {
+                        *cooldown -= 1;
+                        if *cooldown > 0 {
+                            return false;
+                        }
+                    }
+                    *last_node = Some(next);
+                    (path.nodes[path.next - 1], next)
+                };
                 interact_with_doors(m, cx, from, next);
                 *running = true;
                 true
@@ -1852,7 +1921,7 @@ impl B {
             ),
             B::SetRaidStatus(r) => one(
                 || {
-                    if cx.lr.next_int_bound(20).unwrap_or(0) != 0 {
+                    if cx.level.random().next_int_bound(20).unwrap_or(0) != 0 {
                         return false;
                     }
                     match super::villager::raid_state(m) {
@@ -1876,76 +1945,25 @@ impl B {
                 running,
                 filter,
                 which,
-            } => {
-                let Some(p) = which.get(m) else { return false };
-                if !closer_to_center(p, m.position, 16.0) {
-                    return false;
-                }
-                if !poi_exists(m, cx.w, p, *filter) {
-                    which.clear(m);
-                } else if cx.w.block_name(p[0], p[1], p[2]).ends_with("_bed")
-                    && cx.w.prop(p[0], p[1], p[2], "occupied") == Some("true")
-                    && !super::villager::sleeping(m)
-                {
-                    // ValidateNearbyPoi.bedIsOccupied: someone else sleeps there.
-                    which.clear(m);
-                }
-                *running = true;
-                true
-            }
-            B::PoiCompetitorScan(r) => one(
-                || {
-                    let mm = mem(m);
-                    let (Some(site), true) = (mm.job_site.value(), mm.mobs.present()) else {
-                        return false;
-                    };
-                    if poi_at(cx.w, site[0], site[1], site[2]).is_some() {
-                        let list = mem(m).mobs.value().unwrap_or_default();
-                        let my_xp = super::villager::xp(m);
-                        let mut winner_xp = my_xp;
-                        let mut me_winner = true;
-                        for who in list {
-                            let Who::Mob(id) = who else { continue };
-                            let Some(s) = cx.w.seen(id) else { continue };
-                            if s.species != Species::Villager || !s.alive || s.job != Some(site) {
-                                continue;
-                            }
-                            if s.profession != m.extra.variant2 {
-                                continue;
-                            }
-                            // selectWinner(first, second): the second wins ties.
-                            if winner_xp > s.xp {
-                                // The other villager loses its site (it finds out itself).
-                            } else {
-                                if me_winner {
-                                    mem(m).job_site.clear();
-                                }
-                                me_winner = false;
-                                winner_xp = s.xp;
-                            }
-                        }
-                    }
-                    true
-                },
-                r,
-            ),
+            } => validate_poi(m, cx, *filter, which, running),
+            B::PoiCompetitorScan(r) => one(|| scan_job_competitors(m, cx), r),
             B::GoToWantedItem(r) => one(
                 || {
+                    // `GoToWantedItem.create`: `body.canPickUpLoot()` and
+                    // `item.closerThan(body, 4)`.
+                    let Some(at) = wanted_item_target(m) else {
+                        return false;
+                    };
                     let mm = mem(m);
                     if mm.walk_target.present() {
                         return false;
                     }
-                    let Some(at) = mm.nearest_wanted_item.value() else {
-                        return false;
-                    };
-                    // item.closerThan(body, 4); a villager can pick up loot.
-                    if m.position.distance_squared(Vec3::new(at[0], at[1], at[2])) >= 16.0 {
-                        return false;
-                    }
-                    let mm = mem(m);
                     // The item's eye height is 0.2125.
-                    mm.look_target
-                        .set(Tracker::Point([at[0], at[1] + 0.2125, at[2]]));
+                    mm.look_target.set(Tracker::Point([
+                        at[0],
+                        at[1] + ItemEntity::EYE_HEIGHT,
+                        at[2],
+                    ]));
                     mm.walk_target.set(WalkTarget {
                         target: Tracker::Point(at),
                         speed: 0.5,
@@ -1966,9 +1984,12 @@ impl B {
             } => {
                 let mm = mem(m);
                 let (target_present, validate_present) = match poi {
-                    Poi::Job(_) => (mm.potential_job_site.present(), mm.job_site.present()),
-                    Poi::Home => (mm.home.present(), false),
-                    Poi::Meeting => (mm.meeting_point.present(), false),
+                    PoiFilter::Acquirable => {
+                        (mm.potential_job_site.present(), mm.job_site.present())
+                    }
+                    PoiFilter::Home => (mm.home.present(), false),
+                    PoiFilter::Meeting => (mm.meeting_point.present(), false),
+                    PoiFilter::Held => unreachable!(),
                 };
                 if target_present || validate_present {
                     return false;
@@ -1977,13 +1998,14 @@ impl B {
                     return false;
                 }
                 if *next == 0 {
-                    *next = cx.w.game_time + i64::from(cx.lr.next_int_bound(20).unwrap_or(0));
+                    *next = cx.w.game_time
+                        + i64::from(cx.level.random().next_int_bound(20).unwrap_or(0));
                     return false;
                 }
                 if cx.w.game_time < *next {
                     return false;
                 }
-                *next = now + 20 + i64::from(cx.lr.next_int_bound(20).unwrap_or(0));
+                *next = now + 20 + i64::from(cx.level.random().next_int_bound(20).unwrap_or(0));
                 retries.retain(|(_, r)| now - r.previous < 400);
                 let w = cx.w;
                 let mut found = pois_in_range(m, w, *filter, 48, |_| true);
@@ -2016,7 +2038,7 @@ impl B {
                     .map(|(_, f)| f)
                     .collect();
                 found.truncate(5);
-                if *poi == Poi::Home {
+                if *poi == PoiFilter::Home {
                     found.retain(|(_, p)| w.prop(p[0], p[1], p[2], "occupied") != Some("true"));
                 }
                 let path = if found.is_empty() {
@@ -2034,12 +2056,20 @@ impl B {
                 if let Some(path) = path.filter(|p| p.reached) {
                     let target = path.target;
                     if poi_at(w, target[0], target[1], target[2]).is_some() {
+                        let key = match poi {
+                            PoiFilter::Acquirable => "minecraft:potential_job_site",
+                            PoiFilter::Home => "minecraft:home",
+                            PoiFilter::Meeting => "minecraft:meeting_point",
+                            PoiFilter::Held => unreachable!(),
+                        };
                         let mm = mem(m);
                         match poi {
-                            Poi::Job(_) => mm.potential_job_site.set(target),
-                            Poi::Home => mm.home.set(target),
-                            Poi::Meeting => mm.meeting_point.set(target),
+                            PoiFilter::Acquirable => mm.potential_job_site.set(target),
+                            PoiFilter::Home => mm.home.set(target),
+                            PoiFilter::Meeting => mm.meeting_point.set(target),
+                            PoiFilter::Held => unreachable!(),
                         }
+                        super::villager::clear_memory_dimension(m, key);
                         if *event {
                             happy_particles(m, cx);
                         }
@@ -2056,91 +2086,16 @@ impl B {
                 *running = true;
                 true
             }
-            B::YieldJobSite(r) => one(
-                || {
-                    let mm = mem(m);
-                    let Some(site) = mm.potential_job_site.value() else {
-                        return false;
-                    };
-                    if mm.job_site.present() || !mm.mobs.present() {
-                        return false;
-                    }
-                    if m.is_baby() || m.extra.variant2 != super::villager::NONE {
-                        return false;
-                    }
-                    let Some(poi) = poi_at(cx.w, site[0], site[1], site[2]) else {
-                        return true;
-                    };
-                    let list = mem(m).mobs.value().unwrap_or_default();
-                    for who in list {
-                        let Who::Mob(id) = who else { continue };
-                        let Some(s) = cx.w.seen(id) else { continue };
-                        if s.species != Species::Villager || !s.alive || s.potential_job.is_some() {
-                            continue;
-                        }
-                        let Poi::Job(j) = poi else { continue };
-                        if s.profession != j {
-                            continue;
-                        }
-                        // A nearby villager of that profession takes it over.
-                        if s.job.is_none_or(|p| p == site) {
-                            let mm = mem(m);
-                            mm.walk_target.clear();
-                            mm.look_target.clear();
-                            mm.potential_job_site.clear();
-                            break;
-                        }
-                    }
-                    true
-                },
-                r,
-            ),
-            B::AssignProfession(r) => {
-                let Some(p) = mem(m).potential_job_site.value() else {
-                    return false;
-                };
-                if !closer_to_center(p, m.position, 2.0) {
-                    return false;
-                }
-                let mm = mem(m);
-                mm.potential_job_site.clear();
-                mm.job_site.set(p);
-                happy_particles(m, cx);
-                *r = true;
-                if m.extra.variant2 != super::villager::NONE {
-                    return true;
-                }
-                if let Some(Poi::Job(j)) = poi_at(cx.w, p[0], p[1], p[2]) {
-                    super::villager::set_profession(m, j);
-                    cx.refresh = true;
-                }
-                true
-            }
-            B::ResetProfession(r) => one(
-                || {
-                    if mem(m).job_site.present() {
-                        return false;
-                    }
-                    let prof = m.extra.variant2;
-                    let can_be_fired =
-                        prof != super::villager::NONE && prof != super::villager::NITWIT;
-                    if can_be_fired && super::villager::xp(m) == 0 && m.extra.variant3 <= 1 {
-                        super::villager::set_profession(m, super::villager::NONE);
-                        cx.refresh = true;
-                        true
-                    } else {
-                        false
-                    }
-                },
-                r,
-            ),
+            B::YieldJobSite(r) => one(|| yield_job_site(m, cx), r),
+            B::AssignProfession(r) => assign_profession(m, cx, r),
+            B::ResetProfession(r) => one(|| reset_profession(m, cx), r),
             B::InteractWith { running, kind } => {
                 let mm = mem(m);
                 if mm.walk_target.present() || !mm.visible_mobs.present() {
                     return false;
                 }
                 let kind = *kind;
-                if kind == Interact::BreedVillager && !super::villager::can_breed(m) {
+                if kind == Interact::BreedVillager && !super::villager::can_breed_in(m, cx.w) {
                     return false;
                 }
                 let w = cx.w;
@@ -2336,7 +2291,11 @@ impl B {
                 if list.is_empty() {
                     return false;
                 }
-                let target = list[cx.lr.next_int_bound(list.len() as i32).unwrap_or(0) as usize];
+                let target = list[cx
+                    .level
+                    .random()
+                    .next_int_bound(list.len() as i32)
+                    .unwrap_or(0) as usize];
                 if !closer_to_center(site, m.position, 6.0) {
                     return false;
                 }
@@ -2380,7 +2339,7 @@ impl B {
                 {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 if now > *next_ok {
                     close_doors(m, cx, None, None);
                     if super::villager::start_sleeping(m, home, w, cx.events) {
@@ -2415,7 +2374,8 @@ impl B {
                     return false;
                 }
                 let mut tried = 0;
-                *last_update = cx.w.game_time + i64::from(cx.lr.next_int_bound(20).unwrap_or(0));
+                *last_update =
+                    cx.w.game_time + i64::from(cx.level.random().next_int_bound(20).unwrap_or(0));
                 let mut targets = Vec::new();
                 for p in homes {
                     if cache.iter().any(|(q, _)| *q == p) {
@@ -2544,7 +2504,7 @@ impl B {
                     }
                     let w = cx.w;
                     let is_villager = |who: Who| matches!(who, Who::Mob(id) if w.seen(id).is_some_and(|s| s.species == Species::Villager));
-                    if cx.lr.next_int_bound(100).unwrap_or(1) != 0
+                    if cx.level.random().next_int_bound(100).unwrap_or(1) != 0
                         || !closer_to_center(bell, m.position, 4.0)
                         || find_closest(m, w, |_, who| is_villager(who)).is_none()
                     {
@@ -2618,7 +2578,7 @@ impl B {
                     let Some(bell) = mem(m).meeting_point.value() else {
                         return false;
                     };
-                    if cx.lr.next_float() <= 0.95 {
+                    if cx.level.random().next_float() <= 0.95 {
                         return false;
                     }
                     if dist_sqr(bell, block_of(m.position)) < 9
@@ -2632,7 +2592,7 @@ impl B {
             ),
             B::ResetRaidStatus(r) => one(
                 || {
-                    if cx.lr.next_int_bound(20).unwrap_or(0) != 0 {
+                    if cx.level.random().next_int_bound(20).unwrap_or(0) != 0 {
                         return false;
                     }
                     if super::villager::raid_over_or_lost(m) {
@@ -2693,7 +2653,7 @@ impl B {
                 {
                     return false;
                 }
-                t.begin(cx.lr, cx.now);
+                t.begin(cx.level.random(), cx.now);
                 true
             }
             B::LocateHidingPlace {
@@ -2767,7 +2727,7 @@ impl B {
                     if mm.walk_target.present() {
                         return false;
                     }
-                    if cx.lr.next_int_bound(10).unwrap_or(0) != 0 {
+                    if cx.level.random().next_int_bound(10).unwrap_or(0) != 0 {
                         return false;
                     }
                     // What a friend chases is its INTERACTION_TARGET.
@@ -2840,6 +2800,7 @@ impl B {
         let now = cx.now;
         match self {
             B::Gate(g) => g.tick_or_stop(m, cx),
+            B::Mod(e) => e.tick_or_stop(m, cx.w, cx.now),
             B::Swim(t) => {
                 if now > t.end || !swim_condition(m) {
                     self.do_stop(m, cx);
@@ -2886,12 +2847,13 @@ impl B {
                     return;
                 }
                 // tick
-                let new_path = m.ai.nav.path.clone();
-                if !same_path(path.as_ref(), new_path.as_ref()) {
+                let has_nav_path = m.ai.nav.path.is_some();
+                if !same_path(path.as_ref(), m.ai.nav.path.as_ref()) {
+                    let new_path = m.ai.nav.path.clone();
                     *path = new_path.clone();
-                    mem(m).path.set_opt(new_path.clone());
+                    mem(m).path.set_opt(new_path);
                 }
-                if new_path.is_some()
+                if has_nav_path
                     && let Some(last) = *last_target
                     && let Some(walk) = mem(m).walk_target.value()
                     && let Some(now_target) = walk.target.block(cx.w)
@@ -2962,7 +2924,9 @@ impl B {
                     self.do_stop(m, cx);
                     return;
                 }
-                let Some(p) = cx.w.player.clone() else { return };
+                let Some(p) = cx.w.selected_player().cloned() else {
+                    return;
+                };
                 mem(m).look_target.set(Tracker::Entity(Who::Player, true));
                 let close = {
                     let a = block_of(p.position);
@@ -2973,7 +2937,7 @@ impl B {
                 if close {
                     if now - *started > 20 {
                         cx.events.push(MobEvent::ThrowGift {
-                            table: super::villager::gift_table(m),
+                            table: super::villager::gift_table(m, cx.w.mob_maps),
                             from: [m.position.x, m.eye_y() - 0.3, m.position.z],
                             to: [p.position.x, p.position.y, p.position.z],
                         });
@@ -3008,7 +2972,7 @@ impl B {
                     mem(m).look_target.set(Tracker::Entity(target, true));
                 }
                 // findItemsToDisplay: the trades the player's item pays for.
-                let current = cx.w.player.as_ref().and_then(|p| p.main_hand.clone());
+                let current = cx.w.selected_player().and_then(|p| p.main_hand.clone());
                 // getOffers makes the trades on first use: the level rolls
                 // them, and the cost is compared from the next tick on.
                 let unset = m.extra.trade.as_ref().is_none_or(|t| t.unset);
@@ -3104,20 +3068,20 @@ impl B {
                     if now >= *birth {
                         // The parent's half happens in its own tick: it eats,
                         // takes a bed for the child, picks its type and rests.
-                        super::villager::ext_mut(m).eat_and_digest();
+                        super::villager::eat_and_digest_in(m, cx.w);
                         let child = take_bed_for_child(m, cx.w).map(|bed| {
                             // Villager.getBreedOffspring: half the biome's type,
-                            // a quarter each parent's.
+                            // a quarter each parent's, custom type id included.
                             let roll = m.random.next_double();
-                            let variant = if roll < 0.5 {
+                            let inherited_from = if roll < 0.5 {
                                 None
                             } else if roll < 0.75 {
-                                Some(m.extra.variant)
+                                Some(m.id)
                             } else {
-                                Some(cx.w.seen(partner).map_or(m.extra.variant, |s| s.variant))
+                                Some(partner)
                             };
                             m.extra.age = 6000;
-                            (bed, variant)
+                            (bed, inherited_from)
                         });
                         cx.events.push(MobEvent::VillagerBirth {
                             parent: m.id,
@@ -3212,14 +3176,8 @@ impl B {
                 next_work,
                 worked,
                 crop,
-                repick,
                 ..
             } => {
-                if *repick {
-                    *repick = false;
-                    *crop = pick_bonemeal_crop(m, cx);
-                    bonemeal_target(m, *crop);
-                }
                 // canStillUse: fewer than 80 work cycles and a crop to work on.
                 if now > t.end || *worked >= 80 || crop.is_none() {
                     self.do_stop(m, cx);
@@ -3227,21 +3185,12 @@ impl B {
                 }
                 let Some(p) = *crop else { return };
                 if now >= *next_work && closer_to_center(p, m.position, 1.0) {
-                    let e = super::villager::ext_mut(m);
-                    // BoneMealItem.growCrop: a CropBlock below max age takes the meal.
-                    if let Some(slot) = e
-                        .inventory
-                        .iter()
-                        .position(|s| s.count > 0 && &*s.item == "minecraft:bone_meal")
-                        && bonemeal_valid(cx.w, p)
+                    // BoneMealItem.growCrop with the villager's bone meal; the
+                    // game grows it and, when it did, calls `bonemeal_grown`.
+                    if super::villager::ext(m)
+                        .is_some_and(|e| e.count_item("minecraft:bone_meal") > 0)
                     {
-                        e.inventory[slot].count -= 1;
-                        if e.inventory[slot].count == 0 {
-                            e.inventory.remove(slot);
-                        }
-                        cx.events.push(MobEvent::Bonemeal { pos: p });
-                        *repick = true;
-                        *next_work = now + 40;
+                        cx.events.push(MobEvent::Bonemeal { mob: m.id, pos: p });
                     }
                     *worked += 1;
                 }
@@ -3257,6 +3206,7 @@ impl B {
         let now = cx.now;
         match self {
             B::Gate(g) => g.do_stop(m, cx),
+            B::Mod(e) => e.do_stop(m, cx.w),
             B::Swim(t) | B::PanicTrigger(t) | B::DoNothing(t) => t.running = false,
             B::JumpOnBed {
                 t,
@@ -3295,7 +3245,7 @@ impl B {
                     && !reached(m, cx.w, &walk)
                     && m.ai.nav.stuck
                 {
-                    *cooldown = cx.lr.next_int_bound(40).unwrap_or(0);
+                    *cooldown = cx.level.random().next_int_bound(40).unwrap_or(0);
                 }
                 m.nav_stop();
                 let mm = mem(m);
@@ -3312,10 +3262,11 @@ impl B {
             B::GoToPotentialJobSite(t) => {
                 t.running = false;
                 mem(m).potential_job_site.clear();
+                super::villager::clear_memory_dimension(m, "minecraft:potential_job_site");
             }
             B::GiveGiftToHero { t, until_next, .. } => {
                 t.running = false;
-                *until_next = 600 + cx.lr.next_int_bound(6001).unwrap_or(0);
+                *until_next = 600 + cx.level.random().next_int_bound(6001).unwrap_or(0);
                 let mm = mem(m);
                 mm.interaction_target.clear();
                 mm.walk_target.clear();
@@ -3452,8 +3403,7 @@ fn follow_trading_condition(m: &Mob, w: &MobWorld) -> bool {
         && m.alive()
         && !m.fluids.in_water
         && m.hurt_time <= 0
-        && w.player
-            .as_ref()
+        && w.selected_player()
             .is_some_and(|p| m.distance_sqr(p.position) <= 16.0)
 }
 fn follow_trading_player(m: &mut Mob) {
@@ -3468,7 +3418,7 @@ fn follow_trading_player(m: &mut Mob) {
 /// `GiveGiftToHero.isHeroVisible`.
 fn hero_visible(m: &Mob, w: &MobWorld) -> bool {
     mem_ref(m).is_some_and(|mm| mm.nearest_visible_player.get() == Some(&Who::Player))
-        && w.player.as_ref().is_some_and(|p| p.hero)
+        && w.selected_player().is_some_and(|p| p.hero)
 }
 /// `ShowTradesToPlayer.checkExtraStartConditions`.
 fn show_trades_condition(m: &Mob, w: &MobWorld) -> bool {
@@ -3497,17 +3447,23 @@ fn villager_target_valid(m: &mut Mob, w: &MobWorld, which: Mem) -> bool {
 }
 /// `Villager.playWorkSound`.
 fn play_work_sound(m: &mut Mob, cx: &mut Bx) {
-    if let Some(sound) = super::villager::work_sound(m.extra.variant2) {
-        m.voice(sound, cx.events);
-    }
-}
-/// `WorkAtPoi.start`'s restock.
-pub(super) fn restock_if_due(m: &mut Mob, w: &MobWorld) {
-    let day = w.day_time.div_euclid(24000);
-    if let Some(t) = m.extra.trade.as_mut()
-        && t.should_restock(w.game_time, day)
-    {
-        t.restock(w.game_time);
+    let Some(index) = cx.w.professions.state_index(&m.extra.profession) else {
+        return;
+    };
+    if index < 15 {
+        if let Some(sound) = super::villager::work_sound(index as u8) {
+            m.voice(sound, cx.events);
+        }
+    } else if let Some(sound) = cx.w.professions.entry(index).and_then(|p| p.sound.clone()) {
+        let pitch = m.voice_pitch();
+        if !m.silent {
+            cx.events.push(MobEvent::ProfessionWorkSound(
+                sound,
+                [m.position.x, m.position.y, m.position.z],
+                super::ai::sound_volume(m),
+                pitch,
+            ));
+        }
     }
 }
 #[cfg(test)]
@@ -3541,6 +3497,7 @@ fn farmland(w: &MobWorld, p: [i32; 3]) -> bool {
         .has_class("FarmlandBlock")
 }
 /// `HarvestFarmland.validPos`: a ripe CropBlock or air above farmland.
+#[horizon_mod_api_macros::replaceable]
 fn farmland_valid(w: &MobWorld, p: [i32; 3]) -> bool {
     super::villager::ripe_crop(w, p)
         || w.facts.is_air(w.world.block(p[0], p[1], p[2])) && farmland(w, [p[0], p[1] - 1, p[2]])
@@ -3550,7 +3507,11 @@ fn pick_farmland(valid: &[[i32; 3]], cx: &mut Bx) -> Option<[i32; 3]> {
     if valid.is_empty() {
         return None;
     }
-    let i = cx.lr.next_int_bound(valid.len() as i32).unwrap_or(0) as usize;
+    let i = cx
+        .level
+        .random()
+        .next_int_bound(valid.len() as i32)
+        .unwrap_or(0) as usize;
     Some(valid[i])
 }
 /// A tagged BlockItem plants its block's default state.
@@ -3563,6 +3524,7 @@ fn seed_crop(w: &MobWorld, item: &str) -> Option<horizon_world::registry::BlockS
 }
 /// `HarvestFarmland.tick` at the farmland: harvest a ripe crop, sow bare
 /// farmland, and move on from a growing crop.
+#[horizon_mod_api_macros::replaceable]
 fn harvest_tick(
     m: &mut Mob,
     cx: &mut Bx,
@@ -3579,7 +3541,12 @@ fn harvest_tick(
     let air = w.facts.is_air(w.world.block(p[0], p[1], p[2]));
     let growing = !ripe && super::villager::crop(w, p);
     if ripe {
-        cx.events.push(MobEvent::BreakBlock { pos: p, drop: true });
+        cx.events.push(MobEvent::BreakBlock {
+            pos: p,
+            drop: true,
+            by: None,
+            breaker: Some(m.id),
+        });
     }
     if air && farmland(w, [p[0], p[1] - 1, p[2]]) {
         let e = super::villager::ext_mut(m);
@@ -3604,8 +3571,10 @@ fn harvest_tick(
                 source: m.id,
                 state: crop,
             });
-            cx.events.push(MobEvent::Sound(
+            // HarvestFarmland.tick: CROP_PLANTED on SoundSource.BLOCKS.
+            cx.events.push(MobEvent::SourcedSound(
                 "item.crop.plant",
+                mod_api::SoundSource::Blocks,
                 [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])],
                 1.0,
                 1.0,
@@ -3630,16 +3599,27 @@ fn bonemeal_valid(w: &MobWorld, p: [i32; 3]) -> bool {
 /// `UseBonemeal.pickNextTarget`: one of the valid blocks around the villager,
 /// each equally likely (reservoir sampling with the level random).
 fn pick_bonemeal_crop(m: &Mob, cx: &mut Bx) -> Option<[i32; 3]> {
-    let c = block_of(m.position);
+    pick_bonemeal_crop_at(block_of(m.position), cx.level.random(), |p| {
+        bonemeal_valid(cx.w, p)
+    })
+}
+/// `UseBonemeal.pickNextTarget` over `center`'s 3x3x3 with a level random
+/// and a validity test of the caller's own: the grow tick's repick, which
+/// the game runs as `BoneMealItem.growCrop` ran it, before any later draw.
+pub fn pick_bonemeal_crop_at(
+    center: [i32; 3],
+    random: &mut LevelRandom,
+    mut valid: impl FnMut([i32; 3]) -> bool,
+) -> Option<[i32; 3]> {
     let mut result = None;
     let mut count = 0;
     for x in -1..=1 {
         for y in -1..=1 {
             for z in -1..=1 {
-                let p = [c[0] + x, c[1] + y, c[2] + z];
-                if bonemeal_valid(cx.w, p) {
+                let p = [center[0] + x, center[1] + y, center[2] + z];
+                if valid(p) {
                     count += 1;
-                    if cx.lr.next_int_bound(count).unwrap_or(1) == 0 {
+                    if random.next_int_bound(count).unwrap_or(1) == 0 {
                         result = Some(p);
                     }
                 }
@@ -3693,12 +3673,13 @@ fn homes_in_range(m: &Mob, w: &MobWorld, radius: i32) -> Vec<[i32; 3]> {
     let c = block_of(m.position);
     let r2 = i64::from(radius) * i64::from(radius);
     let mut out = Vec::new();
+    let mut lists = Vec::new();
     let y0 = (c[1] - radius).max(w.world.bottom_y());
     let y1 = (c[1] + radius).min(w.world.top_y() - 1);
     for qz in (c[2] - radius) >> 4..=(c[2] + radius) >> 4 {
         for qx in (c[0] - radius) >> 4..=(c[0] + radius) >> 4 {
-            chunk_pois(w, (qx, qz), y0, y1, |poi, p| {
-                if poi == Poi::Home && dist_sqr(p, c) <= r2 {
+            chunk_pois(w, (qx, qz), y0, y1, &mut lists, |poi, p| {
+                if poi == Poi::Vanilla(PoiType::Home) && dist_sqr(p, c) <= r2 {
                     out.push(p);
                 }
             });
@@ -3718,7 +3699,7 @@ fn breeding_possible(m: &mut Mob, w: &MobWorld) -> bool {
         return false;
     };
     villager_target_valid(m, w, Mem::BreedTarget)
-        && super::villager::can_breed(m)
+        && super::villager::can_breed_in(m, w)
         && w.seen(id).is_some_and(|s| s.in_love)
 }
 /// `VillagerMakeLove.takeVacantBed`: `PoiManager.take(HOME, ..., 48)` over a
@@ -3744,7 +3725,7 @@ fn take_bed_for_child(m: &mut Mob, w: &MobWorld) -> Option<[i32; 3]> {
     // Nearest first; equally near beds stay in scan order.
     beds.sort_by_key(|p| dist_sqr(*p, from));
     beds.into_iter().find(|&p| {
-        m.create_path_to(w, p, Poi::Home.valid_range())
+        m.create_path_to(w, p, (Poi::Vanilla(PoiType::Home)).valid_range())
             .is_some_and(|path| path.reached)
     })
 }
@@ -3927,7 +3908,11 @@ fn happy_particles(m: &Mob, cx: &mut Bx) {
     });
 }
 /// `BehaviorUtils.findSectionClosestToVillage`.
-pub(super) fn closest_section(villages: &[[i32; 3]], center: [i32; 3], radius: i32) -> [i32; 3] {
+pub(super) fn closest_section(
+    villages: &super::village_index::Villages,
+    center: [i32; 3],
+    radius: i32,
+) -> [i32; 3] {
     let here = sections_to_village(villages, center);
     let mut best: Option<([i32; 3], i32)> = None;
     for z in center[2] - radius..=center[2] + radius {
@@ -4061,7 +4046,7 @@ fn move_to_target_sink(min: i32, max: i32) -> B {
         speed: 0.0,
     }
 }
-fn acquire(filter: PoiFilter, poi: Poi, only_adult: bool, event: bool) -> B {
+fn acquire(filter: PoiFilter, poi: PoiFilter, only_adult: bool, event: bool) -> B {
     B::AcquirePoi {
         running: false,
         filter,
@@ -4162,7 +4147,6 @@ fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
                             last_session: 0,
                             worked: 0,
                             crop: None,
-                            repick: false,
                         },
                         if farmer { 4 } else { 7 },
                     ),
@@ -4201,12 +4185,20 @@ fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
     add(
         6,
         c,
-        acquire(PoiFilter::Acquirable, Poi::Job(0), true, false),
+        acquire(PoiFilter::Acquirable, PoiFilter::Acquirable, true, false),
     );
     add(7, c, B::GoToPotentialJobSite(timed(1200, 1200)));
     add(8, c, B::YieldJobSite(false));
-    add(10, c, acquire(PoiFilter::Home, Poi::Home, false, true));
-    add(10, c, acquire(PoiFilter::Meeting, Poi::Meeting, true, true));
+    add(
+        10,
+        c,
+        acquire(PoiFilter::Home, PoiFilter::Home, false, true),
+    );
+    add(
+        10,
+        c,
+        acquire(PoiFilter::Meeting, PoiFilter::Meeting, true, true),
+    );
     add(10, c, B::AssignProfession(false));
     add(10, c, B::ResetProfession(false));
     // MEET
@@ -4414,6 +4406,65 @@ fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
     v
 }
 
+// ---- Mod behaviors ------------------------------------------------------
+
+/// The parts' behaviors for this villager's brain (arismoko/horizon#824): each joins the
+/// list with its activity and priority, refused where the villager brain has
+/// no such activity.
+fn attach_behaviors(mob_id: &str, list: &mut Vec<Entry>) {
+    struct Reg<'a> {
+        list: &'a mut Vec<Entry>,
+        mob_id: &'a str,
+    }
+    impl mod_api::BehaviorRegistrarBackend for Reg<'_> {
+        fn add_behavior(
+            &mut self,
+            r: mod_api::RegisteredBehavior,
+        ) -> Result<(), mod_api::BehaviorRefusal> {
+            let act = act_of(r.activity)?;
+            self.list.push(Entry {
+                prio: r.priority,
+                act,
+                b: B::Mod(super::mod_behaviors::ModBehavior::new(r)),
+            });
+            Ok(())
+        }
+        fn mob_id(&self) -> &str {
+            self.mob_id
+        }
+    }
+    super::mod_behaviors::attach(mob_id, &mut Reg { list, mob_id });
+}
+
+/// The villager brain's slot for a mod-api activity.
+fn act_of(activity: mod_api::Activity) -> Result<Act, mod_api::BehaviorRefusal> {
+    use mod_api::Activity as A;
+    Ok(match activity {
+        A::Core => Act::Core,
+        A::Idle => Act::Idle,
+        A::Work => Act::Work,
+        A::Play => Act::Play,
+        A::Rest => Act::Rest,
+        A::Meet => Act::Meet,
+        A::Panic => Act::Panic,
+        A::Raid => Act::Raid,
+        A::PreRaid => Act::PreRaid,
+        A::Hide => Act::Hide,
+        other => return Err(mod_api::BehaviorRefusal::UnknownActivity(other)),
+    })
+}
+
+/// The list's `(prio, activity, is a mod's)` keys, in `Brain.tick`'s start
+/// order — the inspection the goal selector's `entries` gives goals' tests.
+pub fn entry_keys(m: &Mob) -> Option<Vec<(i32, Act, bool)>> {
+    brain(m).map(|b| {
+        b.list
+            .iter()
+            .map(|e| (e.prio, e.act, matches!(e.b, B::Mod(_))))
+            .collect()
+    })
+}
+
 // ---- The probe's view ---------------------------------------------------
 
 fn who(w: Who) -> String {
@@ -4563,9 +4614,69 @@ pub fn take_item_scan(m: &mut Mob) -> bool {
 pub fn set_wanted_item(m: &mut Mob, at: Option<[f64; 3]>) {
     mem(m).nearest_wanted_item.set_opt(at);
 }
+/// `GoToWantedItem.create`: `body.canPickUpLoot()` and
+/// `item.closerThan(body, 4)`. In vanilla the sensor behind this
+/// (`NearestItemSensor` via `Villager.wantsToPickUp`) has no
+/// `canPickUpLoot` check, unlike `Piglin.wantsToPickUp`, so a stale
+/// `NEAREST_VISIBLE_WANTED_ITEM` memory is ignored here, not targeted.
+fn wanted_item_target(m: &Mob) -> Option<[f64; 3]> {
+    if !m.can_pick_up_loot() {
+        return None;
+    }
+    let at = mem_ref(m)?.nearest_wanted_item.value()?;
+    (m.position.distance_squared(Vec3::new(at[0], at[1], at[2])) < 16.0).then_some(at)
+}
+
+#[cfg(test)]
+mod wanted_item_target_tests {
+    use super::*;
+
+    #[test]
+    fn a_villager_that_cannot_pick_up_loot_does_not_target_wanted_items() {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        std::sync::Arc::make_mut(&mut kind).species = Species::Villager;
+        let mut m = Mob::new(1, kind, Vec3::ZERO, 0.0);
+        mem(&mut m).nearest_wanted_item.set([1.0, 0.0, 0.0]);
+        assert_eq!(wanted_item_target(&m), Some([1.0, 0.0, 0.0]));
+        m.extra.pick_up_loot = false;
+        assert_eq!(wanted_item_target(&m), None);
+        // A stale memory is not targeted when loot pickup is off.
+        assert_eq!(
+            mem_ref(&m).and_then(|mm| mm.nearest_wanted_item.value()),
+            Some([1.0, 0.0, 0.0])
+        );
+        // ...and the same memory is targeted again once the flag is back on.
+        m.extra.pick_up_loot = true;
+        assert_eq!(wanted_item_target(&m), Some([1.0, 0.0, 0.0]));
+    }
+}
 /// What other villagers see of this one's brain.
 pub fn potential_job_site(m: &Mob) -> Option<[i32; 3]> {
     mem_ref(m).and_then(|mm| mm.potential_job_site.value())
+}
+/// Whether the villager holds `POTENTIAL_JOB_SITE` in its live or saved brain memories.
+pub(super) fn has_potential_job_site(m: &Mob) -> bool {
+    match mem_ref(m) {
+        Some(mm) => mm.potential_job_site.present(),
+        None => super::villager::ext(m)
+            .and_then(|e| e.saved_memories.as_deref())
+            .is_some_and(|saved| saved.potential_job_site.present()),
+    }
+}
+/// Whether the villager currently has a `BREED_TARGET` memory.
+pub(super) fn has_breed_target(m: &Mob) -> bool {
+    mem_ref(m).is_some_and(|mm| mm.breed_target.present())
+}
+/// Whether `VillagerMakeLove` is actively running in this villager's brain.
+pub(super) fn is_making_love(m: &Mob) -> bool {
+    fn running(b: &B) -> bool {
+        match b {
+            B::MakeLove { t, .. } => t.running,
+            B::Gate(g) => g.running && g.kids.iter().any(|(k, _, _)| running(k)),
+            _ => false,
+        }
+    }
+    brain(m).is_some_and(|b| b.list.iter().any(|e| running(&e.b)))
 }
 /// The memories other villagers read: the interaction target, the path's
 /// nodes (while it is not done), whether a golem was seen lately and the
@@ -4600,8 +4711,242 @@ pub fn seen_memories(
 }
 
 #[cfg(test)]
+mod poi_classification_tests {
+    use super::*;
+    use horizon_world::chunk::BlockState;
+
+    #[test]
+    fn taken_tickets_count_each_villagers_poi_memories() {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        std::sync::Arc::make_mut(&mut kind).species = Species::Villager;
+        let mut one = Mob::new(1, kind.clone(), Vec3::ZERO, 0.0);
+        mem(&mut one).job_site.set([5, 64, 5]);
+        mem(&mut one).home.set([1, 64, 1]);
+        mem(&mut one).meeting_point.set([9, 64, 9]);
+        let mut two = Mob::new(2, kind.clone(), Vec3::ZERO, 0.0);
+        mem(&mut two).home.set([1, 64, 1]);
+        mem(&mut two).potential_job_site.set([5, 64, 5]);
+        let mut cow = Mob::new(3, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+        mem(&mut cow).home.set([1, 64, 1]);
+        // A NoAI villager: no brain, its claims stay in the loaded memories.
+        let mut four = Mob::new(4, kind.clone(), Vec3::ZERO, 0.0);
+        let mut saved = Memories::default();
+        saved.home.set([1, 64, 1]);
+        crate::mobs::villager::ext_mut(&mut four).saved_memories = Some(Box::new(saved));
+        let taken = taken_poi_tickets(&[one, two, cow, four]);
+        assert_eq!(taken.get(&[1, 64, 1]), Some(&3));
+        assert_eq!(taken.get(&[5, 64, 5]), Some(&2));
+        assert_eq!(taken.get(&[9, 64, 9]), Some(&1));
+        assert_eq!(taken.len(), 3);
+    }
+
+    #[test]
+    fn unresolved_profession_does_not_claim_or_reset_a_job() {
+        let mut mob = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+        mob.extra.profession = super::super::villager::ProfessionState::from_id("example:engineer");
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Held,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Acquirable,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert!(!can_reset_profession(
+            &mob,
+            crate::mobs::villager::profession_table()
+        ));
+        assert_eq!(mob.extra.profession.id(), "example:engineer");
+    }
+
+    #[test]
+    fn vanilla_job_filters_and_capacity_remain_distinct() {
+        let mut mob = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Held,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert!(poi_matches(
+            &mob,
+            PoiFilter::Acquirable,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        mob.extra.profession = super::super::villager::ProfessionState::from_index(5);
+        assert!(poi_matches(
+            &mob,
+            PoiFilter::Held,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert!(poi_matches(
+            &mob,
+            PoiFilter::Acquirable,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Held,
+            Poi::Vanilla(PoiType::Butcher),
+            crate::mobs::villager::profession_table()
+        ));
+        mob.extra.profession = super::super::villager::ProfessionState::from_index(11);
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Held,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Acquirable,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        mob.extra.profession = super::super::villager::ProfessionState::from_index(20);
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Held,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert!(!poi_matches(
+            &mob,
+            PoiFilter::Acquirable,
+            Poi::Vanilla(PoiType::Farmer),
+            crate::mobs::villager::profession_table()
+        ));
+        assert_eq!(Poi::Vanilla(PoiType::Farmer).max_tickets(), 1);
+        assert_eq!(Poi::Vanilla(PoiType::Meeting).max_tickets(), 32);
+        assert_eq!(Poi::Vanilla(PoiType::Meeting).valid_range(), 6);
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla bed POI oracle output"]
+    fn vanilla_bed_poi_states() {
+        let path = std::env::var("HORIZON_BED_POI_ORACLE").expect("oracle output path");
+        let rows = std::fs::read_to_string(path).unwrap();
+        assert_eq!(rows.lines().count(), 272);
+        for row in rows.lines() {
+            let fields: Vec<_> = row.split_whitespace().collect();
+            let [name, part, expected] = fields[..] else {
+                panic!("invalid oracle row")
+            };
+            let expected = expected == "true";
+            let state = BlockState {
+                name: name.into(),
+                properties: [("part".into(), part.into())].into_iter().collect(),
+            };
+            assert_eq!(
+                runtime_bed_poi(name, Some(part)).is_some(),
+                expected,
+                "{row}"
+            );
+            assert_eq!(
+                horizon_world::poi::saved_poi(&state) == Some(PoiType::Home),
+                expected,
+                "{row}"
+            );
+        }
+    }
+
+    /// A block a mod added to `minecraft:home` (`extend_poi_types`) is the bed a
+    /// villager's search finds, although vanilla gives hay bales no POI.
+    #[test]
+    fn a_block_a_mod_added_to_home_is_a_bed_to_a_villager() {
+        let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+            return;
+        };
+        assert!(crate::mobs::world::with_resource_test_world(
+            std::path::Path::new(&root),
+            &[],
+            true,
+            true,
+            |world, registry| {
+                let hay = registry.default_state("minecraft:hay_block").unwrap();
+                if !world.chunks.contains_key(&(0, 0)) {
+                    world.chunks.insert(
+                        (0, 0),
+                        std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+                    );
+                }
+                world.set(0, 64, 0, hay).unwrap();
+                world
+                    .set(1, 64, 0, registry.default_state("minecraft:stone").unwrap())
+                    .unwrap();
+            },
+            |w, _| {
+                let hay_states = (0..w.registry.len())
+                    .filter_map(|i| {
+                        w.registry
+                            .state(horizon_world::registry::BlockStateId(i as u32))
+                    })
+                    .filter(|state| state.name == "minecraft:hay_block")
+                    .map(|state| horizon_world::poi::PoiExtension {
+                        state: state.clone(),
+                        poi: "minecraft:home".into(),
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(hay_states.len(), 3);
+                let meeting_states = hay_states
+                    .iter()
+                    .cloned()
+                    .map(|mut state| {
+                        state.poi = "minecraft:meeting".into();
+                        state
+                    })
+                    .collect();
+                horizon_world::poi::with_extensions(hay_states, |refusals| {
+                    assert_eq!(refusals, Vec::<String>::new());
+                    assert_eq!(poi_at(w, 0, 64, 0), Some(Poi::Vanilla(PoiType::Home)));
+                    assert_eq!(poi_at(w, 1, 64, 0), None);
+                    let mob = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+                    assert!(poi_exists(&mob, w, [0, 64, 0], PoiFilter::Home));
+                    assert!(!poi_exists(&mob, w, [0, 64, 0], PoiFilter::Meeting));
+                    assert!(!poi_exists(&mob, w, [1, 64, 0], PoiFilter::Home));
+                });
+                horizon_world::poi::with_extensions(meeting_states, |refusals| {
+                    assert!(refusals.is_empty());
+                    assert_eq!(poi_at(w, 0, 64, 0), Some(Poi::Vanilla(PoiType::Meeting)));
+                });
+                horizon_world::poi::with_extensions(Vec::new(), |_| {
+                    assert_eq!(poi_at(w, 0, 64, 0), None);
+                });
+            },
+        ));
+    }
+
+    #[test]
+    fn bed_heads_agree_between_runtime_and_saved_pois() {
+        for (name, part, runtime, saved) in [
+            ("minecraft:straw_bed", "head", false, false),
+            ("minecraft:straw_bed", "foot", false, false),
+            ("minecraft:red_bed", "head", true, true),
+            ("minecraft:red_bed", "foot", false, false),
+        ] {
+            let state = BlockState {
+                name: name.into(),
+                properties: [("part".into(), part.into())].into_iter().collect(),
+            };
+            assert_eq!(runtime_bed_poi(name, Some(part)).is_some(), runtime);
+            assert_eq!(horizon_world::poi::poi_type(&state).is_some(), saved);
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "villager_trades_tests.rs"]
 mod trades_tests;
 
 #[cfg(test)]
 mod reputation_witness_tests;
+
+#[cfg(test)]
+pub(super) mod test_world;

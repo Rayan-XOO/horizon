@@ -13,10 +13,12 @@ use horizon_client::{
     mobs::{
         Mob, MobTypes, Species,
         data::MobData,
-        finalize::{self, Attr, Ctx, FinalizeLevel, Reason, SpawnData, SpawnRegistries},
-        gear,
-        render::{DYE_NAMES, PROFESSIONS, VILLAGER_TYPES},
+        finalize::{self, Attr, Ctx, FinalizeLevel, SpawnData, SpawnRegistries},
+        gear, pack_variants,
+        render::DYE_NAMES,
+        spawn_rules::Reason,
         spawning::LocalDifficulty,
+        villager_types::type_id,
     },
 };
 use horizon_core::{
@@ -29,6 +31,10 @@ use std::{collections::HashMap, fmt::Write as _, fs, path::Path, sync::Arc};
 struct Level<'a> {
     types: &'a MobTypes,
     data: &'a MobData,
+    registries: &'a SpawnRegistries,
+    enchantments: &'a Enchantments,
+    items: &'a Items,
+    camel_husk_size: (f32, f32),
     biome: String,
     structure: Option<(String, [i32; 6])>,
     phase: usize,
@@ -111,6 +117,14 @@ impl FinalizeLevel for Level<'_> {
         m.random.set_seed(self.eseed.wrapping_add(index as i64));
         Some(m)
     }
+    fn spawn_data(&self) -> SpawnData<'_> {
+        SpawnData {
+            registries: self.registries,
+            enchantments: self.enchantments,
+            items: self.items,
+            camel_husk_size: self.camel_husk_size,
+        }
+    }
 }
 
 fn hex64(v: f64) -> String {
@@ -152,38 +166,37 @@ const MEMORIES: [&str; 7] = [
     "home",
 ];
 
-fn variant(m: &Mob, regs: &SpawnRegistries, v: &mut Vec<String>) {
+fn variant(m: &Mob, v: &mut Vec<String>) {
     use Species as S;
     let s = m.species();
-    let named = |reg: &finalize::VariantRegistry, i: Option<u8>| {
-        let name = i.map_or("classic", |i| {
-            reg.names.get(i as usize).map_or("?", |n| n.as_str())
-        });
-        format!("minecraft:{name}")
+    // A pack's entry keeps its own namespace.
+    let named = |i: Option<u8>| {
+        let name = i.map_or("classic", |i| finalize::sound_name(s, i).unwrap_or("?"));
+        pack_variants::qualified(name)
     };
-    let var = format!("minecraft:{}", finalize::variant_name(s, m.extra.variant));
+    let var = pack_variants::qualified(finalize::variant_name(s, m.extra.variant));
     match s {
         S::Pig => {
             v.push(var);
-            v.push(named(&regs.pig_sound, m.extra.sound_variant));
+            v.push(named(m.extra.sound_variant));
         }
         S::Cow => {
             v.push(var);
-            v.push(named(&regs.cow_sound, m.extra.sound_variant));
+            v.push(named(m.extra.sound_variant));
         }
         S::Mooshroom => v.push(if m.extra.variant == 0 { "red" } else { "brown" }.into()),
         S::Chicken => {
             v.push(var);
-            v.push(named(&regs.chicken_sound, m.extra.sound_variant));
+            v.push(named(m.extra.sound_variant));
             v.push(format!("jockey={}", m.extra.jockey));
         }
         S::Cat => {
             v.push(var);
-            v.push(named(&regs.cat_sound, m.extra.sound_variant));
+            v.push(named(m.extra.sound_variant));
         }
         S::Wolf => {
             v.push(var);
-            v.push(named(&regs.wolf_sound, m.extra.sound_variant));
+            v.push(named(m.extra.sound_variant));
         }
         S::Frog | S::ZombieNautilus => v.push(var),
         S::Sheep => v.push(DYE_NAMES[m.extra.color as usize & 15].into()),
@@ -222,16 +235,12 @@ fn variant(m: &Mob, regs: &SpawnRegistries, v: &mut Vec<String>) {
         )),
         S::Slime | S::MagmaCube | S::SulfurCube => v.push(format!("size={}", m.extra.size.max(1))),
         S::Villager => v.push(format!(
-            "minecraft:{}/minecraft:{}/{}",
-            VILLAGER_TYPES[m.extra.variant as usize % 7],
-            PROFESSIONS[m.extra.variant2 as usize % PROFESSIONS.len()],
-            m.extra.variant3.max(1)
+            "{}/minecraft:{}/{}",
+            type_id(m),
+            horizon_client::mobs::villager::profession(m.extra.profession.index().unwrap_or(0)).id,
+            m.extra.villager_level.max(1)
         )),
-        S::ZombieVillager => v.push(format!(
-            "minecraft:{}/{}",
-            VILLAGER_TYPES[m.extra.variant as usize % 7],
-            m.extra.variant3.max(1)
-        )),
+        S::ZombieVillager => v.push(format!("{}/{}", type_id(m), m.extra.villager_level.max(1))),
         S::Phantom => v.push(format!("size={}", m.extra.size)),
         S::Turtle => v.push(format!(
             "home={}",
@@ -258,11 +267,11 @@ fn variant(m: &Mob, regs: &SpawnRegistries, v: &mut Vec<String>) {
         v.push(format!("raid={}", st.is_some_and(|s| s.can_join_raid)));
     }
     if s == S::Strider {
-        v.push(format!("saddled={}", m.extra.saddled));
+        v.push(format!("saddled={}", m.extra.saddled()));
     }
 }
 
-fn describe(m: &Mob, all: &[Mob], regs: &SpawnRegistries) -> String {
+fn describe(m: &Mob, all: &[Mob]) -> String {
     let mut t = vec![m.kind.id.clone()];
     let vehicle = m
         .extra
@@ -306,8 +315,8 @@ fn describe(m: &Mob, all: &[Mob], regs: &SpawnRegistries) -> String {
         }
         // The ominous banner's components, read from the stack the mob wears.
         if slot == 5
-            && m.extra.armor[0]
-                .as_ref()
+            && m.extra
+                .slot_stack(horizon_items::equipment::HEAD)
                 .and_then(|s| s.data())
                 .is_some_and(|d| d.ominous_banner)
         {
@@ -357,7 +366,7 @@ fn describe(m: &Mob, all: &[Mob], regs: &SpawnRegistries) -> String {
         .extra
         .effects
         .iter()
-        .map(|(e, d, a)| format!("{e}:{a}:{d}"))
+        .map(|effect| format!("{}:{}:{}", effect.id, effect.amplifier, effect.duration))
         .collect();
     fx.sort();
     t.push(format!(
@@ -388,7 +397,7 @@ fn describe(m: &Mob, all: &[Mob], regs: &SpawnRegistries) -> String {
         t.push(format!("mem={}", mem.join(",")));
     }
     let mut v = Vec::new();
-    variant(m, regs, &mut v);
+    variant(m, &mut v);
     if !v.is_empty() {
         t.push(format!("v={}", v.join(" ").replace(' ', "_")));
     }
@@ -405,18 +414,17 @@ pub fn main() -> horizon_client::Result<()> {
     let halloween = args.get(4).is_some_and(|h| h == "true");
     let assets = Assets::load(root)?;
     let facts = BlockFacts::load(root, assets.registry)?;
-    let mob_data = MobData::load(root, &facts);
-    let items = Items::tags_only(root, &PackOverlay::NONE)?;
-    let enchantments = Enchantments::load(root);
+    let mob_data = MobData::load(
+        &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
+        &facts,
+    );
+    let defaults = horizon_world::item_defaults::read(root)?;
+    let items = Items::tags_only(root, &PackOverlay::NONE, &defaults)?;
+    let enchantments = Enchantments::load(root, &defaults)?;
     let types = MobTypes::load(root)?;
     let registries = SpawnRegistries::load(root);
     let camel = &types.types["minecraft:camel_husk"];
-    let data = SpawnData {
-        registries: &registries,
-        enchantments: &enchantments,
-        items: &items,
-        camel_husk_size: (camel.width as f32, camel.height as f32),
-    };
+    let camel_husk_size = (camel.width as f32, camel.height as f32);
     let mut out = format!("halloween {halloween}\n");
     for line in input.lines().filter(|l| !l.trim().is_empty()) {
         let mut c: HashMap<&str, &str> = HashMap::new();
@@ -459,6 +467,10 @@ pub fn main() -> horizon_client::Result<()> {
         let mut level = Level {
             types: &types,
             data: &mob_data,
+            registries: &registries,
+            enchantments: &enchantments,
+            items: &items,
+            camel_husk_size,
             biome: get("biome", "minecraft:plains"),
             structure: c.get("structure").map(|s| {
                 (
@@ -497,7 +509,7 @@ pub fn main() -> horizon_client::Result<()> {
             }
         }
         let kind = get("type", "minecraft:pig");
-        let reason = Reason::parse(&get("reason", "NATURAL")).unwrap_or(Reason::Natural);
+        let reason = reason_named(&get("reason", "NATURAL"));
         let pack: usize = get("pack", "1").parse().unwrap_or(1);
         let mut random = LegacyRandom::new(get("seed", "0").parse().unwrap_or(0));
         let mut group = None;
@@ -511,7 +523,6 @@ pub fn main() -> horizon_client::Result<()> {
                 level: &mut level,
                 random: &mut random,
                 difficulty,
-                data: &data,
                 created: Vec::new(),
                 jockey_rider: None,
             };
@@ -527,7 +538,7 @@ pub fn main() -> horizon_client::Result<()> {
             }
         }
         all.sort_by_key(|m| m.id);
-        let mut parts: Vec<String> = all.iter().map(|m| describe(m, &all, &registries)).collect();
+        let mut parts: Vec<String> = all.iter().map(|m| describe(m, &all)).collect();
         for m in &mut all {
             parts.push(format!("rng {}", m.random.next_long()));
         }
@@ -536,4 +547,29 @@ pub fn main() -> horizon_client::Result<()> {
     }
     fs::write(args.get(3).ok_or("missing OUTPUT")?, out)?;
     Ok(())
+}
+
+/// `EntitySpawnReason` by its vanilla constant name; an unknown name is `NATURAL`.
+fn reason_named(name: &str) -> Reason {
+    match name {
+        "CHUNK_GENERATION" => Reason::ChunkGeneration,
+        "SPAWNER" => Reason::Spawner,
+        "STRUCTURE" => Reason::Structure,
+        "BREEDING" => Reason::Breeding,
+        "MOB_SUMMONED" => Reason::MobSummoned,
+        "JOCKEY" => Reason::Jockey,
+        "EVENT" => Reason::Event,
+        "CONVERSION" => Reason::Conversion,
+        "REINFORCEMENT" => Reason::Reinforcement,
+        "TRIGGERED" => Reason::Triggered,
+        "BUCKET" => Reason::Bucket,
+        "SPAWN_ITEM_USE" => Reason::SpawnItemUse,
+        "COMMAND" => Reason::Command,
+        "DISPENSER" => Reason::Dispenser,
+        "PATROL" => Reason::Patrol,
+        "TRIAL_SPAWNER" => Reason::TrialSpawner,
+        "LOAD" => Reason::Load,
+        "DIMENSION_TRAVEL" => Reason::DimensionTravel,
+        _ => Reason::Natural,
+    }
 }

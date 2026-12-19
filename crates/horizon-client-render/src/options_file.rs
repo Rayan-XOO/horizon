@@ -190,6 +190,7 @@ static TABLE: LazyLock<Vec<Def>> = LazyLock::new(|| {
         b("darkMojangStudiosBackground", false),
         b("hideLightningFlashes", false),
         b("hideSplashTexts", false),
+        b("horizonAllowModScreenReplacement", true),
         u("mouseSensitivity", 0.5),
         u("damageTiltStrength", 1.0),
         b("highContrast", false),
@@ -389,9 +390,24 @@ impl Spec {
         }
     }
 
+    /// Whether a raw input is inside the option's effective bounds, before
+    /// `validate` snaps it to a step. A value outside them is refused instead
+    /// of silently clamped (e.g. `maxFps` 261 or a negative GUI scale).
+    fn accepts_raw(self, v: &V) -> bool {
+        match (self, v) {
+            (Spec::LazyInt(lo), V::Int(x)) => *x >= lo,
+            (Spec::Scaled(.., lo, hi), V::Double(x)) => double_range(*x, lo, hi).is_some(),
+            (Spec::FrameLimit, V::Int(x)) => (10..=260).contains(x),
+            (Spec::WheelSensitivity, V::Double(x)) => {
+                double_range(*x, log_mouse(-200), log_mouse(100)).is_some()
+            }
+            _ => self.validate(v).is_some(),
+        }
+    }
+
     /// `codec.encodeStart(JsonOps.INSTANCE, value)` rendered by Gson.
     fn encode(self, v: &V) -> Option<String> {
-        let double = |x: f64| java_text::double_to_string(x);
+        let double = |x: f64| horizon_core::java_number::double_to_string(x);
         Some(match (self, v) {
             (Spec::Bool, V::Bool(b)) => b.to_string(),
             (Spec::Int(lo, hi), V::Int(x)) => {
@@ -489,6 +505,8 @@ pub struct OptionsFile {
     values: Vec<V>,
     /// `fullscreenResolution`, kept verbatim.
     pub fullscreen_resolution: Option<String>,
+    /// Startup-only wasm compile setting, preserved verbatim, validated by the mod host.
+    pub wasm_compile_timeout_secs: Option<String>,
 }
 
 impl Default for OptionsFile {
@@ -496,6 +514,7 @@ impl Default for OptionsFile {
         Self {
             values: TABLE.iter().map(|d| d.default.clone()).collect(),
             fullscreen_resolution: None,
+            wasm_compile_timeout_secs: None,
         }
     }
 }
@@ -596,6 +615,7 @@ impl OptionsFile {
                 raw.insert(k.to_owned(), v.to_owned());
             }
         }
+        file.wasm_compile_timeout_secs = raw.get("wasm.compile_timeout_secs").cloned();
         let version = raw
             .get("version")
             .and_then(|v| crate::options_fixes::java_parse_int(v))
@@ -661,7 +681,18 @@ impl OptionsFile {
     /// `Options.save`.
     pub fn serialize(&self) -> String {
         let mut out = format!("version:{}\n", horizon_world::DATA_VERSION);
+        if let Some(value) = &self.wasm_compile_timeout_secs {
+            out.push_str("wasm.compile_timeout_secs:");
+            out.push_str(value);
+            out.push('\n');
+        }
         for (d, v) in TABLE.iter().zip(&self.values) {
+            // Horizon-only options (`horizon*`) stay out of a default file, so
+            // `options.txt` matches vanilla's exactly unless the player changed
+            // one; a non-default value is written (vanilla ignores unknown keys).
+            if d.key.starts_with("horizon") && v == &d.default {
+                continue;
+            }
             let rendered = match (d.kind, v) {
                 (Kind::Option(spec), v) => match spec.encode(v) {
                     Some(s) => s,
@@ -823,7 +854,12 @@ impl OptionsFile {
             }
         };
         self.values[i] = match d.kind {
-            Kind::Option(spec) => spec.validate(&candidate).ok_or_else(refused)?,
+            Kind::Option(spec) => {
+                if !spec.accepts_raw(&candidate) {
+                    return Err(refused());
+                }
+                spec.validate(&candidate).ok_or_else(refused)?
+            }
             _ => candidate,
         };
         Ok(())
@@ -883,6 +919,42 @@ mod control_tests {
             f.set_text("nope", "1")
                 .unwrap_err()
                 .contains("unknown option")
+        );
+    }
+    #[test]
+    fn horizon_only_options_stay_out_of_a_default_file() {
+        let saved = OptionsFile::default().serialize();
+        assert!(!saved.contains("horizonBetterGrass"), "{saved}");
+        // Better Grass lives in horizon-extras.txt now, so the vanilla file
+        // never carries it, whatever value is asked for here.
+        let mut f = OptionsFile::default();
+        f.set_name("horizonBetterGrass", "off");
+        let saved = f.serialize();
+        assert!(!saved.contains("horizonBetterGrass"), "{saved}");
+        assert_eq!(OptionsFile::parse(&saved).name("horizonBetterGrass"), "");
+        assert!(
+            !OptionsFile::parse("horizonBetterGrass:\"off\"\n")
+                .serialize()
+                .contains("horizonBetterGrass")
+        );
+    }
+
+    #[test]
+    fn preserves_startup_compile_setting_without_adding_an_unset_value() {
+        for value in ["120", "0", "not-numeric"] {
+            let input = format!("wasm.compile_timeout_secs:{value}\n");
+            let saved = OptionsFile::parse(&input).serialize();
+            assert_eq!(
+                OptionsFile::parse(&saved)
+                    .wasm_compile_timeout_secs
+                    .as_deref(),
+                Some(value)
+            );
+        }
+        assert!(
+            OptionsFile::parse(&OptionsFile::default().serialize())
+                .wasm_compile_timeout_secs
+                .is_none()
         );
     }
 }

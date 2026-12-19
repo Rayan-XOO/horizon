@@ -4,8 +4,8 @@
 //! (`Renderer::set_external_pipeline`), each point is one `Option` test.
 //!
 //! Workspace-internal: the trait names the engine's frame, its mesh format and its pass order,
-//! has one implementer in this workspace, carries no stability promise and is never exposed to
-//! mods. A mesher or pass change updates its implementer in the same PR. HDR output
+//! carries no stability promise and is never exposed to mods. A mesher or pass change
+//! updates its implementers in the same PR. HDR output
 //! (`output.rs`, `frame_policy`) is not an implementer: it stays the one output stage after the
 //! frame, and a pipeline draws into the frame it gives.
 //!
@@ -14,8 +14,14 @@
 //! terrain seen from the light. Vanilla's path never asks, so it never computes shadow
 //! visibility.
 
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Vec3, Vec4};
+use horizon_shader_api::stages::GROUP;
 
+use super::pack_timing::PassTiming;
+// The engine types its points name, reachable where the trait is.
+pub use super::SectionLists;
+pub use super::rt::scene::{RayScene, Traced, TracedEntities};
+pub use super::weather::Weather;
 use super::{Cull, EffectiveOutput, Frame, Frustum, Sides, facing_runs, frustum};
 
 /// What a world frame gives an external pipeline at its points: the frame's own values, and
@@ -27,18 +33,524 @@ pub struct FrameState<'a> {
 }
 
 /// An external shader pipeline, called by the renderer at fixed points of a world frame (not
-/// title frames). Every method has a default that leaves vanilla's way in place.
-pub trait ExternalPipeline: Send {
+/// title frames, unless a point says so), in the order below, and as it is installed, replaced
+/// and reset. Every method has a default that leaves vanilla's way in place.
+pub trait ExternalPipeline: Send + std::any::Any {
+    /// What it does in the engine's place, asked once, when it is installed. None: it draws
+    /// nothing of the world, and the renderer runs as without a shader pack. Some: it also
+    /// presents the world, in `run_post` and `run_output`, which then run in place of the
+    /// engine's finish.
+    fn capabilities(&self) -> Option<Capabilities> {
+        None
+    }
+    /// It runs from now on in place of `old` (none: nothing ran), dropped after: a rebuild of
+    /// the same pipeline may take what `old` kept from frame to frame. What it keeps is made
+    /// here, at `size`, the size its frames draw at. Refused when there is no room for that:
+    /// then it never runs, and `old` either keeps running or, when it can't, stops too.
+    fn take_over(
+        &mut self,
+        _device: &wgpu::Device,
+        _old: Option<&mut dyn ExternalPipeline>,
+        _size: [u32; 2],
+    ) -> Result<(), Refused> {
+        Ok(())
+    }
+    /// It stops with nothing in its place: what it kept from frame to frame goes now.
+    fn retire(&mut self, _device: &wgpu::Device) {}
+    /// The tilt in degrees of the sun's and moon's path (`[sky] sun_path_rotation`), which turns
+    /// the sun, moon and stars the engine draws; none under the End sky.
+    fn sun_path_rotation(&self) -> f32 {
+        0.0
+    }
+    /// Its moon's sky angle in degrees this frame: Minecraft's, or its own orbit (`[sky]
+    /// moon_period`).
+    fn moon_angle(&self, frame: &super::Frame) -> f32 {
+        frame.sky.moon_angle
+    }
+    /// Every section is gone (a new world, a new dimension).
+    fn world_cleared(&mut self) {}
+    /// Forget what was kept from earlier frames: the next is drawn as a fresh pipeline's first.
+    fn reset_history(&mut self) {}
+    /// The window's drawable size changed.
+    fn resize(&mut self, _size: [u32; 2]) {}
+    /// Times its passes, or stops, as the renderer's settings say, before the world passes
+    /// (title frames too).
+    fn set_up_timing(&mut self, _setup: TimingSetup<'_>) {}
+    /// The frame it timed was submitted.
+    fn timing_submitted(&mut self, _queue: &wgpu::Queue) {}
+    /// The timer of its passes, where it times them.
+    fn timer(&mut self) -> Option<&mut Option<PassTiming>> {
+        None
+    }
+    fn timing(&self) -> Option<&PassTiming> {
+        None
+    }
     /// A world frame starts, before culling.
     fn begin_frame(&mut self, _state: &FrameState<'_>) {}
     /// The shadow pass this frame wants; `None` draws none.
     fn shadow_request(&self, _state: &FrameState<'_>) -> Option<ShadowView> {
         None
     }
-    /// The window's drawable size changed.
-    fn resize(&mut self, _size: [u32; 2]) {}
-    /// Forget what was kept from earlier frames: the next is drawn as a fresh pipeline's first.
-    fn reset_history(&mut self) {}
+    /// After the visibility walk (title frames too, with no sections).
+    fn prepare_displacement(
+        &mut self,
+        _prepare: DisplacementPrepare<'_, &mut dyn Iterator<Item = Near<'_>>>,
+    ) {
+    }
+    /// This frame's inputs. Returns whether its sky draws in a pass of its own.
+    fn start_frame(&mut self, _start: FrameStart<'_>) -> bool {
+        false
+    }
+    /// Its shadow passes, from the lists of what the light sees.
+    fn draw_shadow(&mut self, _draws: ShadowDraws<'_>) {}
+    /// A frame's commands never reached the GPU (#13624): what it kept from frame to frame
+    /// for its shadow is drawn again.
+    fn forget_kept_shadow(&mut self) {}
+    /// Its passes before the world, after the shadow map.
+    fn before_world(
+        &mut self,
+        _device: &wgpu::Device,
+        _encoder: &mut wgpu::CommandEncoder,
+        _scene: Option<&Traced<'_>>,
+    ) {
+    }
+    /// Its sky in a pass of its own, where `start_frame` said so.
+    fn draw_sky_pass(&mut self, _sky: SkyPass<'_>) {}
+    /// After the water mirror (title frames too).
+    fn prepare_world_targets(&mut self, _world: WorldTargets<'_>) {}
+    /// Joins this frame's ray `scene` from `camera` to what its terrain reads.
+    fn bind_scene(
+        &mut self,
+        _device: &wgpu::Device,
+        _scene: Option<&RayScene>,
+        _camera: glam::DVec3,
+    ) {
+    }
+    /// The layers its terrain draws with this frame, in place of the engine's.
+    fn terrain_layers(&self) -> Option<TerrainLayers<'_>> {
+        None
+    }
+    /// The layers its entities draw with this frame, in place of the engine's.
+    fn entity_layers(&self) -> Option<EntityLayers<'_>> {
+        None
+    }
+    /// Its sky in the world pass. False when it has none, for the engine's own.
+    fn draw_sky(&self, _pass: &mut wgpu::RenderPass<'_>) -> bool {
+        false
+    }
+    /// Its grid of the solid terrain near the camera, drawn by `layers`' displaced layer, in a
+    /// terrain pass with the engine's group 0 bound.
+    fn draw_displaced(&self, _pass: &mut wgpu::RenderPass<'_>, _layers: TerrainLayers<'_>) {}
+    /// Whether the pipeline reads a copy of the world before translucent terrain.
+    fn reads_opaque(&self) -> bool {
+        false
+    }
+    /// Where the world pass stops before translucent terrain, for stages that read it.
+    fn copy_opaque(&self, _copy: OpaqueCopy<'_>) {}
+    /// Its rain and snow. False when it has none, for the engine's own.
+    fn draw_weather(
+        &self,
+        _pass: &mut wgpu::RenderPass<'_>,
+        _weather: &Weather,
+        _entities: &wgpu::BindGroup,
+    ) -> bool {
+        false
+    }
+    /// Its post passes in place of the engine's finish of the world, up to its picture: the
+    /// frame is written in `run_output`, after it. The default does nothing, for pipelines whose
+    /// `capabilities` are None.
+    fn run_post(&mut self, _post: WorldPost<'_>) {}
+    /// Its output, in the same frame after `run_post`: a pipeline whose `capabilities` are Some
+    /// writes the frame to `output.screen` here, since the renderer then doesn't. The default
+    /// writes nothing, for pipelines whose `capabilities` are None.
+    fn run_output(&mut self, _output: WorldOutput<'_>) {}
+}
+
+/// Why a pipeline couldn't take over (`ExternalPipeline::take_over`), and what that left running.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// Why, for the player.
+    pub why: String,
+    /// The pipeline that ran keeps running. False: it can't either, and none runs.
+    pub old_runs: bool,
+}
+
+/// What a shader pack's executor does in the engine's place, fixed from when it is installed
+/// until it is replaced (for now only Horizon's own packs, `NativePack::capabilities`). The
+/// renderer reads these where it decides, never asking the executor each frame; with none
+/// running it has none, and draws vanilla's way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// It draws a shadow map from the engine's shadow lists ([`ShadowView`]).
+    pub shadow: bool,
+    /// Entities cast into that shadow map (`[shadow] entities_option`): they then draw no
+    /// round shadow of vanilla's.
+    pub entity_shadow: bool,
+    /// It reads the water mirror, which needs the frame's `water_plane`.
+    pub reflection: bool,
+    /// It takes the near solid quads of the visibility walk's sections for a displaced grid.
+    pub displacement: bool,
+    /// Its terrain draws with layers of its own.
+    pub material: bool,
+    /// Its material stage built direct mesh-shader solid pipelines for the renderer's mesh store.
+    pub mesh_terrain: bool,
+    /// It draws its own sky in place of the engine's Overworld sky.
+    pub replaces_sky: bool,
+    /// Its sky leaves out vanilla's clouds, sun, moon or stars.
+    pub hides_clouds: bool,
+    pub hides_sun: bool,
+    pub hides_moon: bool,
+    pub hides_stars: bool,
+    /// Its post ends in a tone curve of its own, in place of the engine's.
+    pub tone_curve: bool,
+    /// It traces rays through a scene the engine keeps.
+    pub ray_scene: bool,
+    /// Its entities draw with pipelines of its own: the game names the runs of them it lights.
+    pub entities: bool,
+    /// Its rays read the scene's entity layer, which the engine then builds.
+    pub ray_entities: bool,
+    /// Its rays read the terrain's quad looks in the ray scene, so sections keep them.
+    pub ray_looks: bool,
+    /// Its terrain pipelines bind the arenas' quad looks (`looks::wanted`): sections carry them.
+    pub looks: bool,
+    /// The renderer anti-aliases its world before the output reads it
+    /// (`WorldOutput::resolved`), with the player's TAA or FXAA: it has no post passes
+    /// (`[[post]]`) that draw the picture, and its frame holds gamma light, which their blends
+    /// are made for (not `blend = "linear"`).
+    pub engine_resolve: bool,
+    /// Besides `engine_resolve`, TAA upscales its world and sharpens it as without a pack: its
+    /// `[tonemap]`, if it has one, never reads `previous`, which is then larger than the world.
+    pub engine_upscale: bool,
+    /// Without `engine_resolve`, the renderer still moves the world's projection by TAA's
+    /// sub-pixel offset every frame and says it in `frame.jitter` (`[frame] jitter`), for the
+    /// pack's own temporal pass; it doesn't resolve, upscale or keep a history for it.
+    pub jitter: bool,
+}
+
+/// What the renderer hands the pack's post stage (`ExternalPipeline::run_post`).
+pub struct WorldPost<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The world's scaled target (colour, depth), of `size`.
+    pub world: (&'a wgpu::TextureView, &'a wgpu::TextureView),
+    pub size: [u32; 2],
+    /// The size of the world the renderer resolves (`WorldOutput::resolved`): larger than
+    /// `size` where TAA upscales it (`Capabilities::engine_upscale`).
+    pub display: [u32; 2],
+    /// The window's size, the frame's.
+    pub window: [u32; 2],
+    /// The ray scene and the camera, when the game traces rays.
+    pub scene: Option<(&'a RayScene, glam::DVec3)>,
+}
+
+/// What the renderer hands the pack's output (`ExternalPipeline::run_output`).
+pub struct WorldOutput<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The window's frame, which the output draws.
+    pub screen: &'a wgpu::TextureView,
+    /// The world as the renderer resolved it (the player's TAA or FXAA), at
+    /// `WorldPost::display`, for the output to read in its place; `None`: the world as drawn.
+    /// TAA's is its `Rgba16Float` history, or that sharpened where TAA upscales; FXAA's and
+    /// the sharpened history are in the world's format.
+    pub resolved: Option<&'a wgpu::TextureView>,
+}
+
+/// The renderer's pass timing settings (`ExternalPipeline::set_up_timing`).
+pub struct TimingSetup<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    /// `set_pass_timing`, `set_pass_timing_gap` and `set_keep_timed_frames`.
+    pub on: bool,
+    pub gap: std::time::Duration,
+    pub keep_frames: bool,
+}
+
+/// What the renderer hands the pack before its world passes (`ExternalPipeline::start_frame`).
+pub struct FrameStart<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub frame: &'a Frame<'a>,
+    /// The world's size this frame: the scaled target's, else the window's.
+    pub size: [u32; 2],
+    /// The lens the world is drawn with this frame, unjittered and before the pose
+    /// (`View::projection`): its aspect is the window's, which the world's rounded `size`
+    /// can miss.
+    pub projection: glam::Mat4,
+    /// This frame's output, whose display values a 0.2 pack reads.
+    pub output: &'a EffectiveOutput,
+    /// The light sources the section meshes list, and their revision (`BlockLight::update`).
+    pub lights: &'a super::block_light::SectionLights,
+    pub light_revision: u64,
+    /// The lowest block of the level's columns, which the sections' keys count from.
+    pub min_y: i32,
+    /// The sky is open this frame.
+    pub sky_visible: bool,
+    /// The ray scene, when the game traces rays (`ExternalPipeline::start_frame`).
+    pub scene: Option<&'a RayScene>,
+    /// This frame's lightmap, RGBA rows of sky level by block level (`Renderer::lightmap_pixels`).
+    pub lightmap: &'a [u8; 16 * 16 * 4],
+    /// The world's sub-pixel jitter this frame in clip space (`world_post::Post::jitter_clip`),
+    /// zero while TAA is off.
+    pub jitter: [f32; 2],
+}
+
+/// What the renderer hands the pack after the water mirror (`ExternalPipeline::prepare_world_targets`).
+pub struct WorldTargets<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The water mirror's colour, when one was drawn this frame.
+    pub reflection: Option<wgpu::TextureView>,
+    pub title: bool,
+    /// The world's depth, and its colour where it can be copied (the scaled target, not the
+    /// window's own).
+    pub depth: &'a wgpu::Texture,
+    pub color: Option<&'a wgpu::Texture>,
+}
+
+/// What the renderer hands the shadow passes each frame.
+pub struct ShadowDraws<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub timing: Option<&'a mut PassTiming>,
+    /// What the light sees, when the frame asked for a shadow view.
+    pub lists: Option<ShadowLists<'a>>,
+}
+
+/// What a native pack's kept terrain shadow was drawn from (`ShadowLists::cache`), as the
+/// `shaders/` packs' cache keys theirs (`pack_post.rs` `ShadowCacheKey`).
+#[derive(Clone, Copy, PartialEq)]
+pub struct ShadowScene {
+    /// The frame's `shadow_scene_revision`.
+    pub revision: (u64, u64),
+    /// The resident sections' insertions and removals: a mesh can land after the revision
+    /// that asked for it (`Resident::insertions`).
+    pub meshes: (u64, u64),
+    /// The camera, to the bit: the terrain is drawn camera-relative, and the light's view is
+    /// the same again 8 blocks on.
+    pub camera: [u64; 3],
+    /// The tick, which animated sprites (the shadow's cutouts and translucent colour) move on.
+    pub ticks: u64,
+}
+
+/// The renderer's lists of what the light sees, and what they draw from.
+pub struct ShadowLists<'a> {
+    /// The world's group 0.
+    pub group: &'a wgpu::BindGroup,
+    pub sections: SectionLists<'a>,
+    /// The frame draws its terrain flat (`sections.flat`'s shadow calls).
+    pub flat_frame: bool,
+    /// What the light's terrain is drawn from, while the Shadow Cache is on (`shadowCache`):
+    /// the pack may keep its terrain's map while that and the light's view stay as they were.
+    pub cache: Option<ShadowScene>,
+    pub instances: &'a wgpu::Buffer,
+    pub indirect: &'a wgpu::Buffer,
+    /// The light's first draw, its solid draws and its translucent draws after them.
+    pub draws: [u32; 3],
+    /// The entities' group 0 and vertices: `entity_quads` from the start, then
+    /// `shadow_only_quads` before the GPU-posed outlines at `outline_base`.
+    pub entity_group: &'a wgpu::BindGroup,
+    pub entity_vertices: &'a wgpu::Buffer,
+    pub entity_quads: u32,
+    pub shadow_only_quads: u32,
+    pub outline_base: u32,
+    /// The retained block entities' sections (the block-entity GPU cache), which draw apart
+    /// from `entity_vertices`.
+    pub static_entities: StaticEntityLists<'a>,
+}
+
+/// The retained block entities' sections, as the renderer draws them for the camera
+/// (`static_entity_pipeline`): group 1 places them, each section's origin is its instance.
+pub struct StaticEntityLists<'a> {
+    pub group: &'a wgpu::BindGroup,
+    /// Quad indices for the largest of `sections`.
+    pub indices: &'a wgpu::Buffer,
+    pub sections: Vec<StaticEntitySection<'a>>,
+}
+
+/// One retained block-entity section: its vertices, its origin (one `[i32; 3]` instance) and
+/// its quads.
+pub struct StaticEntitySection<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    pub origin: &'a wgpu::Buffer,
+    pub quads: u32,
+}
+
+/// What the renderer hands the pack for its sky's pass of its own (`ExternalPipeline::draw_sky_pass`).
+pub struct SkyPass<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The world's colour and depth, and the colour's format.
+    pub target: super::timing::Target<'a>,
+    pub depth: &'a wgpu::TextureView,
+    /// The world's clear colour.
+    pub clear: wgpu::Color,
+    /// The terrain's group 0.
+    pub globals: &'a wgpu::BindGroup,
+}
+
+/// The pack's terrain layers, which the renderer's terrain passes draw in place of its own
+/// (`ExternalPipeline::terrain_layers`).
+#[derive(Clone, Copy)]
+pub struct TerrainLayers<'a> {
+    /// The solid layer (with the cutout test) and the translucent one, for the instanced draws.
+    pub solid: &'a wgpu::RenderPipeline,
+    pub translucent: &'a wgpu::RenderPipeline,
+    /// The solid and translucent layers for the flat draws, where those run.
+    pub flat: Option<&'a (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// The solid layer (and optional depth pre-pass) for direct mesh-shader draws, where built.
+    pub mesh: Option<MeshLayers<'a>>,
+    /// The layer of its grid of the solid terrain near the camera, where it draws one
+    /// (`ExternalPipeline::draw_displaced`).
+    pub displaced: Option<&'a wgpu::RenderPipeline>,
+    /// The solid layers for 4x MSAA (instanced, then flat draws), when the pack's material got them.
+    pub msaa: Option<&'a (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>)>,
+    /// The solid layers' depth pre-pass (instanced, then flat draws), and 4x MSAA's, where they
+    /// have one: drawn over the same draws before each solid layer, which then tests depth
+    /// equal to it and doesn't write it.
+    pub depth: Option<SolidDepth<'a>>,
+    /// The solid layers' second target, which they write beside the world's colour.
+    pub surface: Option<&'a wgpu::TextureView>,
+    /// `[material] surface_albedo = true`: the third target the solid layers write beside the
+    /// surface (their draws are single-sampled then).
+    pub albedo: Option<&'a wgpu::TextureView>,
+    /// The layers read the world before translucent terrain: the renderer stops there for
+    /// `ExternalPipeline::copy_opaque`.
+    pub reads_opaque: bool,
+    /// What the layers read beside the terrain's groups (`bind`).
+    pub frame: &'a wgpu::BindGroup,
+}
+
+/// `TerrainLayers::mesh`: a pack's direct mesh-shader solid terrain pipelines.
+#[derive(Clone, Copy)]
+pub struct MeshLayers<'a> {
+    pub solid: &'a wgpu::RenderPipeline,
+    /// Depth pre-pass pipeline, drawn before `solid` in each phase when `uses_prepass` is true.
+    pub depth: Option<&'a wgpu::RenderPipeline>,
+    pub uses_prepass: bool,
+}
+
+/// `TerrainLayers::depth`.
+#[derive(Clone, Copy)]
+pub struct SolidDepth<'a> {
+    pub solid: &'a wgpu::RenderPipeline,
+    pub flat: Option<&'a wgpu::RenderPipeline>,
+    pub msaa: Option<&'a (wgpu::RenderPipeline, Option<wgpu::RenderPipeline>)>,
+}
+
+impl TerrainLayers<'_> {
+    /// Binds what the layers read beside the terrain's groups, in each pass that draws them.
+    pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(GROUP, self.frame, &[]);
+    }
+}
+
+/// What the renderer hands the pack where its world pass stops before translucent terrain
+/// (`ExternalPipeline::copy_opaque`).
+pub struct OpaqueCopy<'a> {
+    pub device: &'a wgpu::Device,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The world's depth, and its colour where it can be copied (the scaled target, not the
+    /// window's own).
+    pub depth: &'a wgpu::Texture,
+    pub color: Option<&'a wgpu::TextureView>,
+}
+
+/// What the renderer hands `[displacement]` once a frame, after the visibility walk
+/// (`ExternalPipeline::prepare_displacement`).
+pub struct DisplacementPrepare<'a, I> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The visible sections with solid quads, nearest first.
+    pub sections: I,
+    pub view_proj: glam::Mat4,
+}
+
+/// The pipelines a pack's entity stage draws the entity stream's ordinary quads and the
+/// retained block entities with, and what they read beside the entities' groups
+/// (`ExternalPipeline::entity_layers`).
+#[derive(Clone, Copy)]
+pub struct EntityLayers<'a> {
+    pub entities: &'a wgpu::RenderPipeline,
+    pub retained: &'a wgpu::RenderPipeline,
+    /// `entities` writing the colour alone (the same pipeline without `[entity] surface`).
+    pub colour: &'a wgpu::RenderPipeline,
+    /// The first-person hand's colour-only pipeline, and the overlay format it was built in.
+    pub hand: (&'a wgpu::RenderPipeline, wgpu::TextureFormat),
+    /// Their group 3: the pack's frame, with this frame's version of the kept resources the
+    /// stage reads where it reads any.
+    pub frame: &'a wgpu::BindGroup,
+    /// `[entity] surface = true`: the surface target both pipelines write beside the colour,
+    /// the one the material stage's solid terrain writes.
+    pub surface: Option<&'a wgpu::TextureView>,
+    /// `[entity] surface = true` with `[material] surface_albedo = true`: the albedo target both
+    /// pipelines write beside the surface.
+    pub albedo: Option<&'a wgpu::TextureView>,
+    /// The stage names `EntityInput.entity_material`: both pipelines read the entity buffer's
+    /// per-quad ids at `native_entity::QUADS_GROUP` (`EntityQuads`).
+    pub materials: bool,
+}
+
+impl EntityLayers<'_> {
+    /// As drawn after the entities, where the pass has the colour target alone: the
+    /// translucent items and particles.
+    pub fn colour_only(self) -> Self {
+        Self {
+            entities: self.colour,
+            surface: None,
+            albedo: None,
+            ..self
+        }
+    }
+
+    /// These layers for the first-person hand over the finished frame in `overlay`'s format,
+    /// where its pipeline was built in that format.
+    pub fn hand(self, overlay: wgpu::TextureFormat) -> Option<Self> {
+        (self.hand.1 == overlay).then_some(Self {
+            entities: self.hand.0,
+            surface: None,
+            ..self
+        })
+    }
+}
+
+/// A section the grid may draw from this frame: its arena page, the base vertex of its solid
+/// draws (`SectionGpu::solid_base`: in the compact layout past `PACKED_BASE`), its solid quads
+/// and its camera-relative origin, and its page's quad looks while a pack reads them
+/// (`Arena::looks`).
+pub struct Near<'a> {
+    pub buffer: &'a wgpu::Buffer,
+    pub looks: Option<&'a wgpu::Buffer>,
+    pub base: u32,
+    pub quads: u32,
+    pub origin: [f32; 3],
+}
+
+/// Sets the pipeline of the entity stream's ordinary quads, or of the `retained` block
+/// entities: the `stage`'s with the pack's frame at its group (and the per-quad ids, `quads`,
+/// where it reads them), else Horizon's `own`.
+pub(super) fn set_entity_pipeline(
+    pass: &mut wgpu::RenderPass<'_>,
+    stage: Option<EntityLayers<'_>>,
+    own: &wgpu::RenderPipeline,
+    retained: bool,
+    quads: Option<&wgpu::BindGroup>,
+) {
+    let Some(stage) = stage else {
+        return pass.set_pipeline(own);
+    };
+    pass.set_pipeline(if retained {
+        stage.retained
+    } else {
+        stage.entities
+    });
+    pass.set_bind_group(GROUP, stage.frame, &[]);
+    if stage.materials
+        && let Some(quads) = quads
+    {
+        pass.set_bind_group(super::native_entity::QUADS_GROUP, quads, &[]);
+    }
 }
 
 /// What the shadow camera sees of the terrain, for the game's draw lists: its view and
@@ -131,7 +643,34 @@ pub(super) fn shadow_box(view: &ShadowView) -> Frustum {
         planes[4] = Vec4::W;
         planes[5] = Vec4::W;
     }
-    Frustum { planes }
+    Frustum { planes, warp: None }
+}
+
+/// Where a section comes in the shadow pass's draw order, nearest the light first: a key that
+/// sorts as the height of its camera-relative `origin` along `light` (the direction toward the
+/// light) does with `f32::total_cmp`, highest first. Worked out once a section, where comparing
+/// heights worked them out again at every comparison.
+fn shadow_order(origin: [f32; 3], light: Vec3) -> u64 {
+    let bits = Vec3::from(origin).dot(light).to_bits();
+    // `total_cmp`'s order as unsigned integers (negatives below positives, each by magnitude),
+    // then turned around so that the highest comes first.
+    let ascending = if bits & 0x8000_0000 != 0 {
+        !bits
+    } else {
+        bits | 0x8000_0000
+    };
+    u64::from(!ascending)
+}
+
+/// Puts a shadow pass's `sections` in its draw order, nearest the light first, so that the
+/// depth test rejects what lies under them: highest along `light` first (`shadow_order`, worked
+/// out once a section into `distance`, which nothing reads of them after), those level with
+/// each other by key. They come in any order (`Resident::visible_unsorted`).
+pub(super) fn sort_shadow_sections(sections: &mut [super::resident::Visible], light: Vec3) {
+    for s in &mut *sections {
+        s.distance = shadow_order(s.origin, light);
+    }
+    sections.sort_unstable_by_key(|s| (s.distance, s.key));
 }
 
 /// The runs of a section's solid quads the shadow pass draws: every face within the unculled
@@ -148,67 +687,4 @@ pub(super) fn shadow_runs(
     });
     let toward = (!unculled && !view.every_face).then_some(view.light * 1.0e5);
     facing_runs(sides, toward, origin, draw);
-}
-
-/// The camera's view `view_proj` (wgpu depth, reversed or not) stretched without end toward
-/// `light` (a direction): the boxes whose shadow, cast away from the light, can fall into the
-/// view. Its planes are the view's faces turned toward the light, and through each edge between
-/// such a face and one turned away, the plane along the light; unused ones take in everything.
-pub(super) fn shadow_casters(view_proj: Mat4, light: Vec3) -> [Frustum; 2] {
-    let faces = frustum(view_proj);
-    let toward = faces.map(|p| p.truncate().dot(light) >= 0.0);
-    let inverse = view_proj.inverse();
-    // Corner (x, y, z) of clip space's box; `frustum`'s faces at x -1 and 1 are 0 and 1, at
-    // y -1 and 1 are 2 and 3, at depth 0 and 1 are 4 and 5.
-    let corner = |c: [usize; 3]| {
-        inverse.project_point3(Vec3::new(
-            c[0] as f32 * 2.0 - 1.0,
-            c[1] as f32 * 2.0 - 1.0,
-            c[2] as f32,
-        ))
-    };
-    let corners: Vec<[usize; 3]> = (0..8).map(|i| [i & 1, (i >> 1) & 1, i >> 2]).collect();
-    let centre = corners.iter().map(|&c| corner(c)).sum::<Vec3>() / 8.0;
-    let mut planes = [Vec4::W; 12];
-    let mut n = 0;
-    for (k, &face) in faces.iter().enumerate() {
-        if toward[k] {
-            planes[n] = face;
-            n += 1;
-        }
-    }
-    for a in &corners {
-        for axis in 0..3 {
-            if a[axis] == 1 {
-                continue;
-            }
-            let mut b = *a;
-            b[axis] = 1;
-            // The edge from a to b lies on the faces of the two other axes.
-            let [f, g] = [(axis + 1) % 3, (axis + 2) % 3].map(|o| o * 2 + a[o]);
-            if toward[f] == toward[g] {
-                continue;
-            }
-            let (p, q) = (corner(*a), corner(b));
-            let normal = (q - p).cross(light);
-            if normal.length_squared() < 1e-12 {
-                continue;
-            }
-            let normal = normal.normalize();
-            let side = if normal.dot(centre - p) < 0.0 {
-                -1.0
-            } else {
-                1.0
-            };
-            // At most six such edges with at most four faces toward the light: 12 planes.
-            if let Some(plane) = planes.get_mut(n) {
-                *plane = (normal * side).extend(-normal.dot(p) * side);
-                n += 1;
-            }
-        }
-    }
-    let [a, b] = [0, 6].map(|i| Frustum {
-        planes: planes[i..i + 6].try_into().expect("six planes"),
-    });
-    [a, b]
 }

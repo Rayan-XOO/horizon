@@ -10,9 +10,12 @@ records every ClientboundTrackedWaypointPacket each of them receives. Bob then:
 
 - teleports one block, three blocks, out of Alice's view, one chunk on, really far (an azimuth) and turns
   around her, and back;
-- turns invisible and visible, joins a red team (by the console), has it turned blue, leaves it;
+- turns invisible and visible, sets and resets a custom waypoint style, joins a red team (by the console),
+  has it turned blue, leaves it;
 - crouches and stands up, wears a carved pumpkin and takes it off;
 - turns spectator and moves, then creative again;
+- watches a summoned pig track (console `attribute` override), hide under invisibility, return, untrack at
+  range 0, track again, and untrack when killed;
 
 the console turns the `locator_bar` game rule off and on, and Bob leaves. The waypoint packets each player
 received in each step are compared exactly: operation, player, style, colour and the block, chunk or angle.
@@ -20,14 +23,18 @@ received in each step are compared exactly: operation, player, style, colour and
 import os
 from pathlib import Path
 import platform
+import queue
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 try:
-    from . import lab, test_rust_parity as base
+    from . import fast_bins, lab, test_rust_parity as base
     from .test_dedicated_server_parity import Server, free_port, wait_ticks
 except ImportError:
+    import fast_bins
     import lab
     import test_rust_parity as base
     from test_dedicated_server_parity import Server, free_port, wait_ticks
@@ -64,6 +71,8 @@ SCRIPT = [
     ('invisible', [], ['cmd Bob effect give @s minecraft:invisibility infinite 0 true']),
     ('visible', [], ['cmd Bob effect clear @s']),
     ('back-near', [], ['cmd Bob tp @s 3.5 100 0.5']),
+    ('custom-style', [], ['cmd Bob waypoint modify @s style set example:nested/flag']),
+    ('default-style', [], ['cmd Bob waypoint modify @s style reset']),
     ('red-team', ['team add red', 'team modify red color red', 'team join red Bob'], []),
     ('blue-team', ['team modify red color blue'], []),
     ('no-team', ['team leave Bob'], []),
@@ -74,18 +83,60 @@ SCRIPT = [
     ('flying-again', [], ['fly Bob on', 'cmd Bob tp @s 3.5 100 0.5']),
     ('pumpkin', [], ['cmd Bob item replace entity @s armor.head with minecraft:carved_pumpkin']),
     ('no-pumpkin', [], ['cmd Bob item replace entity @s armor.head with minecraft:air']),
+    # Computed player attributes must reach the served world's waypoint manager.
+    ('transmit-zero', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range base set 0']),
+    ('transmit-four', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range base set 4']),
+    ('outside-transmit', [], ['cmd Bob tp @s 5.5 100 0.5']),
+    ('inside-transmit', [], ['cmd Bob tp @s 3.5 100 0.5']),
+    ('transmit-modifier', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range modifier add horizon:range -4 add_value']),
+    ('remove-transmit-modifier', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range modifier remove horizon:range']),
+    ('transmit-default', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range base set 60000000']),
+    ('receive-zero', [], ['cmd Alice attribute @s minecraft:waypoint_receive_range base set 0']),
+    ('receive-four', [], ['cmd Alice attribute @s minecraft:waypoint_receive_range base set 4']),
+    ('outside-receive', [], ['cmd Bob tp @s 5.5 100 0.5']),
+    ('inside-receive', [], ['cmd Bob tp @s 3.5 100 0.5']),
+    ('receive-default', [], ['cmd Alice attribute @s minecraft:waypoint_receive_range base set 60000000']),
+    # Both ranges change (two commands sent back to back; they are not guaranteed to land in one server
+    # tick, so this only compares the outcome. The same-tick case is the unit test
+    # both_ranges_changing_in_one_tick_track_twice): vanilla's transmit and receive callbacks each track Bob.
+    ('both-ranges', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range base set 59000000',
+                         'cmd Bob attribute @s minecraft:waypoint_receive_range base set 59000000']),
+    ('both-ranges-default', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range base set 60000000',
+                                 'cmd Bob attribute @s minecraft:waypoint_receive_range base set 60000000']),
+    # A player who receives nothing is still a waypoint source that changes dimension and comes back.
+    ('bob-receives-nothing', [], ['cmd Bob attribute @s minecraft:waypoint_receive_range base set 0']),
+    ('bob-retransmits', [], ['cmd Bob attribute @s minecraft:waypoint_transmit_range base set 50000000']),
+    ('bob-to-nether', [], ['cmd Bob execute in minecraft:the_nether run tp @s 0.5 100 0.5']),
+    ('bob-back', [], ['cmd Bob execute in minecraft:overworld run tp @s 3.5 100 0.5']),
+    ('bob-moves', [], ['cmd Bob tp @s 5.5 100 0.5']),
+    # Bob stays a non-receiver, tracked again by his transmit value, to the end: he leaves like that.
+    # (A reconnect of such a Bob is not in the script: vanilla's own run of it differs between runs.)
     ('rule-off', ['gamerule locator_bar false'], []),
     ('moves-without', [], ['cmd Bob tp @s 4.5 100 0.5']),
     ('rule-on', ['gamerule locator_bar true'], []),
     ('spectator', [], ['cmd Bob gamemode spectator', 'cmd Bob tp @s 5.5 100 0.5']),
     ('creative', [], ['cmd Bob gamemode creative', 'cmd Bob tp @s 6.5 100 0.5']),
+    # A mob transmitter (ServerLevel tracks every WaypointTransmitter, not only players): a NoAI pig on the
+    # ground under the flying players, its type default transmit range 0. The console gives it a range,
+    # invisibility (the effect's transmit modifier hides it, as it hides a player) and range 0 again, then
+    # kills it. The client's transcript names an unknown uuid `uuid?` on both servers.
+    ('mob-summoned', ['summon minecraft:pig 3.5 -60 0.5 {NoAI:1b}'], []),
+    ('mob-transmit', ['attribute @e[type=minecraft:pig] minecraft:waypoint_transmit_range base set 200'], []),
+    ('mob-invisible', ['effect give @e[type=minecraft:pig] minecraft:invisibility infinite 0 true'], []),
+    ('mob-visible', ['effect clear @e[type=minecraft:pig]'], []),
+    ('mob-range-zero', ['attribute @e[type=minecraft:pig] minecraft:waypoint_transmit_range base set 0'], []),
+    ('mob-range-back', ['attribute @e[type=minecraft:pig] minecraft:waypoint_transmit_range base set 200'], []),
+    ('mob-killed', ['kill @e[type=minecraft:pig]'], []),
     ('bob-leaves', [], ['quit Bob']),
 ]
 STEP_TICKS = 40
 # Vanilla's server moves a player who just joined on their own first ticks (a tiny step and back), which tracks
 # them where they spawned; Horizon does not simulate its guests. These steps compare what the bar shows at
-# their end (Bob has moved by then) rather than every packet.
-SETTLING_STEPS = {'alice-joins', 'bob-joins'}
+# their end (Bob has moved by then) rather than every packet. A player who arrives from another dimension is told
+# to the others more than once by vanilla (a receiver three times, a non-receiver twice; the addPlayer and
+# trackWaypoint calls of its arrival and more), Horizon's arrival once, the same as its join: `bob-back` compares
+# what the bar shows too. Leaving it (`bob-to-nether`) and every packet after the arrival are exact.
+SETTLING_STEPS = {'alice-joins', 'bob-joins', 'bob-back'}
 
 
 def shown(lines):
@@ -130,11 +181,11 @@ def ops_json():
     return json.dumps(entries, indent=2)
 
 
-def server_dir(directory, world=None):
+def server_dir(directory, world=None, *, port=None):
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
-    port = free_port()
+    port = free_port() if port is None else port
     props = dict(PROPERTIES, **{'server-port': str(port)})
     (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()),
                                                  encoding='iso-8859-1')
@@ -144,6 +195,57 @@ def server_dir(directory, world=None):
         shutil.copytree(world, directory / 'world')
         (directory / 'world' / 'session.lock').unlink(missing_ok=True)
     return port
+
+
+class ClientOutput:
+    """A script client's stdout, read by one thread from start to exit: the harness waits for an acknowledgment line
+    (`synced NAME`, `dumped now`), with a deadline where it gives one, and every other line goes to the client's
+    log. No second reader ever competes for the pipe, at shutdown either."""
+
+    def __init__(self, process, log, label):
+        self.lines, self.log, self.label = queue.Queue(), log, label
+        threading.Thread(target=self._read, args=(process.stdout,), daemon=True).start()
+
+    def _read(self, stream):
+        for line in stream:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def _next(self, deadline, what):
+        """The next line, or the failure `what` once the monotonic `deadline` has passed: checked before every
+        dequeue, so neither a backlog nor a client that keeps printing can carry a wait past it."""
+        if deadline is None:
+            return self.lines.get()
+        remaining = deadline - time.monotonic()
+        try:
+            if remaining <= 0:
+                raise queue.Empty
+            return self.lines.get(timeout=remaining)
+        except queue.Empty:
+            raise AssertionError(f'{self.label}: {what}') from None
+
+    def expect(self, wanted, timeout=None):
+        """Waits for the line `wanted` (no newline), for at most `timeout` s if given."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while (line := self._next(deadline, f'no {wanted!r} from the client in {timeout} s')) != wanted + '\n':
+            if line is None:
+                raise AssertionError(f'{self.label}: the client exited')
+            self.log.write(line)
+
+    def drain(self, timeout):
+        """Everything the client prints until it exits, into its log."""
+        deadline = time.monotonic() + timeout
+        while (line := self._next(deadline, f'the client did not exit in {timeout} s')) is not None:
+            self.log.write(line)
+
+
+def keep_snapshot(out, snapshot):
+    """Puts the transcript text `snapshot` back at `out`, and what the client wrote there since under
+    `<name>-end.txt`: the compared transcript is the file the report hashes and a failure names. Returns its lines."""
+    if out.exists():
+        out.replace(out.with_name(f'{out.stem}-end{out.suffix}'))
+    out.write_text(snapshot, encoding='utf-8')
+    return snapshot.splitlines()
 
 
 class Client:
@@ -157,6 +259,9 @@ class Client:
         self.process = subprocess.Popen([*map(str, command), '127.0.0.1', str(port), str(out)], cwd=lab.ROOT,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True)
+        # Harnesses read `process.stdout` themselves until `dump` starts a ClientOutput: from then on it is the
+        # pipe's only reader, through `end`.
+        self.output = None
 
     def tell(self, line):
         self.process.stdin.write(line + '\n')
@@ -168,6 +273,9 @@ class Client:
         for name in names:
             self.tell(f'sync {name}')
         for name in names:
+            if self.output:
+                self.output.expect(f'synced {name}')
+                continue
             while (line := self.process.stdout.readline()) != f'synced {name}\n':
                 if not line:
                     raise AssertionError(f'the client exited (see {self.log.name})')
@@ -178,9 +286,21 @@ class Client:
         wait_ticks(server, ticks)
         self.sync(names)
 
+    def dump(self, timeout):
+        """Has the client write its transcript so far, within `timeout` s."""
+        if self.output is None:
+            self.output = ClientOutput(self.process, self.log, f'the client (see {self.log.name})')
+        self.tell('dump now')
+        self.output.expect('dumped now', timeout)
+
     def end(self):
         self.tell('end')
-        self.log.write(self.process.communicate(timeout=60)[0])
+        if self.output is None:
+            self.log.write(self.process.communicate(timeout=60)[0])
+            return
+        self.process.stdin.close()
+        self.output.drain(60)
+        self.process.wait(timeout=10)
 
     def kill(self):
         if self.process.poll() is None:
@@ -259,14 +379,14 @@ def sides(name, binary=None):
                     lab.ROOT / 'mods/horizon/src/test/java', '-cp', dependencies, '-d', classes, oracle],
                    cwd=lab.ROOT, check=True, capture_output=True)
     if binary is None:
-        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'horizon-client', '--bin', 'horizon-client'], cwd=lab.ROOT,
+        subprocess.run(fast_bins.command('horizon-client'), cwd=lab.ROOT,
                        check=True, capture_output=True)
         import json
         metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
                                                       cwd=lab.ROOT, text=True))
         binary = Path(metadata['target_directory']) / 'fast' / ('horizon-client.exe' if os.name == 'nt' else 'horizon-client')
     vanilla_server = ['java', '-Xmx2g', '-Duser.timezone=UTC', '-cp', dependencies, 'net.minecraft.server.Main', 'nogui']
-    horizon_server = [binary, '--resources', lab.LOCAL / 'horizon-client/26.3', '--dedicated', '--nogui']
+    horizon_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
     client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.LocatorBarClient']
     return lock, build, vanilla_server, horizon_server, client
 
@@ -275,19 +395,31 @@ def sides(name, binary=None):
 VANILLA_ATTEMPTS = 5
 
 
-def one_player(name, script, shown, check, scope, step_seconds=4.0):
+def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None):
     """A harness of one player, Alice: on each server she joins, then runs `script`, a list of (step, client
     actions) that each last `step_seconds` of the server's time (20 ticks a second). The lines `shown(transcript)` keeps must match vanilla's exactly, and
     `check(vanilla's shown lines, vanilla's transcript)` returns why vanilla's run is no proof (the script did
-    not run), or None."""
+    not run), or None. `facts(server)`, if given, gathers diagnostics from the console while Alice is still there,
+    only for the run that matters: vanilla's run `check` accepts, and Horizon's when its lines differ from vanilla's.
+    They are printed with a mismatch and can never fail or change the comparison: with `facts`, what is compared is
+    the transcript the client wrote just before them."""
     lock, build, vanilla_server, horizon_server, client = sides(name)
     ticks = round(step_seconds * 20)
 
-    def run(label, server_command, world):
+    def sample(server, lines, expected):
+        """`facts(server)` when the transcript `lines` calls for it (see above), else None."""
+        try:
+            wanted = check(shown(lines), lines) is None if expected is None else shown(lines) != expected
+            return facts(server) if wanted else None
+        except Exception as error:  # diagnostics never decide the outcome
+            return f'diagnostics unavailable ({error!r})'[:300]
+
+    def run(label, server_command, world, expected=None):
         directory = build / label
         port = server_dir(directory, world)
         out = build / f'{label}.txt'
         out.unlink(missing_ok=True)
+        snapshot = None
         server = Server(server_command, directory, label)
         try:
             server.wait_for(r'Done \(')
@@ -303,15 +435,28 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0):
                         for action in actions:
                             session.tell(action)
                         session.wait(server, ['Alice'], ticks)
+                    if facts:
+                        # What is compared is this snapshot, taken before the diagnostics: they can't change it.
+                        try:
+                            session.dump(10)
+                            snapshot = out.read_text(encoding='utf-8')
+                        except (AssertionError, OSError) as error:
+                            seen[label] = f'diagnostics unavailable ({error})'
+                        else:
+                            seen[label] = sample(server, snapshot.splitlines(), expected)
                     session.end()
                 finally:
                     session.kill()
         finally:
             server.stop()
+        if snapshot is not None:
+            # The diff, the failure message and the report's hash all use the snapshot, not what `end` rewrote.
+            return keep_snapshot(out, snapshot)
         if not out.exists():
             raise AssertionError(f'{label}: the client wrote no transcript (see {build}/{label}-client.log)')
         return out.read_text(encoding='utf-8').splitlines()
 
+    seen = {}
     world = generate_world(vanilla_server, build)
     # Vanilla's run is the specification only when `check` accepts it. On a loaded machine a real-time step can
     # miss its moment (a bobber that lands before the armor stand is there), so a run it rejects is made again,
@@ -324,14 +469,15 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0):
         print(f'{name}: vanilla run {attempt} of {VANILLA_ATTEMPTS} is no proof ({why})', flush=True)
     else:
         raise AssertionError(f'{why}: the script did not run on vanilla in {VANILLA_ATTEMPTS} runs (see {build})')
-    horizon_all = run('horizon', horizon_server, world)
+    horizon_all = run('horizon', horizon_server, world, expected=shown(vanilla_all))
     errors = [l for l in vanilla_all + horizon_all if ' error ' in f' {l} ' or 'disconnected' in l]
     vanilla, horizon = shown(vanilla_all), shown(horizon_all)
     if errors or vanilla != horizon:
         import difflib
         diff = '\n'.join(difflib.unified_diff(vanilla, horizon, 'vanilla', 'horizon', n=1, lineterm=''))
         raise AssertionError(f'{len(errors)} errors, transcripts differ (see {build}/vanilla.txt and horizon.txt):\n'
-                             + '\n'.join(errors[:10]) + '\n' + diff[:6000])
+                             + '\n'.join(errors[:10]) + '\n' + diff[:6000]
+                             + ''.join(f'\n{side}: {seen[side]}' for side in ('vanilla', 'horizon') if seen.get(side)))
     lab.write_json(build / 'report.json', dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(),
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],
@@ -361,8 +507,9 @@ def main():
         packets=len(vanilla), output_sha256=lab.digest(build / 'horizon.txt', 'sha256'),
         scope='Locator bar waypoints (ClientboundTrackedWaypointPacket) two vanilla-codec players receive on a '
               'dedicated server: block, chunk and azimuth connections as one moves, invisibility, team colours, '
-              'crouching, a carved pumpkin, the locator_bar game rule, spectator mode and leaving.'))
-    print(f'locator bar: {len(vanilla)} waypoint packets identical')
+              'crouching, a carved pumpkin, the locator_bar game rule, spectator mode and leaving, and a mob '
+              'transmitter (attribute override, invisibility, range removal and being killed).'))
+    print(f'locator bar: {len(vanilla)} normalized waypoint transcript entries identical (exact outside the settling steps)')
 
 
 if __name__ == '__main__':

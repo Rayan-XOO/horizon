@@ -93,6 +93,28 @@ impl ContextBoundSampler {
     }
 }
 impl DensitySampler for ContextBoundSampler {
+    fn sparse_batch_inputs<'a>(
+        &'a self,
+        context: &'a SamplerContext,
+        single_y: bool,
+    ) -> Option<(bool, Vec<&'a Arc<dyn DensitySampler>>)> {
+        let resolved = context.fields.samplers[self.field as usize]
+            .as_ref()
+            .unwrap_or(&self.fallback);
+        Some((single_y, vec![resolved]))
+    }
+    fn cell_range(
+        &self,
+        context: &SamplerContext,
+        cell: DensityVolume,
+        memo: &mut CellRangeMemo,
+    ) -> Option<Interval> {
+        context.fields.samplers[self.field as usize]
+            .as_ref()
+            .unwrap_or(&self.fallback)
+            .cell_range_shared(context, cell, memo)
+    }
+
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -115,6 +137,33 @@ pub struct BlendDensitySampler {
     pub input: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for BlendDensitySampler {
+    fn sparse_batch_inputs<'a>(
+        &'a self,
+        _context: &'a SamplerContext,
+        single_y: bool,
+    ) -> Option<(bool, Vec<&'a Arc<dyn DensitySampler>>)> {
+        Some((single_y, vec![&self.input]))
+    }
+    fn scalar_matches_volume_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        Some(vec![&self.input])
+    }
+    fn cell_range(
+        &self,
+        context: &SamplerContext,
+        cell: DensityVolume,
+        memo: &mut CellRangeMemo,
+    ) -> Option<Interval> {
+        if context
+            .fields
+            .blender
+            .as_ref()
+            .is_some_and(|b| !b.is_empty())
+        {
+            return None;
+        }
+        self.input.cell_range_shared(context, cell, memo)
+    }
+
     fn sample_value(
         &self,
         context: &mut SamplerContext,

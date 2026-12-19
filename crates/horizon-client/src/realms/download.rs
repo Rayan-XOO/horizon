@@ -9,7 +9,7 @@
 //! (`L`). Nothing is ever extracted outside the new world folder: an entry that does not
 //! sit under `world/`, or climbs above it, is skipped as vanilla's `startsWith` check does.
 use super::client::WorldDownload;
-use horizon_world::nbt::Tag;
+use horizon_core::nbt::Tag;
 use sha1::{Digest, Sha1};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
@@ -19,6 +19,21 @@ use std::time::Duration;
 
 /// `RealmsDownloadLatestWorldScreen.checkDownloadSize`'s `5368709120L`.
 pub const SIZE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
+
+/// Hard cap on one downloaded archive's bytes, counted as they are written to disk (a
+/// `Content-Length` can lie or be absent). Vanilla's [`SIZE_LIMIT`] is only a warning the
+/// player may acknowledge past, and the upload packer refuses a packed world over 5 GiB
+/// compressed or inflated, so a world a Realm can legitimately hold stays well under this:
+/// 4x that limit leaves generous headroom for acknowledged oversized or legacy worlds while
+/// keeping a hostile link from filling the disk.
+pub const MAX_DOWNLOAD_BYTES: u64 = 4 * SIZE_LIMIT;
+
+/// Hard cap on the total bytes inflated from a downloaded gzip archive, including tar headers,
+/// metadata, skipped entries, padding and files written to the world folder. By the same
+/// reckoning as [`MAX_DOWNLOAD_BYTES`]: the upload packer refuses a world whose tar inflates
+/// past 5 GiB, so 4x that limit is generous for legitimate Realm worlds and bounds a small
+/// `.tar.gz` of zeros (a decompression bomb) to this many bytes before aborting.
+pub const MAX_EXTRACTED_BYTES: u64 = 4 * SIZE_LIMIT;
 
 /// `FileDownload`'s `Duration.ofMinutes(2)` connect and response timeouts.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -91,6 +106,8 @@ impl DownloadProgress {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DownloadError {
     Cancelled,
+    /// A download or extraction passed its size cap; the partial output was removed.
+    TooLarge,
     Failed(String),
 }
 
@@ -197,8 +214,31 @@ fn fetch_to(link: &str, target: &Path, progress: &DownloadProgress) -> Result<()
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(0);
     progress.begin_file(total);
+    if total > MAX_DOWNLOAD_BYTES {
+        return Err(DownloadError::TooLarge);
+    }
     let mut reader = response.into_reader();
     let mut file = create_private(target).map_err(DownloadError::failed)?;
+    let result = copy_download_capped(&mut reader, &mut file, progress, MAX_DOWNLOAD_BYTES);
+    drop(file);
+    if result == Err(DownloadError::TooLarge) {
+        // `download_world` also removes its temp files; removing here keeps the cap's
+        // cleanup promise true for any caller.
+        let _ = fs::remove_file(target);
+    }
+    result?;
+    Ok(())
+}
+
+/// Streams `reader` to `out`, counting the bytes actually written: a chunk that would take
+/// the total past `cap` is not written, and the copy stops with [`DownloadError::TooLarge`].
+fn copy_download_capped(
+    reader: &mut impl Read,
+    out: &mut impl Write,
+    progress: &DownloadProgress,
+    cap: u64,
+) -> Result<u64, DownloadError> {
+    let mut written: u64 = 0;
     let mut buffer = [0u8; 64 * 1024];
     loop {
         if progress.is_cancelled() {
@@ -208,12 +248,17 @@ fn fetch_to(link: &str, target: &Path, progress: &DownloadProgress) -> Result<()
         if read == 0 {
             break;
         }
-        file.write_all(&buffer[..read])
+        let read = read as u64;
+        if written.saturating_add(read) > cap {
+            return Err(DownloadError::TooLarge);
+        }
+        out.write_all(&buffer[..read as usize])
             .map_err(DownloadError::failed)?;
-        progress.add_written(read as u64);
+        progress.add_written(read);
+        written += read;
     }
-    file.flush().map_err(DownloadError::failed)?;
-    Ok(())
+    out.flush().map_err(DownloadError::failed)?;
+    Ok(written)
 }
 
 /// `FileDownload.finishResourcePackDownload`: the SHA-1 check, then the file beside the
@@ -291,14 +336,52 @@ fn extract_archive_inner(
     saves: &Path,
     on_extracting: impl FnOnce(),
 ) -> Result<PathBuf, DownloadError> {
+    extract_archive_capped(archive, name, saves, MAX_EXTRACTED_BYTES, on_extracting)
+}
+
+fn extract_archive_capped(
+    archive: &Path,
+    name: &str,
+    saves: &Path,
+    cap: u64,
+    on_extracting: impl FnOnce(),
+) -> Result<PathBuf, DownloadError> {
     fs::create_dir_all(saves).map_err(DownloadError::failed)?;
-    let folder = world_folder(saves, name);
-    let world = saves.join(&folder);
-    fs::create_dir_all(&world).map_err(DownloadError::failed)?;
+    // Claim the folder with `create_dir`, not `create_dir_all` on the name
+    // `world_folder` probed earlier: if another extraction claimed that name
+    // in between, the TooLarge cleanup below must not remove its world. Only
+    // a folder this extraction created is ever removed.
+    let mut folder = world_folder(saves, name);
+    let world = loop {
+        let candidate = saves.join(&folder);
+        match fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                folder = world_folder(saves, name);
+            }
+            Err(e) => return Err(DownloadError::failed(e)),
+        }
+    };
+    let result = extract_into(archive, &world, &folder, saves, cap, on_extracting);
+    if result == Err(DownloadError::TooLarge) {
+        let _ = fs::remove_dir_all(&world);
+    }
+    result
+}
+
+fn extract_into(
+    archive: &Path,
+    world: &Path,
+    folder: &str,
+    saves: &Path,
+    cap: u64,
+    on_extracting: impl FnOnce(),
+) -> Result<PathBuf, DownloadError> {
     let file = File::open(archive).map_err(DownloadError::failed)?;
-    let mut tar = TarReader::new(flate2::read::GzDecoder::new(BufReader::new(file)));
+    let decoder = flate2::read::GzDecoder::new(BufReader::new(file));
+    let mut tar = TarReader::new(CappedReader::new(decoder, cap));
     let mut on_extracting = Some(on_extracting);
-    while let Some(header) = tar.next().map_err(DownloadError::failed)? {
+    while let Some(header) = tar.next().map_err(download_error)? {
         if let Some(on_extracting) = on_extracting.take() {
             on_extracting();
         }
@@ -307,44 +390,45 @@ fn extract_archive_inner(
                 "Realms: an archive entry outside world/ was skipped: {}",
                 header.name
             );
+            tar.skip_entry(header.size).map_err(download_error)?;
             continue;
         };
         let destination = world.join(&relative);
-        if !destination.starts_with(&world) {
+        if !destination.starts_with(world) {
             log::warn!(
                 "Realms: an archive entry climbing out of the world was skipped: {}",
                 header.name
             );
+            tar.skip_entry(header.size).map_err(download_error)?;
             continue;
         }
         if header.directory {
             fs::create_dir_all(&destination).map_err(DownloadError::failed)?;
-        } else {
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent).map_err(DownloadError::failed)?;
-            }
-            let mut out = File::create(&destination).map_err(DownloadError::failed)?;
-            tar.copy_contents(header.size, &mut out)
-                .map_err(DownloadError::failed)?;
+            tar.skip_entry(header.size).map_err(download_error)?;
+            continue;
         }
-        tar.skip_padding(header.size)
-            .map_err(DownloadError::failed)?;
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(DownloadError::failed)?;
+        }
+        let mut out = File::create(&destination).map_err(DownloadError::failed)?;
+        tar.copy_contents(header.size, &mut out)
+            .map_err(download_error)?;
+        tar.skip_padding(header.size).map_err(download_error)?;
     }
     // `validateAndCreateAccess`: a world holding a symbolic link is not renamed (vanilla
     // logs `Failed to download file`); the folder stays as extracted either way.
-    match crate::title::world_management::symlinks(saves, &folder) {
-        Ok(links) if links.is_empty() => rename_and_drop_player(&world, &folder),
+    match crate::title::world_management::symlinks(saves, folder) {
+        Ok(links) if links.is_empty() => rename_and_drop_player(world, folder),
         Ok(_) => log::warn!("Realms: the downloaded world holds a symbolic link"),
         Err(e) => log::warn!("Realms: could not check the downloaded world: {e}"),
     }
-    Ok(world)
+    Ok(world.to_path_buf())
 }
 
 /// `LevelStorageAccess.renameAndDropPlayer`: the folder's name as the world's, and no
 /// singleplayer owner. A failure only logs, as vanilla's does.
 fn rename_and_drop_player(world: &Path, name: &str) {
-    let path = world.join("level.dat");
-    let Some(mut root) = crate::save::read_dat(&path) else {
+    let Some(mut root) = crate::save::read_current_level_dat(world) else {
         log::warn!("Realms: could not read the downloaded world's level.dat");
         return;
     };
@@ -354,7 +438,7 @@ fn rename_and_drop_player(world: &Path, name: &str) {
     };
     data.insert("LevelName".into(), Tag::String(name.trim().into()));
     data.remove(&"singleplayer_uuid".into());
-    if let Err(e) = crate::save::write_dat(&path, root) {
+    if let Err(e) = crate::save::write_level_dat(world, root) {
         log::warn!("Realms: could not name the downloaded world: {e}");
     }
 }
@@ -492,6 +576,63 @@ struct TarReader<R: Read> {
     inner: R,
 }
 
+/// A reader-level budget over the gzip stream. Keeping the budget below the tar parser makes
+/// every inflated byte count, including metadata and entries the extractor skips.
+struct CappedReader<R: Read> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> CappedReader<R> {
+    fn new(inner: R, cap: u64) -> Self {
+        Self {
+            inner,
+            remaining: cap,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct InflatedSizeExceeded;
+
+impl std::fmt::Display for InflatedSizeExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the inflated archive exceeds its size cap")
+    }
+}
+
+impl std::error::Error for InflatedSizeExceeded {}
+
+impl<R: Read> Read for CappedReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            return match self.inner.read(&mut probe)? {
+                0 => Ok(0),
+                _ => Err(io::Error::other(InflatedSizeExceeded)),
+            };
+        }
+        let length = self.remaining.min(buffer.len() as u64) as usize;
+        let read = self.inner.read(&mut buffer[..length])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+fn download_error(error: io::Error) -> DownloadError {
+    if error
+        .get_ref()
+        .is_some_and(|source| source.is::<InflatedSizeExceeded>())
+    {
+        DownloadError::TooLarge
+    } else {
+        DownloadError::failed(error)
+    }
+}
+
 impl<R: Read> TarReader<R> {
     fn new(inner: R) -> Self {
         Self { inner }
@@ -543,16 +684,31 @@ impl<R: Read> TarReader<R> {
         }
     }
 
-    /// The entry's contents, exactly `size` bytes.
+    /// The entry's contents, exactly `size` bytes. The reader-level budget accounts for every
+    /// byte before this method sees it.
     fn copy_contents(&mut self, size: u64, out: &mut impl Write) -> io::Result<()> {
-        let copied = io::copy(&mut (&mut self.inner).take(size), out)?;
-        if copied != size {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "the archive ended inside an entry",
-            ));
+        let mut remaining = size;
+        let mut buffer = [0u8; 64 * 1024];
+        while remaining > 0 {
+            let want = remaining.min(buffer.len() as u64) as usize;
+            let read = self.inner.read(&mut buffer[..want])?;
+            if read == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the archive ended inside an entry",
+                ));
+            }
+            out.write_all(&buffer[..read])?;
+            remaining -= read as u64;
         }
         Ok(())
+    }
+
+    /// Drain an entry's contents and padding through the capped reader before it is skipped.
+    fn skip_entry(&mut self, size: u64) -> io::Result<()> {
+        let mut sink = io::sink();
+        self.copy_contents(size, &mut sink)?;
+        self.skip_padding(size)
     }
 
     /// The zero padding after the contents.
@@ -643,8 +799,11 @@ fn skip_padding(reader: &mut impl Read, size: u64) -> io::Result<()> {
 
 fn skip_data(reader: &mut impl Read, size: u64) -> io::Result<()> {
     let padding = (512 - (size % 512) as usize) % 512;
-    let copied = io::copy(&mut reader.take(size + padding as u64), &mut io::sink())?;
-    if copied != size + padding as u64 {
+    let total = size
+        .checked_add(padding as u64)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "tar entry size overflows"))?;
+    let copied = io::copy(&mut reader.take(total), &mut io::sink())?;
+    if copied != total {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "the archive ended inside an entry",
@@ -909,5 +1068,120 @@ mod tests {
             extract_archive(&archive, "Friends", &saves, &DownloadProgress::default()).unwrap();
         assert_eq!(fs::read(world.join("a".repeat(120))).unwrap(), b"nbt");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A small `.tar.gz` of zeros inflating past the extracted cap aborts the extraction
+    /// and removes the partial world folder it created.
+    #[test]
+    fn an_archive_over_the_extracted_cap_is_aborted_and_cleaned_up() {
+        let dir = scratch("extract-cap");
+        let archive = dir.join("zeros.tar.gz");
+        one_entry_archive(&archive, "world/big.bin", &vec![0u8; 64 * 1024]);
+        assert!(
+            fs::metadata(&archive).unwrap().len() < 1024,
+            "the synthetic bomb must stay small compressed"
+        );
+        let saves = dir.join("saves");
+        assert_eq!(
+            extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
+            Err(DownloadError::TooLarge)
+        );
+        assert!(!saves.join("Friends").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The extracted cap counts across entries, not per entry: two 800-byte entries
+    /// against a 1024-byte cap abort on the second, though each fits alone.
+    #[test]
+    fn an_archive_over_the_extracted_cap_across_entries_is_aborted_and_cleaned_up() {
+        let dir = scratch("extract-cap-cumulative");
+        let archive = dir.join("two.tar.gz");
+        let file = File::create(&archive).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        for name in ["world/a.bin", "world/b.bin"] {
+            write_test_header(&mut gz, name, 800, b'0');
+            write_test_data(&mut gz, &vec![0u8; 800]);
+        }
+        gz.write_all(&[0u8; 1024]).unwrap();
+        gz.finish().unwrap();
+        let saves = dir.join("saves");
+        assert_eq!(
+            extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
+            Err(DownloadError::TooLarge)
+        );
+        assert!(!saves.join("Friends").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A GNU global header is skipped before a regular entry is returned. Its inflated data
+    /// still consumes the archive budget and must fail through the same size error.
+    #[test]
+    fn a_large_global_header_is_counted_by_the_extracted_cap() {
+        let dir = scratch("extract-cap-global-header");
+        let archive = dir.join("global-header.tar.gz");
+        let file = File::create(&archive).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        write_test_header(&mut gz, "././GlobalHeader", 2048, b'g');
+        write_test_data(&mut gz, &vec![0u8; 2048]);
+        gz.write_all(&[0u8; 1024]).unwrap();
+        gz.finish().unwrap();
+        let saves = dir.join("saves");
+        assert_eq!(
+            extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
+            Err(DownloadError::TooLarge)
+        );
+        assert!(!saves.join("Friends").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Data belonging to an entry rejected by the path checks still consumes the archive budget.
+    #[test]
+    fn a_large_skipped_entry_is_counted_by_the_extracted_cap() {
+        let dir = scratch("extract-cap-skipped-entry");
+        let archive = dir.join("skipped-entry.tar.gz");
+        one_entry_archive(&archive, "../skipped.bin", &vec![0u8; 2048]);
+        let saves = dir.join("saves");
+        assert_eq!(
+            extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
+            Err(DownloadError::TooLarge)
+        );
+        assert!(!saves.join("Friends").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Directory entries may carry data in a crafted tar and it must be drained through the
+    /// same reader-level budget as file entries.
+    #[test]
+    fn a_directory_payload_is_counted_by_the_extracted_cap() {
+        let dir = scratch("extract-cap-directory-payload");
+        let archive = dir.join("directory-payload.tar.gz");
+        let file = File::create(&archive).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        write_test_header(&mut gz, "world/dir", 2048, b'5');
+        write_test_data(&mut gz, &vec![0u8; 2048]);
+        gz.write_all(&[0u8; 1024]).unwrap();
+        gz.finish().unwrap();
+        let saves = dir.join("saves");
+        assert_eq!(
+            extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
+            Err(DownloadError::TooLarge)
+        );
+        assert!(!saves.join("Friends").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The download copy counts bytes actually written across chunks: once the next chunk
+    /// would pass the cap it stops, with no more than the cap on disk or in the progress.
+    #[test]
+    fn a_download_over_the_cap_stops_at_the_cap() {
+        let mut input = io::Cursor::new(vec![7u8; 200_000]);
+        let mut out: Vec<u8> = Vec::new();
+        let progress = DownloadProgress::default();
+        assert_eq!(
+            copy_download_capped(&mut input, &mut out, &progress, 70_000),
+            Err(DownloadError::TooLarge)
+        );
+        assert!(!out.is_empty() && out.len() <= 70_000);
+        assert_eq!(progress.written(), out.len() as u64);
     }
 }

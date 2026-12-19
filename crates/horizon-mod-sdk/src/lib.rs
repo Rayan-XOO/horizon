@@ -917,6 +917,11 @@ pub mod host {
         ///
         /// # Safety
         /// The library runs with the game's rights.
+        /// Opens a user-installed SDK mod library (trusted by the player who enabled it).
+        pub fn open_trusted(path: &std::path::Path) -> Result<Option<Self>, String> {
+            // SAFETY: the player installed and enabled this mod library.
+            unsafe { Self::open(path) }
+        }
         pub unsafe fn open(path: &std::path::Path) -> Result<Option<Self>, String> {
             // SAFETY: the caller's promise.
             let lib = unsafe { libloading::Library::new(path) }.map_err(|e| e.to_string())?;

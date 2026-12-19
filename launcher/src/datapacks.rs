@@ -1,9 +1,12 @@
 //! A world's data packs: `<world>/datapacks/`, each a `.zip` or a folder with a `pack.mcmeta`, as
 //! the game discovers them (`datapack::discover`). The game turns on every pack it finds there
-//! that `<world>/datapacks.json` doesn't list as disabled, when the world opens or on `/reload`,
-//! so adding one is copying it in.
+//! that the world's saved selection doesn't list as disabled (level.dat's `DataPacks`, with an
+//! older world's `datapacks.json` standing for it while that file is there), when the world
+//! opens or on `/reload`, so adding one is copying it in.
 use crate::packs::{entry, plain};
+use horizon_platform::world::nbt::{self, Limits, Tag};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const SETTINGS: &str = "datapacks.json";
@@ -15,7 +18,7 @@ pub struct DataPack {
     pub path: PathBuf,
     /// `pack.mcmeta`'s description as plain text.
     pub description: String,
-    /// Off when `datapacks.json` lists it as disabled (the game's `/datapack disable`).
+    /// Off when the world's saved selection lists it as disabled (the game's `/datapack disable`).
     pub enabled: bool,
 }
 
@@ -26,18 +29,66 @@ fn settings(world: &Path) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
-fn disabled(settings: &serde_json::Value) -> Vec<String> {
-    settings["disabled"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect()
+fn json_disabled(world: &Path) -> Option<Vec<String>> {
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(world.join(SETTINGS)).ok()?).ok()?;
+    Some(
+        saved["disabled"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// level.dat's root tag, as `worlds::level_dat` reads it.
+fn level_dat(world: &Path) -> Option<Tag> {
+    let bytes =
+        crate::instances::read_capped(&world.join("level.dat"), crate::instances::MAX_LEVEL_DAT)
+            .ok()?;
+    let mut raw = Vec::new();
+    let raw = match flate2::read::GzDecoder::new(&bytes[..])
+        .take(64 << 20)
+        .read_to_end(&mut raw)
+    {
+        Ok(_) => raw,
+        Err(_) => bytes,
+    };
+    Some(nbt::read_named(&raw, Limits::default()).ok()?.0.tag)
+}
+
+fn pack_ids(tag: Option<&Tag>) -> Vec<String> {
+    match tag {
+        Some(Tag::List(ids)) => ids
+            .iter()
+            .filter_map(|id| match id {
+                Tag::String(id) => Some(id.to_string_lossy()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The packs the world's saved selection lists as disabled: the legacy
+/// `datapacks.json` while the game hasn't migrated the world past it (the
+/// game's own precedence), else level.dat's `DataPacks.Disabled`.
+fn off_list(world: &Path) -> Vec<String> {
+    json_disabled(world).unwrap_or_else(|| {
+        let root = level_dat(world);
+        pack_ids(
+            root.as_ref()
+                .and_then(|r| r.get("Data"))
+                .and_then(|d| d.get("DataPacks"))
+                .and_then(|p| p.get("Disabled")),
+        )
+    })
 }
 
 /// The data packs of the world folder `world`, by name.
 pub fn list(world: &Path) -> Vec<DataPack> {
-    let off = disabled(&settings(world));
+    let off = off_list(world);
     let mut packs: Vec<DataPack> = fs::read_dir(world.join("datapacks"))
         .into_iter()
         .flatten()
@@ -69,10 +120,9 @@ fn check(file: &Path) -> Result<(), String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let zip = fs::File::open(file)
-        .ok()
-        .and_then(|f| zip::ZipArchive::new(f).ok())
-        .ok_or_else(|| format!("{name} is not a zip file that can be read."))?;
+    let archive = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let zip = horizon_port_pack::zip_intake::open(archive)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     if zip.index_for_name("pack.mcmeta").is_none() {
         return Err(format!("{name} is not a pack: it has no pack.mcmeta."));
     }
@@ -108,18 +158,30 @@ pub fn add(world: &Path, file: &Path) -> Result<DataPack, String> {
         .unwrap();
     fs::copy(file, &target).map_err(|e| format!("Could not copy {}: {e}", file.display()))?;
     let file_name = target.file_name().unwrap().to_string_lossy().into_owned();
-    // A pack of the same name removed while it was disabled would stay off.
-    forget(world, &file_name)?;
-    list(world)
-        .into_iter()
-        .find(|p| p.file == file_name)
-        .ok_or_else(|| format!("{} is not a data pack the game reads", target.display()))
+    // Past the copy, a failure must take the pack back out: left in
+    // `datapacks/`, the game would turn it on at the next open even though
+    // the add reported failure (and the two selection lists may diverge).
+    let added = (|| {
+        // A pack of the same name removed while it was disabled would stay off.
+        forget(world, &file_name)?;
+        list(world)
+            .into_iter()
+            .find(|p| p.file == file_name)
+            .ok_or_else(|| format!("{} is not a data pack the game reads", target.display()))
+    })();
+    if let Err(e) = added {
+        let _ = fs::remove_file(&target);
+        return Err(e);
+    }
+    added
 }
 
-/// Drops `file/<name>` from both lists of `datapacks.json`, when it is there.
+/// Drops `file/<name>` from the saved selection — both lists of the legacy
+/// `datapacks.json` and of level.dat's `DataPacks` — when it is there, so a
+/// pack taken out (or put back under the same name) does not stay listed.
 fn forget(world: &Path, file: &str) -> Result<(), String> {
-    let mut s = settings(world);
     let id = format!("file/{file}");
+    let mut s = settings(world);
     let mut changed = false;
     for key in ["enabled", "disabled"] {
         if let Some(list) = s[key].as_array_mut() {
@@ -128,11 +190,47 @@ fn forget(world: &Path, file: &str) -> Result<(), String> {
             changed |= list.len() != before;
         }
     }
+    if changed {
+        let text = serde_json::to_string_pretty(&s).unwrap();
+        fs::write(world.join(SETTINGS), text).map_err(|e| format!("{SETTINGS}: {e}"))?;
+    }
+    forget_in_level_dat(world, &id)
+}
+
+/// Drops `id` from level.dat's `DataPacks` lists; a level.dat that can't be
+/// read (or has no such lists) is left as it is, as `worlds::rename_level` does.
+fn forget_in_level_dat(world: &Path, id: &str) -> Result<(), String> {
+    let dat = world.join("level.dat");
+    let Some(mut root) = level_dat(world) else {
+        return Ok(());
+    };
+    let Some(packs) = root.get_mut("Data").and_then(|d| d.get_mut("DataPacks")) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for key in ["Enabled", "Disabled"] {
+        if let Some(Tag::List(list)) = packs.get_mut(key) {
+            let before = list.len();
+            list.retain(|v| !matches!(v, Tag::String(s) if s.to_string_lossy() == id));
+            changed |= list.len() != before;
+        }
+    }
     if !changed {
         return Ok(());
     }
-    let text = serde_json::to_string_pretty(&s).unwrap();
-    fs::write(world.join(SETTINGS), text).map_err(|e| format!("{SETTINGS}: {e}"))
+    let bytes = nbt::write_named(
+        &nbt::NamedTag {
+            name: "".into(),
+            tag: root,
+        },
+        Limits::default(),
+    )
+    .map_err(|e| format!("level.dat: {e}"))?;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&bytes)
+        .map_err(|e| format!("level.dat: {e}"))?;
+    fs::write(&dat, gz.finish().map_err(|e| format!("level.dat: {e}"))?)
+        .map_err(|e| format!("level.dat: {e}"))
 }
 
 /// The data pack a command names: its file name, with or without `.zip`.
@@ -148,7 +246,7 @@ pub fn find(world: &Path, query: &str) -> Result<DataPack, String> {
         })
 }
 
-/// Moves the data pack to the system's trash and forgets it in `datapacks.json`.
+/// Moves the data pack to the system's trash and forgets it in the saved selection.
 pub fn remove(world: &Path, pack: &DataPack) -> Result<(), String> {
     crate::desktop_seams::to_trash(&pack.path)
         .map_err(|e| format!("Could not move {} to the trash: {e}", pack.file))?;
@@ -257,10 +355,9 @@ fn counts(list: &[(String, usize)]) -> String {
 /// Counts a data pack zip's files by kind, and splits them into what the game reads and what
 /// it doesn't yet.
 pub fn coverage(file: &Path) -> Result<Coverage, String> {
-    let zip = fs::File::open(file)
-        .ok()
-        .and_then(|f| zip::ZipArchive::new(f).ok())
-        .ok_or_else(|| format!("{} is not a zip file that can be read.", file.display()))?;
+    let archive = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let zip = horizon_port_pack::zip_intake::open(archive)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     let names: Vec<_> = zip
         .file_names()

@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+use super::array_constructors::matching;
 use super::scan::{QUALIFIERS, STORAGE, significant};
 use super::{Error, GbuffersInputs, Program, Target};
 use crate::Preprocessed;
@@ -235,6 +236,18 @@ fn combine(
             message,
         }]
     };
+    // Combining extends each stage's origins line by line: a stage whose code and origins
+    // already disagree would shift every later line's authored place. Refuse it where it
+    // stands instead of padding or truncating the origins to fit.
+    for (stage, name) in [(vertex, "vertex"), (geometry, "geometry")] {
+        if let Some(message) = stage.line_error() {
+            return Err(vec![Error {
+                file: stage.files.first().cloned().unwrap_or_default(),
+                line: stage.lines.first().map_or(1, |o| o.line),
+                message: format!("the {name} stage {message}"),
+            }]);
+        }
+    }
     // Interface blocks first become plain varyings (`interface_blocks`), the vertex stage's
     // `out` block and the geometry stage's `in` array alike: what follows reads declarations
     // of one type each. The geometry stage's input blocks read as `hz_in_<block>_<member>`,
@@ -242,9 +255,16 @@ fn combine(
     let gs_code = super::interface_blocks::flatten_as(&geometry.code, "in_");
     let vs_code = super::interface_blocks::flatten(&vertex.code);
     let gs_tokens = lex(gs_code.as_deref().unwrap_or(&geometry.code));
-    let vs_tokens = lex(vs_code.as_deref().unwrap_or(&vertex.code));
+    // Keep field declarations and references indexed against the same tokens we rename.
+    let stage = super::Stage::scan_code(
+        vertex,
+        naga::ShaderStage::Vertex,
+        vs_code.as_deref().unwrap_or(&vertex.code),
+    );
+    let attributes = inputs.inputs.vertex_attributes(&stage);
+    let vs_tokens = &stage.tokens;
     let gs = statements(&gs_tokens);
-    let vs = statements(&vs_tokens);
+    let vs = statements(vs_tokens);
 
     // The geometry stage's interface.
     let mut gs_ins: Vec<(String, String)> = Vec::new();
@@ -253,8 +273,13 @@ fn combine(
     let mut max_vertices = None;
     let mut gs_text: Vec<String> = gs_tokens.iter().map(|t| t.to_string()).collect();
     for s in &gs {
+        // An interface block flattening could not take apart (its instance is used whole, or
+        // a member is itself a block) still has braces: leave it exactly as authored, so the
+        // compiler's error for it points at the pack's lines, not at a declaration we made up
+        // from its misread members at line 0.
+        let block = contains_brace(&gs_tokens, s.range.clone());
         match &s.kind {
-            Kind::Interface("in", vars) => {
+            Kind::Interface("in", vars) if !block => {
                 // The input primitive is a triangle: `in vec3 v[]` has three elements.
                 let vars: Vec<(String, String)> = vars
                     .iter()
@@ -272,7 +297,7 @@ fn combine(
                 blank(&mut gs_text, s.range.clone());
                 gs_text[s.range.start] = decls + &gs_text[s.range.start];
             }
-            Kind::Interface("out", vars) => gs_outs.extend(vars.iter().cloned()),
+            Kind::Interface("out", vars) if !block => gs_outs.extend(vars.iter().cloned()),
             Kind::Layout(storage) => {
                 if *storage == "out" {
                     let words: Vec<&str> = gs_tokens[s.range.clone()]
@@ -314,37 +339,23 @@ fn combine(
     let mut vs_attributes: Vec<(String, String)> = Vec::new();
     let mut vs_text: Vec<String> = vs_tokens.iter().map(|t| t.to_string()).collect();
     for s in &vs {
+        // As in the geometry stage: an unflattened block with braces stays as authored.
+        let block = contains_brace(vs_tokens, s.range.clone());
         match &s.kind {
             Kind::Defines(names) => defined.extend(names.iter().cloned()),
-            Kind::Interface("out" | "varying", vars) => {
+            Kind::Interface("out" | "varying", vars) if !block => {
                 // Declared again, renamed, in our head.
                 vs_outs.extend(vars.iter().cloned());
                 blank(&mut vs_text, s.range.clone());
             }
-            Kind::Interface("in" | "attribute", vars) => {
+            Kind::Interface("in" | "attribute", vars) if !block => {
                 vs_attributes.extend(vars.iter().cloned());
-                strip_storage(&mut vs_text, &vs_tokens, s.range.clone());
+                strip_storage(&mut vs_text, vs_tokens, s.range.clone());
             }
             Kind::Buffer(name) if gs_buffers.contains(name) => blank(&mut vs_text, s.range.clone()),
             Kind::Layout(_) => blank(&mut vs_text, s.range.clone()),
             _ => {}
         }
-    }
-    // Implicit terrain inputs must be set for each pulled source vertex, alongside
-    // declared attributes. Keep the vertex stage's name separate from geometry globals.
-    let chunk_fade = inputs
-        .inputs
-        .attributes
-        .iter()
-        .find(|(name, _)| name == "mc_chunkFade")
-        .filter(|_| {
-            super::uses_name(&vertex.code, "mc_chunkFade")
-                && !super::scan::Stage::scan(vertex, naga::ShaderStage::Vertex)
-                    .globals
-                    .contains("mc_chunkFade")
-        });
-    if chunk_fade.is_some() {
-        defined.insert("mc_chunkFade".to_owned());
     }
     let renamed: BTreeSet<&str> = defined
         .iter()
@@ -367,13 +378,15 @@ fn combine(
         } else if matches!(*t, "gl_InstanceID" | "gl_InstanceIndex") {
             // The game draws terrain uninstanced; this invocation's instance is a triangle.
             vs_text[i] = "0".into();
-        } else if renamed.contains(t) {
+        } else if renamed.contains(t)
+            || (attributes.implicit.iter().any(|a| a.0 == *t) && stage.attribute_reference(i))
+        {
             vs_text[i] = format!("hz_vs_{t}");
         }
     }
 
     once(&mut gs_text, &gs_tokens);
-    once(&mut vs_text, &vs_tokens);
+    once(&mut vs_text, vs_tokens);
 
     // Ours: before the geometry stage, its emission; after the vertex stage, `main`.
     let mut head = String::from(
@@ -381,8 +394,12 @@ fn combine(
          int hz_n; int hz_strip; int hz_tri; int hz_want_tri; int hz_want_corner; bool hz_found; bool hz_primary;\n\
          vec4 hz_ring_Position[3]; vec4 hz_res_Position; vec4 hz_vs_Position; int hz_vs_vertex;\n",
     );
-    if chunk_fade.is_some() {
-        head.push_str("float hz_vs_mc_chunkFade;\n");
+    // The combined stage has no vertex attributes left for `translate` to inspect.
+    for matrix in attributes.previous_matrices {
+        writeln!(head, "uniform mat4 {matrix};").unwrap();
+    }
+    for (name, ty, _) in &attributes.implicit {
+        writeln!(head, "{ty} hz_vs_{name};").unwrap();
     }
     for (name, ty) in &vs_outs {
         let (base, array) = split_type(ty);
@@ -432,17 +449,12 @@ fn combine(
     main.push_str("        hz_vs_vertex = int(hz_vertex_index);\n");
     main.push_str(&inputs.pull);
     main.push_str(&body);
-    if let Some((_, value)) = chunk_fade {
-        writeln!(main, "        hz_vs_mc_chunkFade = {value};").unwrap();
+    for (name, ty, value) in &attributes.implicit {
+        writeln!(main, "        hz_vs_{name} = {ty}({value});").unwrap();
     }
     for (name, ty) in &vs_attributes {
-        let value = inputs
-            .inputs
-            .attributes
-            .iter()
-            .find(|a| &a.0 == name)
-            .map_or_else(|| format!("{ty}(0)"), |a| format!("{ty}({})", a.1));
-        writeln!(main, "        {name} = {value};").unwrap();
+        let value = inputs.inputs.attribute_value(name);
+        writeln!(main, "        {name} = {ty}({value});").unwrap();
     }
     main.push_str("        hz_vs_main();\n");
     for (name, _) in &vs_outs {
@@ -487,11 +499,159 @@ fn combine(
     }));
     ours(&mut code, &mut out.lines, &main);
     out.code = code.trim_end_matches('\n').to_owned();
-    out.lines.truncate(out.code.split('\n').count());
+    // The segments above are built to keep every line: ours adds one origin per line it
+    // writes, and each stage segment keeps its lines. A disagreement is a bug in this
+    // folding, not a cue to trim or pad the origins until they fit.
+    if let Some(message) = out.line_error() {
+        return Err(error(format!(
+            "combining the stages failed internally: {message}"
+        )));
+    }
     // A strip of n vertices is n - 2 triangles: at most `max_vertices - 2`, whichever of the
-    // stage's paths runs.
-    let triangles = max_vertices.saturating_sub(2).max(1);
+    // stage's paths runs, and no more than its loops when each draws one strip of three
+    // (`emission_loops`). An instance past the triangles the stage emits would draw nothing and
+    // skip the image and atomic writes (`hz_primary` is in the first one); its other stores
+    // repeat the first instance's. Yet it runs the whole stage.
+    let strip = max_vertices.saturating_sub(2);
+    let triangles = emission_loops(&gs_tokens)
+        .map_or(strip, |loops| loops.min(strip))
+        .max(1);
     Ok((out, triangles))
+}
+
+/// The most triangles the geometry stage can emit when its strips are three vertices each:
+/// every `EmitVertex()` is in `main`, in a loop `for (int i = 0; i < 3; i++)` (its innermost
+/// loop) that emits once an iteration, never sets `i`, is in no other loop and is followed by
+/// `EndPrimitive();` or the end of `main`. Such a loop runs at most once and draws a strip of at
+/// most three vertices, one triangle, whatever `max_vertices` allows. `None` for a stage of
+/// another shape.
+fn emission_loops(tokens: &[&str]) -> Option<u32> {
+    let t: Vec<&str> = tokens.iter().copied().filter(|t| significant(t)).collect();
+    let at = |i: usize| t.get(i).copied().unwrap_or("");
+    // `void main()` or `void main(void)`: the brace of its body.
+    let open = (1..t.len()).find_map(|i| {
+        let shut = if at(i + 2) == "void" { i + 3 } else { i + 2 };
+        (t[i] == "main"
+            && t[i - 1] == "void"
+            && at(i + 1) == "("
+            && at(shut) == ")"
+            && at(shut + 1) == "{")
+            .then_some(shut + 1)
+    })?;
+    let close = matching(&t, open)?;
+    let emits: Vec<usize> = (0..t.len()).filter(|&i| t[i] == "EmitVertex").collect();
+    if emits
+        .iter()
+        .any(|&e| e <= open || e >= close || at(e + 1) != "(")
+    {
+        return None;
+    }
+    // The loops of `main`: their keyword, their body's first and last tokens, and the variable
+    // of one counting 0, 1, 2.
+    let mut loops: Vec<(usize, usize, usize, Option<&str>)> = Vec::new();
+    let mut tails = Vec::new();
+    for (i, &word) in t.iter().enumerate().take(close).skip(open + 1) {
+        match word {
+            "do" => {
+                if at(i + 1) != "{" {
+                    return None;
+                }
+                let last = matching(&t, i + 1)?;
+                // The `while` after the body starts no loop of its own.
+                tails.push(last + 1);
+                loops.push((i, i + 1, last, None));
+            }
+            "for" | "while" if !tails.contains(&i) => {
+                if at(i + 1) != "(" {
+                    return None;
+                }
+                let shut = matching(&t, i + 1)?;
+                let (first, last) = statement(&t, shut + 1)?;
+                let var = if word == "for" {
+                    counter(&t[i + 2..shut])
+                } else {
+                    None
+                };
+                loops.push((i, first, last, var));
+            }
+            _ => {}
+        }
+    }
+    let mut counted = Vec::new();
+    for &e in &emits {
+        // The innermost loop around the call, which must hold it in its body.
+        let k = (loops.iter()).rposition(|&(start, _, last, _)| start < e && e <= last)?;
+        let (start, first, last, var) = loops[k];
+        let v = var.filter(|_| first <= e)?;
+        let once = emits
+            .iter()
+            .filter(|&&f| (first..=last).contains(&f))
+            .count()
+            == 1;
+        let nested = (loops.iter()).any(|&(s, _, l, _)| s < start && start <= l);
+        let ended = last + 1 == close
+            || t.get(last + 1..last + 5) == Some(&["EndPrimitive", "(", ")", ";"][..]);
+        if !once || nested || !ended || sets(&t[first..=last], v) {
+            return None;
+        }
+        if !counted.contains(&start) {
+            counted.push(start);
+        }
+    }
+    Some(counted.len() as u32)
+}
+
+/// The first and last tokens of the statement at `t[at]`: a block, or a statement up to its `;`
+/// with no block or control flow of its own.
+fn statement(t: &[&str], at: usize) -> Option<(usize, usize)> {
+    if *t.get(at)? == "{" {
+        return Some((at, matching(t, at)?));
+    }
+    let mut depth = 0usize;
+    for (j, &token) in t.iter().enumerate().skip(at) {
+        match token {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth = depth.checked_sub(1)?,
+            "{" | "}" | "for" | "while" | "do" | "if" | "else" | "switch" => return None,
+            ";" if depth == 0 => return Some((at, j)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The variable of a loop header `int i = 0; i < 3; i++` (or `i <= 2`, `i != 3`, `++i`,
+/// `i += 1`): three iterations, unless the body sets it.
+fn counter<'a>(header: &[&'a str]) -> Option<&'a str> {
+    let parts: Vec<&[&'a str]> = header.split(|t| *t == ";").collect();
+    let [init, test, step] = parts[..] else {
+        return None;
+    };
+    let ["int", v, "=", "0"] = *init else {
+        return None;
+    };
+    let counts = matches!(*test, [w, "<", "3"] | [w, "<", "=", "2"] | [w, "!", "=", "3"] if w == v);
+    let steps = matches!(*step, [w, "+", "+"] | ["+", "+", w] | [w, "+", "=", "1"] if w == v);
+    (counts && steps && super::scan::is_ident(v)).then_some(v)
+}
+
+/// Whether `body` may set variable `v`: an assignment, `++` or `--`, a swizzle of it (`v.x = 0`
+/// sets `v`), or `v` passed alone to a function, which may take it as an `out` parameter.
+fn sets(body: &[&str], v: &str) -> bool {
+    let at = |i: Option<usize>| i.and_then(|i| body.get(i)).copied().unwrap_or("");
+    (0..body.len()).any(|j| {
+        let [p2, p1] = [j.checked_sub(2), j.checked_sub(1)].map(at);
+        let [n1, n2, n3] = [j + 1, j + 2, j + 3].map(|k| at(Some(k)));
+        body[j] == v
+            && p1 != "."
+            && ((n1 == "=" && n2 != "=")
+                || (matches!(n1, "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^") && n2 == "=")
+                || (matches!(n1, "<" | ">") && n2 == n1 && n3 == "=")
+                || (matches!(n1, "+" | "-") && n2 == n1)
+                || (matches!(p1, "+" | "-") && p2 == p1)
+                || n1 == "."
+                || (matches!(p1, "(" | ",") && matches!(n1, ")" | ",")))
+    })
 }
 
 /// Functions whose calls write memory other invocations see.
@@ -536,13 +696,16 @@ fn once(text: &mut [String], tokens: &[&str]) {
             }
         }
         let Some(close) = close else { continue };
+        // The arguments stay where they were written, new lines and all; the copy made here
+        // must not add lines of its own, or every later line's origin shifts.
         let read = if t.starts_with("imageAtomic") && args.len() >= 2 {
             format!("imageLoad({}, {}).x", args[0], args[1])
         } else if t.starts_with("atomic") && !args.is_empty() {
             format!("({})", args[0])
         } else {
             continue;
-        };
+        }
+        .replace('\n', " ");
         text[i] = format!("(hz_primary ? {t}");
         text[close] = format!(") : {read})");
     }
@@ -554,6 +717,11 @@ fn split_type(ty: &str) -> (&str, &str) {
         Some(at) => (&ty[..at], &ty[at..]),
         None => (ty, ""),
     }
+}
+
+/// Whether a statement's tokens contain a `{`: an interface block, not a plain varying.
+fn contains_brace(tokens: &[&str], range: std::ops::Range<usize>) -> bool {
+    tokens[range].contains(&"{")
 }
 
 /// Blanks a statement, keeping its new lines.
@@ -589,11 +757,9 @@ fn strip_storage(text: &mut [String], tokens: &[&str], range: std::ops::Range<us
                     | "invariant"
             )
         {
-            text[i] = if tokens[i].contains('\n') {
-                "\n".into()
-            } else {
-                " ".into()
-            };
+            // Every line break of the removed text stays, however many a layout spanned.
+            let kept: String = tokens[i].chars().filter(|&c| c == '\n').collect();
+            text[i] = if kept.is_empty() { " ".into() } else { kept };
         }
     }
 }
@@ -604,19 +770,8 @@ mod tests {
     use crate::pack::tests::zip;
     use crate::{Macros, Pack, preprocess};
 
-    /// `vsh`, `gsh` and `fsh` (a pack's shadow program) folded and translated.
-    fn fold(vsh: &str, gsh: &str, fsh: &str) -> Result<(Program, u32), Vec<Error>> {
-        let pack = Pack::from_zip_bytes(
-            "P.zip",
-            zip(&[
-                ("shaders/shadow.vsh", vsh),
-                ("shaders/shadow.gsh", gsh),
-                ("shaders/shadow.fsh", fsh),
-            ]),
-        )
-        .unwrap();
-        let pp = |file: &str| preprocess(&pack, file, &Macros::standard());
-        let inputs = GeometryInputs {
+    fn inputs() -> GeometryInputs {
+        GeometryInputs {
             inputs: GbuffersInputs {
                 declarations: "layout(set = 3, binding = 1) readonly buffer HzVertices { uint hz_vertices[]; };\n\
                                layout(location = 0) in vec3 hz_v_pos;"
@@ -628,13 +783,192 @@ mod tests {
                    hz_vertices[hz_vertex_index * 3u + 1u], hz_vertices[hz_vertex_index * 3u + 2u]));\n"
                 .into(),
             index: "uint(@)".into(),
-        };
-        translate_geometry(
-            &pp("shadow.vsh"),
-            &pp("shadow.gsh"),
-            &pp("shadow.fsh"),
-            &inputs,
+        }
+    }
+
+    /// The preprocessed `vsh`, `gsh` and `fsh` of one pack.
+    fn stages(vsh: &str, gsh: &str, fsh: &str) -> (Preprocessed, Preprocessed, Preprocessed) {
+        let pack = Pack::from_zip_bytes(
+            "P.zip",
+            zip(&[
+                ("shaders/shadow.vsh", vsh),
+                ("shaders/shadow.gsh", gsh),
+                ("shaders/shadow.fsh", fsh),
+            ]),
         )
+        .unwrap();
+        let pp = |file: &str| preprocess(&pack, file, &Macros::standard());
+        (pp("shadow.vsh"), pp("shadow.gsh"), pp("shadow.fsh"))
+    }
+
+    /// `vsh`, `gsh` and `fsh` (a pack's shadow program) folded and translated.
+    fn fold(vsh: &str, gsh: &str, fsh: &str) -> Result<(Program, u32), Vec<Error>> {
+        let (vertex, geometry, fragment) = stages(vsh, gsh, fsh);
+        translate_geometry(&vertex, &geometry, &fragment, &inputs())
+    }
+
+    #[test]
+    fn pulled_attributes_coexist_with_fields_of_the_same_name() {
+        let mut inputs = inputs();
+        inputs.inputs.attributes = vec![
+            ("vaPosition", "vec3", "hz_Vertex.xyz"),
+            ("at_velocity", "vec3", "gbufferPreviousModelView[3].xyz"),
+        ];
+        for fields in [
+            "struct S { float vaPosition; float at_velocity; }; S s = S(1.0, 0.5);",
+            "layout(std430, binding=0) readonly buffer B { float vaPosition; float at_velocity; } s;",
+        ] {
+            let (vertex, geometry, fragment) = stages(
+                &format!(
+                    "#version 430\n{fields}\nvoid main() {{\n\
+                     gl_Position = vec4(vaPosition * s.vaPosition, s.at_velocity); }}\n"
+                ),
+                "#version 430\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices=3) out;\n\
+                 void main() { for (int i=0; i<3; ++i) { gl_Position = gl_in[i].gl_Position;\n\
+                 EmitVertex(); } EndPrimitive(); }\n",
+                "#version 430\nout vec4 c; void main() { c = vec4(1.0); }\n",
+            );
+            let (p, _) = translate_geometry(&vertex, &geometry, &fragment, &inputs).unwrap();
+            assert!(
+                !p.interface
+                    .uniforms
+                    .iter()
+                    .any(|u| u.name == "gbufferPreviousModelView"),
+                "{fields}"
+            );
+        }
+    }
+
+    #[test]
+    fn pulled_vertices_read_game_attributes_in_the_vertex_scope() {
+        let mut inputs = inputs();
+        inputs.inputs.attributes = vec![
+            ("vaPosition", "vec3", "hz_Vertex.xyz"),
+            ("mc_midTexCoord", "vec2", "vec4(0.5)"),
+            ("at_velocity", "vec3", "gbufferPreviousModelView[3].xyz"),
+        ];
+        let (vertex, geometry, fragment) = stages(
+            "#version 330\nin vec4 mc_midTexCoord;\n\
+             void main() { gl_Position = vec4(vaPosition + at_velocity, mc_midTexCoord.w); }\n",
+            "#version 330\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices=3) out;\n\
+             const float vaPosition = 1.0;\nvoid main() { for (int i=0; i<3; ++i) {\n\
+             gl_Position = gl_in[i].gl_Position * vaPosition; EmitVertex(); } EndPrimitive(); }\n",
+            "#version 330\nout vec4 c; void main() { c = vec4(1.0); }\n",
+        );
+        let (program, _) = translate_geometry(&vertex, &geometry, &fragment, &inputs).unwrap();
+        assert!(
+            program
+                .interface
+                .uniforms
+                .iter()
+                .any(|u| u.name == "gbufferPreviousModelView")
+        );
+    }
+
+    /// A stage whose origins do not count its code lines is refused at the combining
+    /// boundary, in either direction, instead of being padded or truncated to fit.
+    #[test]
+    fn mismatched_stage_origins_are_rejected_not_fitted() {
+        let (vertex, geometry, fragment) = stages(
+            "#version 430\nout vec3 vPos;\n\
+             void main() { vPos = gl_Vertex.xyz; gl_Position = ftransform(); }\n",
+            "#version 430\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices = 3) out;\n\
+             in vec3 vPos[];\nout vec4 gColor;\n\
+             void main() { for (int i = 0; i < 3; i++) { gColor = vec4(vPos[i], 1.0); \\\n                 gl_Position = gl_in[i].gl_Position; EmitVertex(); } EndPrimitive(); }\n",
+            "#version 430\nin vec4 gColor;\nvoid main() { gl_FragData[0] = gColor; }\n",
+        );
+        let mut short = geometry.clone();
+        short.lines.pop();
+        let errors = translate_geometry(&vertex, &short, &fragment, &inputs())
+            .err()
+            .expect("a missing geometry origin is refused");
+        assert!(
+            errors.iter().any(|e| e.file == "shadow.gsh"
+                && e.line != 0
+                && e.message.contains("geometry stage")
+                && e.message.contains("lines")),
+            "{errors:?}"
+        );
+        let mut long = vertex.clone();
+        long.lines.push(crate::Origin::default());
+        let errors = translate_geometry(&long, &geometry, &fragment, &inputs())
+            .err()
+            .expect("an extra vertex origin is refused");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("vertex stage") && e.message.contains("lines")),
+            "{errors:?}"
+        );
+    }
+
+    /// Valid folding keeps code and origins in lockstep, including where a rewrite copies
+    /// an argument that spans lines or strips a layout that spans a blank line, and each
+    /// stage's lines still locate to their authored files and lines.
+    #[test]
+    fn combined_origins_match_code_lines() {
+        let (vertex, geometry, _fragment) = stages(
+            "#version 430\nlayout(location =\n\n    0) in vec3 vPos;\nout vec3 vCol;\n\
+             void main() { vCol = vPos; gl_Position = ftransform(); }\n",
+            "#version 430\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices = 3) out;\n\
+             in vec3 vCol[];\nout vec4 gColor;\nuniform int counter;\nvoid main() {\n\
+             int n = atomicAdd(\n    counter, 1);\n\
+             for (int i = 0; i < 3; i++) { gColor = vec4(vCol[i], float(n)); \\\n                 gl_Position = gl_in[i].gl_Position; EmitVertex(); } EndPrimitive(); }\n",
+            "#version 430\nin vec4 gColor;\nvoid main() { gl_FragData[0] = gColor; }\n",
+        );
+        let (combined, _) = combine(&vertex, &geometry, &inputs()).unwrap();
+        assert_eq!(combined.line_error(), None, "drifted combined stage");
+        let located = |needle: &str| {
+            let at = combined
+                .code
+                .lines()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("`{needle}` in:\n{}", combined.code));
+            combined.locate(at)
+        };
+        assert_eq!(located("atomicAdd"), "shadow.gsh:8");
+        assert_eq!(located("vec3 vPos;"), "shadow.vsh:4");
+    }
+
+    /// An interface block that flattening cannot take apart (here its instance is passed
+    /// whole to a function) stays in the combined stage exactly as authored, at its
+    /// authored lines, instead of being blanked and re-emitted as broken declarations.
+    #[test]
+    fn unflattened_interface_blocks_stay_as_authored() {
+        let (vertex, geometry, fragment) = stages(
+            "#version 430\nout VertexData {\n    vec4 color;\n} vOut;\n\
+             void main() { vOut.color = gl_Color; gl_Position = ftransform(); }\n",
+            "#version 430\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices = 3) out;\n\
+             in VertexData {\n    vec4 color;\n} vIn[];\nout vec4 gColor;\n\
+             float take_color(VertexData v) { return v.color.x; }\n\
+             void main() { for (int i = 0; i < 3; i++) { gColor = vec4(take_color(vIn[i])); \\\n                 gl_Position = gl_in[i].gl_Position; EmitVertex(); } EndPrimitive(); }\n",
+            "#version 430\nin vec4 gColor;\nvoid main() { gl_FragData[0] = gColor; }\n",
+        );
+        let (combined, _) = combine(&vertex, &geometry, &inputs()).unwrap();
+        assert!(
+            combined.code.contains("in VertexData {"),
+            "the block as authored:\n{}",
+            combined.code
+        );
+        assert!(combined.code.contains("} vIn[];"), "{}", combined.code);
+        let at = combined
+            .code
+            .lines()
+            .position(|l| l.contains("in VertexData"))
+            .expect("the block line");
+        assert_eq!(combined.locate(at), "shadow.gsh:4");
+        assert_eq!(combined.line_error(), None);
+        // And downstream, the failure is diagnosed at the authored block, never at line 0.
+        let errors = translate_geometry(&vertex, &geometry, &fragment, &inputs())
+            .err()
+            .expect("the untouched block is diagnosed downstream");
+        // The block's type is named again in `take_color`'s parameter, at authored line 8:
+        // that is where the compiler's complaint lands.
+        assert!(
+            errors.iter().any(|e| e.file == "shadow.gsh" && e.line == 8),
+            "{errors:?}"
+        );
+        assert!(!errors.iter().any(|e| e.line == 0), "{errors:?}");
     }
 
     #[test]
@@ -694,6 +1028,74 @@ mod tests {
         let fsh = "#version 430\nuniform float far;\nin float gDepth;\n\
                    void main() {\n    gl_FragData[0] = vec4(gDepth / far);\n}\n";
         fold(vsh, gsh, fsh).unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    /// A stage that may emit six vertices, as two strips of three (one of them only sometimes),
+    /// emits two triangles at most, not the four of one strip of six: two instances.
+    #[test]
+    fn strips_of_three_draw_an_instance_each() {
+        let vsh = "#version 430\nout vec2 vUv;\nvoid main() {\n    vUv = gl_Vertex.xy;\n    \
+                   gl_Position = ftransform();\n}\n";
+        let gsh = "#version 430\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices = 6) out;\n\
+                   uniform float far;\nin vec2 vUv[];\nout vec2 gUv;\nvoid main() {\n    \
+                   if (far > 16.0) {\n        for (int i = 0; i < 3; i++) {\n            \
+                   gUv = vUv[i] * 2.0;\n            gl_Position = vec4(vUv[i], 0.0, 1.0);\n            \
+                   EmitVertex();\n        }\n        EndPrimitive();\n    }\n    \
+                   for (int i = 0; i < 3; ++i) {\n        gUv = vUv[i];\n        \
+                   gl_Position = gl_in[i].gl_Position;\n        EmitVertex();\n    }\n    \
+                   EndPrimitive();\n}\n";
+        let fsh = "#version 430\nin vec2 gUv;\nvoid main() {\n    gl_FragData[0] = vec4(gUv, 0.0, 1.0);\n}\n";
+        let (_, triangles) = fold(vsh, gsh, fsh).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(triangles, 2);
+    }
+
+    /// Strips that can run on past three vertices (n vertices are n - 2 triangles), or loops
+    /// that can run more than once, keep the bound of `max_vertices`.
+    #[test]
+    fn only_strips_of_three_bound_the_triangles() {
+        let bound = |main: &str| emission_loops(&lex(main));
+        let strip = "for (int i = 0; i < 3; i++) { o = v[i]; gl_Position = gl_in[i].gl_Position; \
+                     EmitVertex(); }";
+        assert_eq!(
+            bound(&format!("void main() {{ {strip} EndPrimitive(); }}")),
+            Some(1)
+        );
+        assert_eq!(
+            bound(&format!(
+                "void main() {{ if (c) {{ {strip} EndPrimitive(); }} {strip} }}"
+            )),
+            Some(2)
+        );
+        assert_eq!(
+            bound("void main(void) { for (int k = 0; k <= 2; ++k) EmitVertex(); }"),
+            Some(1)
+        );
+        assert_eq!(bound("void main() { imageStore(a, p, v); }"), Some(0));
+        for main in [
+            // One strip of six vertices, and one of four.
+            format!("void main() {{ {strip} {strip} EndPrimitive(); }}"),
+            format!("void main() {{ {strip} gl_Position = p; EmitVertex(); EndPrimitive(); }}"),
+            // A loop in a loop, a loop of four, two vertices an iteration.
+            format!("void main() {{ for (int j = 0; j < 2; j++) {{ {strip} EndPrimitive(); }} }}"),
+            "void main() { for (int i = 0; i < 4; i++) EmitVertex(); }".into(),
+            "void main() { for (int i = 0; i < 3; i++) { EmitVertex(); EmitVertex(); } }".into(),
+            // The counter set again, or passed to a function that may set it.
+            "void main() { for (int i = 0; i < 3; i++) { EmitVertex(); if (c) i = 0; } }".into(),
+            "void main() { for (int i = 0; i < 3; i++) { step(i); EmitVertex(); } }".into(),
+            "void main() { for (int i = 0; i < 3; i++) { EmitVertex(); if (c) i--; } }".into(),
+            "void main() { for (int i = 0; i < 3; i++) { EmitVertex(); if (c) i.x = -1; } }".into(),
+            "void main() { for (int i = 0; i < 3; i++) { EmitVertex(); if (c && i == 2) i -= 3; } }"
+                .into(),
+            // A strip not ended before the next one, and one in a loop of another kind.
+            format!("void main() {{ if (c) {{ {strip} }} {strip} EndPrimitive(); }}"),
+            format!("void main() {{ do {{ {strip} EndPrimitive(); }} while (++n < 2); }}"),
+            "void main() { int i = 0; while (i < 3) { EmitVertex(); i++; } }".into(),
+            // Emitted by a function of the stage's own.
+            "void emit() { EmitVertex(); }\nvoid main() { for (int i = 0; i < 3; i++) emit(); }"
+                .into(),
+        ] {
+            assert_eq!(bound(&main), None, "{main}");
+        }
     }
 
     #[test]

@@ -29,6 +29,9 @@ vanilla's canonicalization. Region allocation layout may change.
 properties. `edit-block-data` changes an existing saved section's block data and
 preserves other chunk fields. It does **not** perform a gameplay placement:
 heightmaps, light, block entities, ticks and neighbor updates are not updated.
+When repacking the section, the editor emits states in first-use order, merges
+duplicate imported palette entries, and drops unused entries without rehashing
+each cell's NBT. This preserves the packed output; it does not change game autosaves.
 The raw command accepts descriptors without validating them against a loaded
 registry. The library's `BlockRegistry::resolve` validates properties and
 supplies defaults, and `BlockSection` uses that registry for resident storage.
@@ -37,6 +40,8 @@ supplies defaults, and `BlockSection` uses that registry for resident storage.
 
 NBT handles all tag types, named and unnamed network roots, Java modified UTF-8
 including unpaired UTF-16 surrogates, and 26.3 heterogeneous list wrappers.
+In UTF-8 SNBT, an unpaired surrogate in a key or string value is written
+as a `\u` escape so it stays distinct from a replacement character or literal backslash.
 Compound key order is not preserved; duplicate keys resolve to their last
 value. Java's negative-zero normalization on loading and NaN canonicalization
 on writing are reproduced. Defaults bound encoded/decoded NBT to 64 MiB,
@@ -78,6 +83,11 @@ fluid types, not block states. Missing tick lists are empty. Numeric fields use
 vanilla's integer narrowing and floating-point conversion. Unknown types and
 malformed entries return errors; vanilla's logging/partial-result paths are not
 reproduced. Scheduler integration and its separate suite.
+
+Sculk sensors, calibrated sensors and shriekers can carry saved fields in an
+item's `block_entity_data`. Placement initializes the block entity before
+applying that data and the remaining item components, so the next tick keeps
+the carried values instead of replacing them with placement defaults.
 
 ## Validation
 

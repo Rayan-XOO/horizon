@@ -33,19 +33,30 @@ struct Globals {
     sunrise_fan: array<vec4<f32>, 32>,
     // x: Options.textureFiltering (0 none, 1 RGSS, 2 anisotropic), y: the sprite arrays' width
     // in texels (vanilla's TextureSize), z: the mip level at which a sprite is one texel when
-    // the views reach it, else 0 (`rotated_grid`).
+    // the views reach it, else 0 (`rotated_grid`), w: log2(y) for `rotated_grid` and `sample_nearest`.
     filtering: vec4<f32>,
-    // HDR output's tier windows (hdr.rs `Hdr::windows`): x..w low to very bright,
-    // [0] where the lift starts, [1] where it is full.
-    hdr_windows: array<vec4<f32>, 2>,
-    // HDR lighting: x how strongly the sky lights the world now (`Sky::sky_light_factor`),
-    // y what the sky and fog get: the same, but none under water; z 1 with HDR output on.
-    // w: apply the no-pack HDR gain; HDR_WRITE_LIGHT independently keeps float alpha as coverage.
+    // HDR output: z 1 with it on, which nothing here reads; w: apply the no-pack HDR gain;
+    // HDR_WRITE_LIGHT independently keeps float alpha as coverage. x and y are unused.
     hdr_light: vec4<f32>,
+    // What `hdr_written` reads (hdr_light.wgsl): the display's headroom, the look and debug.
     hdr_settings: vec4<f32>,
-    hdr_gains: vec4<f32>,
+    // The eye fog is measured from, camera-relative: zero but in a mod's world view.
+    view_origin: vec4<f32>,
+    // A mod's world view's own, zero outside one (gfx/world_views.rs's `ViewCamera`): x -1 when
+    // mirrored (its screen runs right to left), else 1; y the clip-space depth its clip plane's
+    // entities come forward (`fs_entity_clipped`), 0 without one; z 1 with a clip plane.
+    world_view: vec4<f32>,
+    // The world warp (gfx/world_warp.rs `WorldWarp::uniform`): [0].x 1 with one, [1] its
+    // parameters.
+    world_warp: array<vec4<f32>, 2>,
 }
 @group(0) @binding(0) var<uniform> globals: Globals;
+// The world warp (gfx/world_warp.rs, `Globals.world_warp`): the bend a mod gives every
+// camera-relative world position before the projection. Without one the position comes
+// back as it is.
+fn world_warp_point(p: vec3<f32>) -> vec3<f32> {
+    return horizon_warp(p, globals.world_warp);
+}
 @group(0) @binding(1) var sprites: texture_2d_array<f32>;
 @group(0) @binding(2) var sprite_sampler: sampler;
 @group(0) @binding(3) var lightmap: texture_2d<f32>;
@@ -67,9 +78,9 @@ struct Globals {
 override SPRITE_ARRAYS: u32 = 1u;
 override SPRITE_SPLIT: u32 = 2048u;
 // Whether the solid shaders carry HDR output's lighting (a pipeline constant): the
-// renderer builds its solid terrain without it for the frames HDR is off, where
-// `hdr_light.z` is 0, since even a branch never taken costs Apple GPUs ~15% of a
-// solid pixel's time (gfx.rs's `SolidPipeline`).
+// renderer builds its solid terrain without it for the frames HDR is off, since even a
+// branch never taken costs Apple GPUs ~15% of a solid pixel's time (gfx.rs's
+// `SolidPipeline`).
 override HDR_LIGHTING: bool = true;
 // A sprite sampled with the given gradients, from whichever array holds its layer.
 fn sprite_grad(uv: vec2<f32>, layer: u32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
@@ -111,7 +122,7 @@ fn sprite_level(uv: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
 // sprites while `uv` stays inside one (see `tile_uv` below).
 fn sample_nearest(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>, dv: vec2<f32>,
                   texel_screen: vec2<f32>, tiled: bool) -> vec4<f32> {
-    let texel_coords = uv / pixel;
+    let texel_coords = uv * globals.filtering.y;
     let center = round(texel_coords) - 0.5;
     var offset = texel_coords - center;
     offset = (offset - 0.5) * pixel / max(texel_screen, vec2(1e-12)) + 0.5;
@@ -121,36 +132,40 @@ fn sample_nearest(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>, dv
         // An anisotropic sampler lays its taps along those gradients, past the sprite's edge,
         // where the clamped sampler reads that edge texel again: long streaks on the far tiles.
         // Asking for the level the gradients give takes the one tap an anisotropy of 1 would.
-        let level = max(length(du), length(dv)) / min(pixel.x, pixel.y);
-        return sprite_level(at, layer, max(0.0, log2(level)));
+        let max_grad_sq = max(dot(du, du), dot(dv, dv));
+        return sprite_level(at, layer,
+            max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
     }
     return sprite_grad(at, layer, du, dv);
 }
 // sampleRGSS: four rotated-grid samples of the two nearest mip levels, faded in as the texels
 // shrink below two screen pixels, over sample_nearest.
 fn sample_rgss(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>, dv: vec2<f32>,
-               texel_screen: vec2<f32>, tiled: bool) -> vec4<f32> {
-    let max_texel = max(texel_screen.x, texel_screen.y);
-    let min_pixel = min(pixel.x, pixel.y);
-    let blend = smoothstep(min_pixel, min_pixel * 2.0, max_texel);
+               sq: vec2<f32>, tiled: bool) -> vec4<f32> {
+    let max_sq = max(sq.x, sq.y);
+    let min_pixel = pixel.x;
+    let min_sq = min_pixel * min_pixel;
     // Only the side of the mix that has weight is sampled: near texels (blend 0) take
-    // sample_nearest's one tap alone, far ones (blend 1) the rotated grid alone.
-    if blend <= 0.0 {
-        return sample_nearest(uv, layer, pixel, du, dv, texel_screen, tiled);
+    // sample_nearest's one tap alone, far ones (blend 1) the rotated grid alone, skipping
+    // both `sqrt(sq)` ops and `smoothstep` outside the narrow (min_pixel, 2*min_pixel) band.
+    if max_sq <= min_sq {
+        return sample_nearest(uv, layer, pixel, du, dv, sqrt(sq), tiled);
     }
     let rgss = rotated_grid(uv, layer, pixel, du, dv);
-    if blend >= 1.0 {
+    if max_sq >= 4.0 * min_sq {
         return rgss;
     }
+    let texel_screen = sqrt(sq);
+    let blend = smoothstep(min_pixel, min_pixel * 2.0, max(texel_screen.x, texel_screen.y));
     return mix(sample_nearest(uv, layer, pixel, du, dv, texel_screen, tiled), rgss, blend);
 }
 fn rotated_grid(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>,
                 dv: vec2<f32>) -> vec4<f32> {
-    let min_pixel = min(pixel.x, pixel.y);
-    let du_len = length(du);
-    let dv_len = length(dv);
-    let effective = sqrt(min(du_len, dv_len) * max(du_len, dv_len));
-    let exact = max(0.0, log2(effective / min_pixel));
+    // log2(sqrt(length(du) * length(dv)) / (1 / sprite_size))
+    // = 0.25 * log2(dot(du, du) * dot(dv, dv)) + log2(sprite_size).
+    // 1e-36 is a normal f32 (> FLT_MIN) so FTZ GPUs never flush it to 0 before `log2`.
+    let area_sq = dot(du, du) * dot(dv, dv);
+    let exact = max(0.0, 0.25 * log2(max(area_sq, 1e-36)) + globals.filtering.w);
     // From this level on the sprite is a single texel (0: the views stop before one is), and
     // the sampler clamps any level past it to it: there every tap reads the same value, so
     // one tap gives the four's mean. Distant tiles sit there.
@@ -161,12 +176,12 @@ fn rotated_grid(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>,
     // sampleRGSS takes each of the four taps at the two mip levels around `exact` and mixes them
     // by fract(exact). The sprite sampler's mip filter is linear, so a tap at the fractional
     // level is that mix: four texture instructions where the shader mix took eight.
-    var offsets = array<vec2<f32>, 4>(
-        vec2(0.125, 0.375), vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(-0.375, 0.125));
-    var sum = vec4(0.0);
-    for (var i = 0; i < 4; i++) {
-        sum += sprite_level(uv + offsets[i] * pixel, layer, exact);
-    }
+    let d0 = vec2(0.125, 0.375) * pixel;
+    let d1 = vec2(0.375, -0.125) * pixel;
+    let sum = sprite_level(uv + d0, layer, exact)
+        + sprite_level(uv - d0, layer, exact)
+        + sprite_level(uv + d1, layer, exact)
+        + sprite_level(uv - d1, layer, exact);
     return sum * 0.25;
 }
 // Distant terrain tiles (lod/mesh.rs) count their UVs in blocks past 1: each block takes the
@@ -187,11 +202,11 @@ fn sprite_at(tiled: vec2<f32>, layer: u32, du: vec2<f32>, dv: vec2<f32>) -> vec4
     // block's (whose UVs stay inside its sprite).
     let tiled_face = any(tiled - uv >= vec2(0.5));
     let pixel = vec2(1.0 / globals.filtering.y);
-    let texel_screen = sqrt(du * du + dv * dv);
+    let sq = du * du + dv * dv;
     if u32(globals.filtering.x) == 1u {
-        return sample_rgss(uv, layer, pixel, du, dv, texel_screen, tiled_face);
+        return sample_rgss(uv, layer, pixel, du, dv, sq, tiled_face);
     }
-    return sample_nearest(uv, layer, pixel, du, dv, texel_screen, tiled_face);
+    return sample_nearest(uv, layer, pixel, du, dv, sqrt(sq), tiled_face);
 }
 
 // The terrain stages' values, as the code reads them. What crosses from the vertex stage to the
@@ -203,11 +218,9 @@ struct TerrainOut {
     color: vec4<f32>,
     spherical: f32,
     cylindrical: f32,
-    // How the face shines in HDR output (mesher.rs's `EMISSION_BITS`): 0 not
+    // How the face shines in HDR output (mesher.rs's `TIER_BITS`): 0 not
     // at all, 1 to 4 the tier with its bright parts, 5 to 8 the tier all over.
     emission: u32,
-    // HDR lighting: block and sky light, as levels 0 to 15.
-    scene: vec2<f32>,
     fade: u32,
     // A distant tile's tile-relative position, for its fade (`faded`).
     local: vec3<f32>,
@@ -216,12 +229,8 @@ struct TerrainOut {
     // The camera-relative height, for the water mirror's cut at the plane.
     height: f32,
     emissive_layer: u32,
-    // [world warp varyings]
-    // (a native mod's world warp adds its own here, and in `TerrainWire`, `to_wire` and
-    // `from_wire`: gfx/world_warp.rs)
-    // [end world warp varyings]
 }
-// `TerrainOut` in 5 interpolant locations instead of 12. A GPU's vertex stage pays for each
+// `TerrainOut` in 5 interpolant locations instead of 11. A GPU's vertex stage pays for each
 // location it exports (AMD's parameter cache gives one a whole slot, however few of its four
 // components are used): on an RX 580 the 12 cost 3.2 ns per quad and these 5 cost 1.6. Every
 // component is still interpolated on its own (and the integers stay flat), so each pixel gets
@@ -232,25 +241,21 @@ struct TerrainWire {
     @location(0) a: vec4<f32>,
     // `local` and `visibility`.
     @location(1) b: vec4<f32>,
-    // `uv` and `scene`.
+    // `uv`, `spherical` and `cylindrical`.
     @location(2) c: vec4<f32>,
-    // `spherical`, `cylindrical` and `height`.
-    @location(3) d: vec4<f32>,
+    // `height` (read only by `fs_solid_mirror`, so other fragment shaders can drop this location).
+    @location(3) d: f32,
     // `layer`, `emission`, `fade` and `emissive_layer`.
     @location(4) @interpolate(flat) e: vec4<u32>,
-    // [world warp wire]
-    // [end world warp wire]
 }
 fn to_wire(o: TerrainOut) -> TerrainWire {
     var w: TerrainWire;
     w.clip = o.clip;
     w.a = o.color;
     w.b = vec4(o.local, o.visibility);
-    w.c = vec4(o.uv, o.scene);
-    w.d = vec4(o.spherical, o.cylindrical, o.height, 0.0);
+    w.c = vec4(o.uv, o.spherical, o.cylindrical);
+    w.d = o.height;
     w.e = vec4(o.layer, o.emission, o.fade, o.emissive_layer);
-    // [world warp to wire]
-    // [end world warp to wire]
     return w;
 }
 fn from_wire(w: TerrainWire) -> TerrainOut {
@@ -260,16 +265,13 @@ fn from_wire(w: TerrainWire) -> TerrainOut {
     o.local = w.b.xyz;
     o.visibility = w.b.w;
     o.uv = w.c.xy;
-    o.scene = w.c.zw;
-    o.spherical = w.d.x;
-    o.cylindrical = w.d.y;
-    o.height = w.d.z;
+    o.spherical = w.c.z;
+    o.cylindrical = w.c.w;
+    o.height = w.d;
     o.layer = w.e.x;
     o.emission = w.e.y;
     o.fade = w.e.z;
     o.emissive_layer = w.e.w;
-    // [world warp from wire]
-    // [end world warp from wire]
     return o;
 }
 // Whether a fading tile or section leaves this pixel out (gfx/lod.rs's
@@ -331,6 +333,12 @@ fn fade_depth(clip: vec4<f32>, w: f32) -> vec4<f32> {
         // at once, before its fade.
         scale *= 1.02;
     }
+    // A world view's clip plane is its near plane, `z = w` (gfx/world_views.rs's `near_plane_on`):
+    // there the offset scales the depth in front of the plane, `w - z`, which keeps the plane
+    // where it is.
+    if globals.world_view.z != 0.0 {
+        return vec4(clip.xy, clip.w - (clip.w - clip.z) / scale, clip.w);
+    }
     return vec4(clip.xy, clip.z * scale, clip.w);
 }
 // Horizon Extras' dynamic lights (dynamic_light.rs): the block light, in the vertex's units
@@ -354,6 +362,7 @@ fn native_colored_light(pos: vec3<f32>) -> vec3<f32> {
     }
     return min(rgb, vec3(1.0));
 }
+// `sky` and `block` are light levels, 0 to 15.
 fn sample_lightmap(sky: f32, block: f32) -> vec4<f32> {
     let uv = vec2(block, sky) * 16.0;
     return textureSampleLevel(lightmap, lightmap_sampler,
@@ -394,7 +403,7 @@ fn fade_code(w: f32) -> u32 {
         origin.w));
 }
 // Flat section draws (gfx/flat.rs): one draw per arena page over the frame's
-// index list. A section's vertices fill whole 256-vertex blocks of its page:
+// index list. A section's vertices fill whole 64-vertex blocks of its page:
 // the block gives its resident slot, the slot its camera-relative origin.
 // Each runtime array sits in a 16-byte aligned struct, so the binding's type is 16 bytes:
 // ANGLE (Samsung's OpenGL ES) takes no buffer type of another size.
@@ -406,7 +415,7 @@ struct BlockSlots { @align(16) w: array<u32> }
     @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>
 ) -> TerrainWire {
-    let origin = slot_origins[block_slots.w[vertex >> 8u]];
+    let origin = slot_origins[block_slots.w[vertex >> 6u]];
     return to_wire(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
         origin.w));
 }
@@ -447,7 +456,7 @@ fn left_out() -> TerrainOut {
     @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>
 ) -> TerrainWire {
-    let origin = slot_origins[block_slots.w[vertex >> 8u]];
+    let origin = slot_origins[block_slots.w[vertex >> 6u]];
     if !opaque_quad(layer, origin.w) { return to_wire(left_out()); }
     return to_wire(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
         origin.w));
@@ -457,7 +466,7 @@ fn left_out() -> TerrainOut {
     @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>
 ) -> TerrainWire {
-    let origin = slot_origins[block_slots.w[vertex >> 8u]];
+    let origin = slot_origins[block_slots.w[vertex >> 6u]];
     if opaque_quad(layer, origin.w) { return to_wire(left_out()); }
     return to_wire(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
         origin.w));
@@ -488,33 +497,49 @@ fn arena_vertex(v: u32) -> ArenaCorner {
     let c = arena_page.w[v * 3u + 2u];
     return ArenaCorner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y));
 }
-// The offset a block corner adds on one component: `side` on the face's axis (rel 0), `du`
-// on the next axis (rel 1), `dw` on the one after (rel 2).
-fn corner_offset(rel: u32, side: u32, du: u32, dw: u32) -> u32 {
-    return select(select(dw, du, rel == 1u), side, rel == 0u);
+// Exact integer `(g * ch) / 255u` for bytes `g` and `ch` in 0..=255 without integer division.
+fn mul_div_255(g: u32, ch: u32) -> u32 {
+    let x = g * ch;
+    return (x + 1u + (x >> 8u)) >> 8u;
 }
 // `packed::packed_vertex`: corner `corner` of the record whose words are lo (0 to 2) and
 // hi (3 to 5).
 fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
+    let rect = (hi.z & 0x40000000u) != 0u;
     let orient = (hi.z >> 12u) & 0x3ffffu;
     let block = vec3(orient & 15u, (orient >> 4u) & 15u, (orient >> 8u) & 15u);
-    let axis = (orient >> 12u) & 3u;
+    let axis = select((orient >> 12u) & 3u, (hi.z >> 20u) & 3u, rect);
     let side = (orient >> 14u) & 1u;
-    let start = (orient >> 15u) & 3u;
-    let dir = (orient >> 17u) & 1u;
+    let start = select((orient >> 15u) & 3u, (hi.z >> 22u) & 3u, rect);
+    let dir = select((orient >> 17u) & 1u, (hi.z >> 24u) & 1u, rect);
     let step = (start + select(corner, 4u - corner, dir == 1u)) & 3u;
-    let du = select(0u, 1u, step == 1u || step == 2u);
-    let dw = select(0u, 1u, step >= 2u);
-    // No dynamic component stores: FXC (DirectX 12) rejects them (X3500). A component's offset
-    // from the axis (0: the axis, 1: the next, 2: the one after) picks what it gets. Scalar
-    // selects only: a vector select becomes GLSL's mix(uvec3, uvec3, bvec3), which old AMD
-    // OpenGL drivers (Radeon HD 7400M, driver 15.301) resolve to the float overload and reject.
+    let dw = step >> 1u;
+    let du = (step ^ dw) & 1u;
+    var base = block;
+    var plane = side;
+    var along_u = du;
+    var along_w = dw;
+    var scale = 1.0;
+    if rect {
+        base = vec3(0u);
+        plane = lo.y & 511u;
+        along_u = ((lo.y >> 9u) & 511u) + du * (((lo.y >> 27u) & 15u) + 1u);
+        along_w = ((lo.y >> 18u) & 511u) + dw * (((hi.z >> 16u) & 15u) + 1u);
+        scale = 0.0625;
+    }
+    // No dynamic component stores: FXC (DirectX 12) rejects them (X3500). Scalar selects only:
+    // a vector select becomes GLSL's mix(uvec3, uvec3, bvec3), which old AMD OpenGL drivers
+    // (Radeon HD 7400M, driver 15.301) resolve to the float overload and reject.
+    // axis 0 -> (plane, along_u, along_w), axis 1 -> (along_w, plane, along_u),
+    // axis 2 -> (along_u, along_w, plane).
+    let a0 = axis == 0u;
+    let a1 = axis == 1u;
     let offset = vec3(
-        corner_offset((3u - axis) % 3u, side, du, dw),
-        corner_offset((4u - axis) % 3u, side, du, dw),
-        corner_offset((5u - axis) % 3u, side, du, dw),
+        select(select(along_u, along_w, a1), plane, a0),
+        select(select(along_w, plane, a1), along_u, a0),
+        select(select(plane, along_u, a1), along_w, a0),
     );
-    let pos = block + offset;
+    let pos = vec3<f32>(base + offset) * scale;
     let sel = lo.z >> 24u;
     let us = (sel >> (2u * corner)) & 1u;
     let vs = (sel >> (2u * corner + 1u)) & 1u;
@@ -526,10 +551,10 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     } else if corner == 1u {
         light = hi.y;
     } else if corner == 2u {
-        light = hi.y >> 12u;
+        light = hi.y >> select(12u, 16u, rect);
     }
-    light &= 0xfffu;
-    let packed_light = ((light & 63u) << 2u) | (((light >> 6u) & 63u) << 10u);
+    let cube_light = ((light & 63u) << 2u) | (((light >> 6u) & 63u) << 10u);
+    let packed_light = select(cube_light, light & 65535u, rect);
     let g = (lo.y >> (8u * corner)) & 255u;
     let t = lo.x;
     // Corners 1 to 3's own alpha (`packed::ALPHA_STEP` times the code; 0: word 0's).
@@ -542,9 +567,12 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
         code = (hi.y >> 27u) & 7u;
     }
     let alpha = select((code * 51u) << 24u, t & 0xff000000u, code == 0u);
-    let color = (g * ((t >> 16u) & 255u) / 255u) | ((g * ((t >> 8u) & 255u) / 255u) << 8u)
-        | ((g * (t & 255u) / 255u) << 16u) | alpha;
-    return ArenaCorner(bitcast<vec3<u32>>(vec3<f32>(pos)),
+    let tinted = mul_div_255(g, (t >> 16u) & 255u)
+        | (mul_div_255(g, (t >> 8u) & 255u) << 8u)
+        | (mul_div_255(g, t & 255u) << 16u)
+        | alpha;
+    let color = select(tinted, t, rect);
+    return ArenaCorner(bitcast<vec3<u32>>(pos),
         vec3((u << 10u) | (v << 26u), (hi.x & 0xffffu) | (packed_light << 16u), color));
 }
 // `lod::packed::Face::vertices`: corner `corner` of the far record whose words are lo (0 to
@@ -580,7 +608,7 @@ fn far_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     // Word 1 is the layer with the light, word 0 the colour, as a vertex holds them.
     return ArenaCorner(bitcast<vec3<u32>>(pos), vec3(uv.x | (uv.y << 16u), lo.y, lo.x));
 }
-// A solid draw's vertex `vertex`, and the slot its block is found by (`block_slots`, 256
+// A solid draw's vertex `vertex`, and the slot its block is found by (`block_slots`, 64
 // slots a block): the vertex's own, or its quad's record's. `packed`: it has a record.
 struct SectionCorner {
     c: ArenaCorner,
@@ -625,11 +653,23 @@ fn unorm8x4(c: u32) -> vec4<f32> {
 fn corner_layer(c: ArenaCorner) -> u32 {
     return c.r.y & 0xffffu;
 }
+// A corner's inputs as `TERRAIN_ATTRIBUTES` name them; a shader pack's material and shadow
+// pass read their solid corners through this too (gfx/native_material.rs's `SECTION_CORNER`).
+struct CornerInputs {
+    position: vec3<f32>,
+    uv: vec2<u32>,
+    layer: u32,
+    color: vec4<f32>,
+    light: vec2<u32>,
+}
+fn corner_inputs(c: ArenaCorner) -> CornerInputs {
+    return CornerInputs(bitcast<vec3<f32>>(c.p), vec2(c.r.x & 0xffffu, c.r.x >> 16u),
+        corner_layer(c), unorm8x4(c.r.z), vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u));
+}
 fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
-    let uv = vec2(c.r.x & 0xffffu, c.r.x >> 16u);
-    let light = vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u);
-    return terrain_vertex(bitcast<vec3<f32>>(c.p), terrain_uv(uv, origin.w), corner_layer(c),
-        unorm8x4(c.r.z), light, origin.xyz, origin.w);
+    let i = corner_inputs(c);
+    return terrain_vertex(i.position, terrain_uv(i.uv, origin.w), i.layer, i.color, i.light,
+        origin.xyz, origin.w);
 }
 @vertex fn vs_section(@builtin(vertex_index) vertex: u32,
     @location(5) origin: vec4<f32>) -> TerrainWire {
@@ -649,45 +689,26 @@ fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
 }
 @vertex fn vs_section_flat(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
-    let origin = slot_origins[block_slots.w[s.slot >> 8u]];
+    let origin = slot_origins[block_slots.w[s.slot >> 6u]];
     return to_wire(corner_vertex(s.c, origin));
 }
 @vertex fn vs_section_flat_opaque(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
-    let origin = slot_origins[block_slots.w[s.slot >> 8u]];
+    let origin = slot_origins[block_slots.w[s.slot >> 6u]];
     if !opaque_quad(corner_layer(s.c), origin.w) { return to_wire(left_out()); }
     return to_wire(corner_vertex(s.c, origin));
 }
 @vertex fn vs_section_flat_cutout(@builtin(vertex_index) vertex: u32) -> TerrainWire {
     let s = section_corner(vertex);
-    let origin = slot_origins[block_slots.w[s.slot >> 8u]];
+    let origin = slot_origins[block_slots.w[s.slot >> 6u]];
     if opaque_quad(corner_layer(s.c), origin.w) { return to_wire(left_out()); }
     return to_wire(corner_vertex(s.c, origin));
 }
-// HDR lighting: how far a surface's light carries it above paper white, 0 to 1. Only the
-// strongest light does, so dark stays as dark as in SDR; sky light by how the face meets the sun.
-fn hdr_scene(block: f32, sky: f32, facing: f32) -> f32 {
-    let b = smoothstep(11.0, 15.0, block);
-    let s = smoothstep(11.0, 15.0, sky) * globals.hdr_light.x * facing;
-    return max(b, s);
-}
-// The frame's alpha for it, between 1 (none) and the light sources' marks below 0.75.
-fn hdr_scene_alpha(scene: f32) -> f32 {
-    return 1.0 - 0.24 * scene;
-}
-// The face's normal, from the fragment's derivatives, for how it faces the sun.
-var<private> hdr_normal: vec3<f32>;
-fn hdr_facing() -> f32 {
-    return mix(0.45, 1.0, max(dot(hdr_normal, globals.sun.xyz), 0.0));
-}
 fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
     light: vec2<u32>, origin: vec3<f32>, w: f32) -> TerrainOut {
-    // [world warp vertex]
-    // (a world warp's pipelines put the point through the mod's `world_warp`: gfx/world_warp.rs)
     let pos = position + origin;
-    // [end world warp vertex]
     var out: TerrainOut;
-    out.clip = fade_depth(globals.view_proj * vec4(pos, 1.0), w);
+    out.clip = fade_depth(globals.view_proj * vec4(world_warp_point(pos), 1.0), w);
     out.local = position;
     out.uv = uv;
     out.layer = layer;
@@ -706,20 +727,23 @@ fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f3
     }
     let block = max(f32(light.y), dynamic_block_light(pos));
     out.color = vec4(color.rgb, 1.0) * sample_lightmap(f32(light.x) / 16.0, block / 16.0);
-    out.scene = vec2(block / 16.0, f32(light.x) / 16.0);
     if globals.colored_count.x > 0u {
         out.color = vec4(min(out.color.rgb + color.rgb * native_colored_light(pos), vec3(1.0)), out.color.a);
     }
-    out.emission = 15u - (u32(round(color.a * 255.0)) & 15u);
+    out.emission = 7u - (u32(round(color.a * 255.0)) & 7u);
     out.height = pos.y;
-    out.spherical = length(pos);
-    out.cylindrical = max(length(pos.xz), abs(pos.y));
+    let eye = pos - globals.view_origin.xyz;
+    out.spherical = length(eye);
+    out.cylindrical = max(length(eye.xz), abs(eye.y));
     out.fade = fade_code(w);
     const CHUNK_FULLY_VISIBLE_RANGE: f32 = 16.0;
-    out.visibility = mix(1.0, instance_visibility(w),
-        clamp((length(pos) - CHUNK_FULLY_VISIBLE_RANGE) / CHUNK_FULLY_VISIBLE_RANGE, 0.0, 1.0));
-    // [world warp out]
-    // [end world warp out]
+    let vis = instance_visibility(w);
+    if vis < 1.0 {
+        out.visibility = mix(1.0, vis,
+            clamp((length(pos) - CHUNK_FULLY_VISIBLE_RANGE) / CHUNK_FULLY_VISIBLE_RANGE, 0.0, 1.0));
+    } else {
+        out.visibility = 1.0;
+    }
     return out;
 }
 fn linear_fog(d: f32, start: f32, end: f32) -> f32 {
@@ -732,34 +756,40 @@ fn apply_fog(color: vec4<f32>, spherical: f32, cylindrical: f32) -> vec4<f32> {
                 linear_fog(cylindrical, globals.fog.z, globals.fog.w));
     return vec4(mix(color.rgb, globals.fog_color.rgb, f * globals.fog_color.a), color.a);
 }
-// hdr.wgsl's brightness: the mean of luminance and the brightest channel, in
-// linear light.
-fn brightness(c: vec3<f32>) -> f32 {
-    let l = pow(max(c, vec3(0.0)), vec3(2.2));
-    return 0.5 * (dot(l, vec3(0.2126, 0.7152, 0.0722)) + max(l.r, max(l.g, l.b)));
-}
-// HDR output's mark (hdr.wgsl): the frame's alpha below 0.75, a band of 0.175 per
-// tier (1 low .. 4 very bright, from 0.525 down to 0) and in it how much the pixel
-// lifts, from its own brightness `y` before lighting through the tier's window.
-fn hdr_mark(tier: u32, y: f32) -> f32 {
-    let t = clamp(tier, 1u, 4u) - 1u;
-    let lift = smoothstep(globals.hdr_windows[0][t], globals.hdr_windows[1][t], y);
-    return 0.175 * f32(3u - t) + 0.165 * (1.0 - lift);
-}
 @fragment fn fs_solid(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
     return solid_color(in);
 }
+// Shader alpha-to-coverage leaves colour alpha available for HDR's light codes.
+// Smooth the cutout threshold over its pixel footprint, then retain 0..4 samples.
+fn cutout_coverage(alpha: f32, opaque: bool) -> u32 {
+    let width = max(fwidth(alpha), 0.0001);
+    let coverage = clamp((alpha - 0.5) / width + 0.5, 0.0, 1.0);
+    // Masks 0, 1, 5, 13, 15 in four bits each, without a dynamically indexed private
+    // constant array (some Adreno Vulkan compilers cannot link those; see `faded`).
+    let mask = (0xfd510u >> (u32(round(coverage * 4.0)) * 4u)) & 15u;
+    return select(mask, 15u, opaque);
+}
+struct TerrainMsaa {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) coverage: u32,
+}
+// 4x MSAA's solid terrain (gfx/msaa.rs): `solid_color` with its cutout as sample coverage.
+@fragment fn fs_solid_msaa(wire: TerrainWire) -> TerrainMsaa {
+    let in = from_wire(wire);
+    let s = solid_uncut(in);
+    let mask = cutout_coverage(s.color.a, (in.layer & 0x8000u) != 0u);
+    return TerrainMsaa(solid_finish(in, s.texel, s.color, s.du, s.dv), mask);
+}
 // `fs_solid` for the opaque pass (`opaque_quad`): no fade, no cutout, no discard.
 @fragment fn fs_opaque(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
-    if HDR_LIGHTING && globals.hdr_light.z != 0.0 {
-        hdr_normal = normalize(cross(dpdy(in.local), dpdx(in.local)));
-    }
-    let texel = sprite(in.uv, in.layer & 0x7fffu);
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let texel = sprite_at(in.uv, in.layer & 0x7fffu, du, dv);
     var color = texel * in.color;
     color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, in.visibility);
-    return solid_finish(in, texel, color);
+    return solid_finish(in, texel, color, du, dv);
 }
 // The water mirror (gfx.rs's reflection pass): what lies below the water plane
 // (`fog_ends.w`, camera-relative) would show above it in the mirror, so it is cut away.
@@ -769,64 +799,78 @@ fn hdr_mark(tier: u32, y: f32) -> f32 {
     return solid_color(in);
 }
 fn solid_color(in: TerrainOut) -> vec4<f32> {
+    let s = solid_uncut(in);
+    // Bit 15 of the layer marks opaque leaves (forceOpaque): no alpha cutout.
+    if s.color.a < 0.5 && (in.layer & 0x8000u) == 0u { discard; }
+    return solid_finish(in, s.texel, s.color, s.du, s.dv);
+}
+// A solid pixel's sprite texel, colour and UV screen gradients before its cutout, which
+// `solid_color` discards below half alpha and `fs_solid_msaa` turns into coverage.
+struct SolidUncut {
+    texel: vec4<f32>,
+    color: vec4<f32>,
+    du: vec2<f32>,
+    dv: vec2<f32>,
+}
+fn solid_uncut(in: TerrainOut) -> SolidUncut {
     let dx = dpdx(in.local);
     let dy = dpdy(in.local);
-    if HDR_LIGHTING && globals.hdr_light.z != 0.0 {
-        hdr_normal = normalize(cross(dy, dx));
-    }
     if faded(in.fade, in.local, dx, dy) { discard; }
-    // Bit 15 of the layer marks opaque leaves (forceOpaque): no alpha cutout.
-    let texel = sprite(in.uv, in.layer & 0x7fffu);
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let texel = sprite_at(in.uv, in.layer & 0x7fffu, du, dv);
     var color = texel * in.color;
     // terrain.fsh: the fade-in mixes toward the fog colour.
     color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, in.visibility);
-    if color.a < 0.5 && (in.layer & 0x8000u) == 0u { discard; }
-    return solid_finish(in, texel, color);
+    return SolidUncut(texel, color, du, dv);
 }
 // The rest of a solid pixel's colour once it is kept: emission and fog.
-fn solid_finish(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>) -> vec4<f32> {
-    return solid_light(solid_finish_at(in, texel, color, dpdx(in.uv), dpdy(in.uv)));
+fn solid_finish(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>, du: vec2<f32>,
+                dv: vec2<f32>) -> vec4<f32> {
+    return solid_light(solid_finish_at(in, texel, color, du, dv));
 }
-// A finished solid pixel as the frame keeps it: on the float frame its colour, alpha 1, lit by
-// HDR's gain where it applies (`hdr_light.w`); else its mark in alpha.
+// A finished solid pixel (its colour, and its mark in `finished.a`) as the frame keeps it:
+// opaque, and on the float frame lit by HDR's gain where it applies (`hdr_light.w`).
 fn solid_light(finished: vec4<f32>) -> vec4<f32> {
     if HDR_WRITE_LIGHT {
         if globals.hdr_light.w != 0.0 {
-            return vec4(hdr_written(finished.rgb, finished.a, globals.hdr_settings, globals.hdr_gains), 1.0);
+            return vec4(hdr_written(finished.rgb, finished.a, globals.hdr_settings), 1.0);
         }
         return frame_stored(vec4(finished.rgb, 1.0));
     }
-    return finished;
+    return vec4(finished.rgb, 1.0);
 }
 // `solid_finish` with the UV's screen gradients given (`sprite_at`).
 fn solid_finish_at(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>, du: vec2<f32>,
                    dv: vec2<f32>) -> vec4<f32> {
-    // Below 0.75, alpha tells HDR output (hdr.wgsl) a light source's pixel
-    // shines, at which tier (mesher::hdr_tier) and how much (hdr_mark), by the
-    // texel's own brightness, so its light level and face shading don't change
-    // it. Only pixels as bright as their sprite's threshold may: its bright
-    // parts, or all of it. Nothing else reads the frame's alpha.
-    // Fog turns a far surface into the fog's colour: it takes the fog's light with it, or a
-    // fully fogged mountain would stand out from the fog behind it.
-    // Without HDR output nothing reads the alpha, so its lighting is not worked out.
+    // The mark, in the result's alpha for `solid_light`: below 0.75 a light source's pixel
+    // shines, at which tier (mesher::hdr_tier) and how much (hdr_mark), by the texel's own
+    // brightness, so its light level and face shading don't change it. Only pixels as bright
+    // as their sprite's threshold may: its bright parts, or all of it; everything else stays
+    // unmarked (1). Only the float frame's gain reads it (`solid_light`), so no mark is worked
+    // out without it.
     var emissive = 1.0;
-    if HDR_LIGHTING && globals.hdr_light.z != 0.0 {
-        let fogged = max(linear_fog(in.spherical, globals.fog.x, globals.fog.y),
-            linear_fog(in.cylindrical, globals.fog.z, globals.fog.w)) * globals.fog_color.a;
-        emissive = hdr_scene_alpha(mix(hdr_scene(in.scene.x, in.scene.y, hdr_facing()),
-            globals.hdr_light.y, fogged));
-        if in.emission > 0u {
-            // A light source's own face shines as one or stays as drawn, without the lighting.
-            emissive = 1.0;
-            let whole = in.emission > 4u;
-            let tier = select(in.emission, in.emission - 4u, whole);
-            let l = in.layer & 0x7fffu;
-            let t = textureLoad(emission_thresholds, vec2(i32(l % SPRITE_SPLIT), i32(l / SPRITE_SPLIT)), 0);
-            let y = brightness(texel.rgb);
-            // All over means all over: the sprite's range is one frame's, and an animated sprite's
-            // other frames dip below it. Fog hides a light source as it hides everything else.
-            if whole || y >= t.r {
-                emissive = hdr_mark(tier, y * (1.0 - fogged));
+    var lit = color.rgb;
+    if HDR_LIGHTING && HDR_WRITE_LIGHT && globals.hdr_light.w != 0.0 && in.emission > 0u {
+        let whole = in.emission > 4u;
+        let tier = select(in.emission, in.emission - 4u, whole);
+        let l = in.layer & 0x7fffu;
+        let t = textureLoad(emission_thresholds, vec2(i32(l % SPRITE_SPLIT), i32(l / SPRITE_SPLIT)), 0);
+        let y = brightness(texel.rgb);
+        // All over means all over: the sprite's range is one frame's, and an animated sprite's
+        // other frames dip below it. Fog hides a light source as it hides everything else.
+        if whole || y >= t.r {
+            let fogged = max(linear_fog(in.spherical, globals.fog.x, globals.fog.y),
+                linear_fog(in.cylindrical, globals.fog.z, globals.fog.w)) * globals.fog_color.a;
+            emissive = hdr_mark(tier, y * (1.0 - fogged));
+            if globals.hdr_settings.z > 0.5 {
+                // Where the world shows lifted (hdr_written): the pixel's light
+                // leaves its face's shading and its light level behind as it lifts (hdr_unshade),
+                // down to the lightmap at full light, under the section's fade-in as before.
+                let full = sample_lightmap(15.0, 15.0).rgb;
+                let unshade = hdr_unshade(in.color.rgb, hdr_lift(tier, y * (1.0 - fogged)),
+                    max(full.r, max(full.g, full.b)));
+                lit += (unshade - 1.0) * (lit - globals.fog_color.rgb * (1.0 - in.visibility));
             }
         }
     }
@@ -836,32 +880,19 @@ fn solid_finish_at(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>, du: vec2<
         if (in.emissive_layer & 0x80000000u) != 0u {
             mask.a = select(0.0, 1.0, mask.a >= 0.1);
         }
-        return apply_fog(vec4(mix(color.rgb, mask.rgb, mask.a), mix(emissive, hdr_mark(3u, 1.0), mask.a)), in.spherical, in.cylindrical);
+        var emissive_mark = 1.0;
+        if HDR_WRITE_LIGHT {
+            emissive_mark = hdr_mark(3u, 1.0);
+        }
+        return apply_fog(vec4(mix(lit, mask.rgb, mask.a), mix(emissive, emissive_mark, mask.a)), in.spherical, in.cylindrical);
     }
-    return apply_fog(vec4(color.rgb, emissive), in.spherical, in.cylindrical);
-}
-// HDR lighting on what's mostly opaque among translucent faces (water), drawn again after
-// them with only alpha written: `fs_translucent` blends its alpha as coverage, so a lake's
-// value would be diluted. Clear glass leaves what's behind it, light sources included, alone.
-@fragment fn fs_translucent_mark(wire: TerrainWire) -> @location(0) vec4<f32> {
-    let in = from_wire(wire);
-    let dx = dpdx(in.local);
-    let dy = dpdy(in.local);
-    hdr_normal = normalize(cross(dy, dx));
-    if sprite(in.uv, in.layer & 0x7fffu).a < 0.6 { discard; }
-    let fogged = max(linear_fog(in.spherical, globals.fog.x, globals.fog.y),
-        linear_fog(in.cylindrical, globals.fog.z, globals.fog.w)) * globals.fog_color.a;
-    let scene = mix(hdr_scene(in.scene.x, in.scene.y, hdr_facing()), globals.hdr_light.y, fogged);
-    return vec4(0.0, 0.0, 0.0, hdr_scene_alpha(scene));
+    return apply_fog(vec4(lit, emissive), in.spherical, in.cylindrical);
 }
 // Water, glass and other see-through faces draw whole as they fade in, the
 // layer drawn first in front (gfx.rs's water tiers): dithered, the faded-out
 // pixels showed the layer behind through the one in front, twice the water.
 @fragment fn fs_translucent(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
-    if HDR_WRITE_LIGHT && globals.hdr_light.w != 0.0 {
-        hdr_normal = normalize(cross(dpdy(in.local), dpdx(in.local)));
-    }
     let texel = sprite(in.uv, in.layer & 0x7fffu);
     var color = texel * in.color;
     color = mix(globals.fog_color * vec4(1.0, 1.0, 1.0, color.a), color, in.visibility);
@@ -869,12 +900,7 @@ fn solid_finish_at(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>, du: vec2<
     let finished = apply_fog(color, in.spherical, in.cylindrical);
     if HDR_WRITE_LIGHT && globals.hdr_light.w != 0.0 {
         // The surface's own light, whatever its texel's alpha: what is behind it is light already.
-        // (The marked frame keeps one mark a pixel, so there `fs_translucent_mark` skips clear
-        // texels to leave what is behind them its own.)
-        let fogged = max(linear_fog(in.spherical, globals.fog.x, globals.fog.y),
-            linear_fog(in.cylindrical, globals.fog.z, globals.fog.w)) * globals.fog_color.a;
-        let mark = hdr_scene_alpha(mix(hdr_scene(in.scene.x, in.scene.y, hdr_facing()), globals.hdr_light.y, fogged));
-        return vec4(hdr_written(finished.rgb, mark, globals.hdr_settings, globals.hdr_gains), finished.a);
+        return vec4(hdr_written(finished.rgb, 1.0, globals.hdr_settings), finished.a);
     }
     return frame_stored(finished);
 }
@@ -897,13 +923,13 @@ struct NativeFluidOut {
     if globals.colored_count.x > 0u {
         lit = vec4(min(lit.rgb + color.rgb * native_colored_light(position), vec3(1.0)), lit.a);
     }
-    return NativeFluidOut(globals.view_proj * vec4(position, 1.0), uv, lit, u32(sprite.x),
+    return NativeFluidOut(globals.view_proj * vec4(world_warp_point(position), 1.0), uv, lit, u32(sprite.x),
         length(position), max(length(position.xz), abs(position.y)));
 }
 @fragment fn fs_native_fluid(in: NativeFluidOut) -> @location(0) vec4<f32> {
     // The source translucent shader has no alpha discard; transparent texels write depth too.
     let color = sprite_grad(in.uv, in.sprite, dpdx(in.uv), dpdy(in.uv)) * in.color;
-    return apply_fog(color, in.spherical, in.cylindrical);
+    return frame_stored(apply_fog(color, in.spherical, in.cylindrical));
 }
 
 // Native terrain models retain floating-point transformed normals. Fullbright still receives
@@ -911,6 +937,7 @@ struct NativeFluidOut {
 // Diffuse/normal policy: Flywheel 1.0.6, copyright2021-2024 Jozufozu (MIT);
 // full permission/warranty notice in THIRD_PARTY_NOTICES.md.
 override NATIVE_MODEL_ALPHA_CUTOFF: f32 = 0.0;
+override NATIVE_MODEL_TRANSLUCENT: bool = false;
 struct NativeModelOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -919,18 +946,24 @@ struct NativeModelOut {
     @location(3) spherical: f32,
     @location(4) cylindrical: f32,
     @location(5) normal: vec3<f32>,
+    @location(6) flash: vec3<f32>,
 }
 @vertex fn vs_native_model(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>,
     @location(5) normal_z: u32, @location(6) normal_xy: vec2<f32>) -> NativeModelOut {
     let block = max(f32(light.y), dynamic_block_light(position));
-    var lit = color * sample_lightmap(f32(light.x) / 16.0, block / 16.0);
+    let lighting = sample_lightmap(f32(light.x) / 16.0, block / 16.0);
+    var lit = color * lighting;
     if globals.colored_count.x > 0u {
         lit = vec4(min(lit.rgb + color.rgb * native_colored_light(position), vec3(1.0)), lit.a);
     }
-    return NativeModelOut(globals.view_proj * vec4(position, 1.0), uv, lit, layer >> 16u,
+    // Light's two high bytes carry the overlay strength and red/white selector.
+    let amount = f32(light.z) / 255.0;
+    let flash = select(vec3(1.0, 0.0, 0.0), vec3(1.0), light.w != 0u);
+    return NativeModelOut(globals.view_proj * vec4(world_warp_point(position), 1.0), uv,
+        vec4(lit.rgb * (1.0 - amount), lit.a), layer >> 16u,
         length(position), max(length(position.xz), abs(position.y)),
-        vec3(normal_xy, bitcast<f32>(normal_z)));
+        vec3(normal_xy, bitcast<f32>(normal_z)), flash * amount * lighting.rgb);
 }
 @fragment fn fs_native_model(in: NativeModelOut) -> @location(0) vec4<f32> {
     var color = sprite_grad(in.uv, in.sprite, dpdx(in.uv), dpdy(in.uv)) * in.color;
@@ -942,8 +975,10 @@ struct NativeModelOut {
             + max(0.0, dot(light1, in.normal))) * 0.6 + 0.4);
         color = vec4(color.rgb * shade, color.a);
     }
+    color = vec4(color.rgb + in.flash, color.a);
     let finished = apply_fog(color, in.spherical, in.cylindrical);
-    return vec4(finished.rgb, select(finished.a, 1.0, HDR_WRITE_LIGHT));
+    let alpha = select(finished.a, 1.0, HDR_WRITE_LIGHT && !NATIVE_MODEL_TRANSLUCENT);
+    return frame_stored(vec4(finished.rgb, alpha));
 }
 
 // Sky (SkyRenderer): the 10-vertex sky disc fan at y = 16 (radius 512) in
@@ -1076,18 +1111,17 @@ fn sky_along_ray_base(d: vec3<f32>) -> vec3<f32> {
     }
     return color;
 }
+// The sky stays at its SDR light, unmarked.
 fn sky_finished(color: vec3<f32>) -> vec4<f32> {
-    let mark = 1.0 - 0.24 * globals.hdr_light.y;
     if HDR_WRITE_LIGHT {
         if globals.hdr_light.w != 0.0 {
-            return vec4(hdr_written(color, mark, globals.hdr_settings, globals.hdr_gains), 1.0);
+            return vec4(hdr_written(color, 1.0, globals.hdr_settings), 1.0);
         }
         return frame_stored(vec4(color, 1.0));
     }
-    return vec4(color, mark);
+    return vec4(color, 1.0);
 }
 @fragment fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-    // `hdr_scene_alpha`, spelled out: this part of the file also goes into shader packs' skies.
     return sky_finished(sky_along_ray(view_ray(in.ndc)));
 }
 @fragment fn fs_sky_base(in: SkyOut) -> @location(0) vec4<f32> {
@@ -1102,6 +1136,11 @@ struct SunriseOut {
 }
 @vertex fn vs_sunrise(@location(0) clip: vec4<f32>, @location(1) weight: f32) -> SunriseOut {
     return SunriseOut(clip, weight);
+}
+// The sunrise fan drawn after solid terrain: pinned to the reversed-Z far plane (`z = 0.0`) so
+// `CompareFunction::Equal` draws only on pixels untouched by opaque geometry.
+@vertex fn vs_sunrise_depth(@location(0) clip: vec4<f32>, @location(1) weight: f32) -> SunriseOut {
+    return SunriseOut(vec4(clip.xy, 0.0, clip.w), weight);
 }
 @fragment fn fs_sunrise(in: SunriseOut) -> @location(0) vec4<f32> {
     return vec4(sky_finished(globals.sunrise.rgb).rgb, in.weight * globals.sunrise.a);
@@ -1123,8 +1162,10 @@ fn outline_clip(vertex: u32, start: vec3<f32>, end: vec3<f32>, width: f32) -> ve
     let position = select(start, end, vertex >= 2u);
     let normal = normalize(end - start);
     let view_shrink = 1.0 - 1.0 / 256.0;
-    let line_start = globals.view_proj * vec4((position * globals.outline_params.w) * view_shrink, 1.0);
-    let line_end = globals.view_proj * vec4(((position + normal) * globals.outline_params.w) * view_shrink, 1.0);
+    let line_start = globals.view_proj
+        * vec4(world_warp_point(position * globals.outline_params.w) * view_shrink, 1.0);
+    let line_end = globals.view_proj
+        * vec4(world_warp_point((position + normal) * globals.outline_params.w) * view_shrink, 1.0);
     let ndc1 = line_start.xyz / line_start.w;
     let ndc2 = line_end.xyz / line_end.w;
     let screen = globals.outline_params.xy;
@@ -1168,8 +1209,8 @@ struct DebugLineOut {
     @location(2) argb: vec4<f32>, @location(3) width: f32) -> DebugLineOut {
     let position = select(start, end, vertex >= 2u);
     let view_shrink = 1.0 - 1.0 / 256.0;
-    let line_start = globals.view_proj * vec4(position * view_shrink, 1.0);
-    let line_end = globals.view_proj * vec4((position + (end - start)) * view_shrink, 1.0);
+    let line_start = globals.view_proj * vec4(world_warp_point(position) * view_shrink, 1.0);
+    let line_end = globals.view_proj * vec4(world_warp_point(position + (end - start)) * view_shrink, 1.0);
     let ndc1 = line_start.xyz / line_start.w;
     let ndc2 = line_end.xyz / line_end.w;
     let screen = globals.outline_params.xy;

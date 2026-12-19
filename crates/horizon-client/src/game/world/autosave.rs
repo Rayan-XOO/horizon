@@ -1,0 +1,484 @@
+//! The world's save on a timer (`MinecraftServer.computeNextAutosaveInterval`,
+//! `onTickRateChanged`), the players' autosaves, and the world's metadata (level.dat).
+use super::*;
+
+impl Game<'_> {
+    /// Whether no entity pass of this game's is outstanding, so a snapshot of its entities misses none: those
+    /// taken in the scope this thread is in ([`PassOwner`](horizon_client::join_seq::visibility::PassOwner): a
+    /// region's thread counts its game's own), or the server's own outside every region's, which with regions off
+    /// are all of them.
+    pub(super) fn admit_entity_save() -> Result<()> {
+        let (outstanding, sites) = horizon_client::join_seq::visibility::pass_report_here();
+        if outstanding != 0 {
+            // Which ones, when HORIZON_TRACE_PASSES is set (the place and thread that took each).
+            let sites = if sites.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", sites.join("; "))
+            };
+            return Err(format!("entity pass is lifted ({outstanding} outstanding{sites})").into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_game(&mut self) -> Result<()> {
+        self.save_game_with(true)
+    }
+
+    /// `MinecraftServer.computeNextAutosaveInterval`: three hundred seconds
+    /// of ticks at the rate the server runs at now - its measured rate while
+    /// a `/tick sprint` runs - never fewer than a hundred.
+    pub(super) fn next_autosave_interval(&self) -> i64 {
+        let rate = if self.clock.sprinting() {
+            1.0e9 / (self.clock.average_nanos() + 1) as f32
+        } else {
+            self.clock.rate()
+        };
+        autosave_interval(rate)
+    }
+
+    /// `MinecraftServer.onTickRateChanged`: mods hear of it, then a rate that
+    /// asks for a shorter wait than the one already running shortens it.
+    pub(super) fn on_tick_rate_changed(&mut self) {
+        self.native_server_tick_rate_changed();
+        let interval = self.next_autosave_interval();
+        if interval < self.ticks_until_autosave {
+            self.ticks_until_autosave = interval;
+        }
+    }
+
+    pub(super) fn finish_player_autosaves(&mut self, wait: bool) -> Result<bool> {
+        let saved = self.player_autosaves.completed(wait);
+        if !saved.is_empty() {
+            let directory = horizon_client::lan::playerdata::directory(&self.world_root);
+            for player in saved {
+                self.native_player_save_to_file(player.uuid, &player.name, &directory);
+            }
+        }
+        self.player_autosaves.writes_finished()
+    }
+
+    /// `wait` makes this save synchronous: `level.dat` is written here, and a pending autosave
+    /// write of it is waited for. The autosave queues the tag its tick built and lets the
+    /// metadata writer put the file in place.
+    pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
+        self.save.check_storage()?;
+        // An earlier autosave's `level.dat` may still be in flight: it goes before this
+        // tick's, so the tag built below and any synchronous write cannot be overtaken.
+        // An earlier failure is logged rather than blocking this newer save from replacing it.
+        if let Err(error) = self.world_writes.flush() {
+            log::warn!(
+                "Horizon: an earlier autosave's level.dat did not reach the disk: {error}"
+            );
+        }
+        self.save_maps();
+        self.save_random_sequences();
+        self.save_fight();
+        self.save_wandering_trader();
+        self.save_portal_arrivals();
+        if !self.keep_owner_files {
+            self.save_stats();
+            self.save_advancements();
+        }
+        self.save_scoreboard();
+        self.save_bossbars();
+        self.save_schedule();
+        self.save_warden_tracker();
+        self.sync_level();
+        // Level::write can synchronously replace the integrated owner file.
+        let _ = self.finish_player_autosaves(true);
+        // A stop's player phase saved the owner before the world, or could not
+        // (`save_leaving_guests`): level.dat keeps that, and no player file follows it. An
+        // owner a panic displaced is unplaced, which `store_owner` skips, and `keep_owner_files`
+        // keeps their files.
+        let owner_saved = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.owner.as_ref())
+            .is_some_and(|o| self.stop_save(o.uuid) != super::lan::StopSave::Unsaved);
+        let stored_owner = if owner_saved {
+            None
+        } else {
+            self.store_owner()
+        };
+        if self.keep_owner_files || owner_saved {
+            // Crash teardown: `sync_level` filled the player from whatever is in place, not
+            // from the owner's last consistent state.
+            self.level.write_keeping_player(&self.world_root)?;
+            self.world_writes.clear_error();
+            self.drop_legacy_pack_selection();
+        } else if wait {
+            write_level_for_role(
+                &mut self.level,
+                &self.world_root,
+                self.options.execution_role,
+            )?;
+            self.world_writes.clear_error();
+            self.drop_legacy_pack_selection();
+        } else {
+            let mut dat = build_level_for_role(
+                &mut self.level,
+                &self.world_root,
+                self.options.execution_role,
+            )?;
+            if let Some(path) = self.legacy_pack_selection_to_drop() {
+                dat = dat.remove_after_write(path);
+            }
+            self.world_writes.write(dat)?;
+        }
+        // PlayerEvent.SaveToFile for the owner, once level.dat is written.
+        if let Some((uuid, name)) = stored_owner {
+            let directory = horizon_client::lan::playerdata::directory(&self.world_root);
+            self.native_player_save_to_file(uuid, &name, &directory);
+        }
+        // PlayerList.saveAll: every placed player saves with the server, to
+        // their own file (`PlayerDataStorage.save`); the owner is also in the
+        // file level.dat names, which is the one it loads from
+        // (`playerdata::load_owner`).
+        // A stop saved its players before the world and writes none after it.
+        if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
+            && self.stop_players.is_none()
+            && let Some(host) = self.lan.as_mut()
+        {
+            // The vehicle tree goes into a player's file when they leave
+            // (`take_parent_vehicle`); here it stays in the chunk saves.
+            use horizon_core::provenance::{Pass, Place};
+            let tick = host.hub.ticks;
+            let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+            let (guests, mut provenance) = host.hub.provenance_parts();
+            // With provenance the files are written to the disk all at once below, and each seal
+            // observed once its file is there: the same view, in the same tick.
+            let mut sealed = Vec::new();
+            guests.update_all(|g| {
+                if g.placed && g.participates_in_player_simulation() {
+                    // Read-only fixture input, correlated with the real save receipt.
+                    // Keep this identical on the untouched/fixed selector builds.
+                    if std::env::var_os("HORIZON_DEV_ADVANCEMENT_SELECTOR_AUDIT").is_some() {
+                        eprintln!(
+                            "advancement selector model raw: {}",
+                            serde_json::json!({"conn":g.conn,"name":g.name,
+                                "uuid":horizon_protocol::crypto::uuid_string(g.uuid),
+                                "game_time":self.world.game_time,
+                                "progress":g.advancements.to_json(&self.adv.tree, horizon_world::DATA_VERSION)})
+                        );
+                    }
+                    if let Some(provenance) = provenance.as_deref_mut() {
+                        let mut view = provenance.census_view(&max_stack);
+                        view.player(g, true, false);
+                        view.saved_vehicle(g);
+                        sealed.push((g.conn, view.finish()));
+                    } else {
+                        self.player_autosaves.enqueue(g, &self.world_root);
+                    }
+                }
+            });
+            if let Some(provenance) = provenance {
+                let players: Vec<_> = (sealed.into_iter())
+                    .filter_map(|(conn, held)| {
+                        guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
+                    })
+                    .collect();
+                self.player_autosaves
+                    .save_disk_sealed(players, &self.world_root, |player, held| {
+                        provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
+                    },
+                );
+            }
+        }
+        // `PlayerList.saveAll` saves every player's statistics and
+        // advancements on either server kind: an integrated server's LAN
+        // guests are written here too, not only when they leave
+        // (`save_guest_records`). The owner's own records went above
+        // (`save_stats`/`save_advancements`) and are skipped below.
+        if self.options.execution_role.is_logical_server()
+            && let Some(host) = self.lan.as_ref()
+        {
+            self.save_connected_guest_statistics(host);
+            for guest in host.hub.guests.iter() {
+                if host
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.uuid == guest.uuid)
+                    || !host.play.contains_key(&guest.conn)
+                {
+                    continue;
+                }
+                self.save_guest_advancements(host, guest);
+            }
+        }
+        self.save_world_state();
+        self.message = Some(("Saved the game".into(), Instant::now()));
+        Ok(())
+    }
+
+    /// The autosave doesn't `wait` for the chunks to be on disk: every
+    /// generated chunk is saved, hundreds at a time, encoded and written on
+    /// the region writer meanwhile.
+    pub(super) fn save_game_with(&mut self, wait: bool) -> Result<()> {
+        self.save_game_inner(wait, false)
+    }
+
+    fn save_game_inner(&mut self, wait: bool, terminal_shutdown: bool) -> Result<()> {
+        if self.remote.is_some() {
+            return Ok(());
+        }
+        self.admit_level_save()?;
+        // `DedicatedServer.saveAllChunks` tells the management protocol's clients when a save starts and when
+        // it ends without failing, for every save: the command, the autosave, the pause.
+        let dedicated = self.is_dedicated_server();
+        if dedicated {
+            dedicated::events::record_server("saving", serde_json::json!({}));
+        }
+        self.native_world_save_start(wait);
+        // The chunk bytes are written first, as vanilla does. Keep their ledger seals pending
+        // until save_game_metadata has durably written the matching player files, so a crash in
+        // between cannot make an older player file look authoritative without an alert.
+        let mut limbo_error = None;
+        if let Err(error) =
+            self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
+        {
+            if error.is::<super::persist::LimboEntityReadError>() {
+                limbo_error = Some(error);
+            } else {
+                return Err(error);
+            }
+        }
+        if let Err(error) =
+            self.save_parked_levels_inner(wait, false, false, terminal_shutdown)
+        {
+            if error.is::<super::persist::LimboEntityReadError>() {
+                if limbo_error.is_none() {
+                    limbo_error = Some(error);
+                }
+            } else {
+                return Err(error);
+            }
+        }
+        // Only after all server-side level writes succeed (or report only protected unreadable
+        // limbo chunks), advance the save round once and post it to every active resident region
+        // so regions can save in parallel with metadata/players.
+        let region_round = if self.has_active_resident_regions() {
+            let round = self.ask_regions_to_save(wait);
+            self.dispatch_region_save_ask(false);
+            Some(round)
+        } else {
+            None
+        };
+        self.save_game_metadata(wait)?;
+        let players_finished = self.finish_player_autosaves(wait)?;
+        if wait
+            && let Some(round) = region_round
+        {
+            self.wait_for_region_saves(round);
+        }
+        if players_finished {
+            let pending = std::mem::take(&mut self.pending_provenance_saves);
+            self.publish_provenance_census(
+                horizon_core::provenance::Pass::Save,
+                &pending,
+            );
+        }
+        self.save.check_storage()?;
+        if let Some(error) = limbo_error {
+            return Err(error);
+        }
+        self.native_world_saved(wait);
+        if players_finished
+            && let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance())
+        {
+            sink.flush(horizon_core::provenance::Flush::Save);
+        }
+        if dedicated {
+            dedicated::events::record_server("saved", serde_json::json!({}));
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_game_if_storage_healthy(&mut self, wait: bool) -> Result<bool> {
+        self.save_game_if_storage_healthy_inner(wait, false)
+    }
+
+    /// Final shutdown save (`finish_server_save`, `save_for_exit`): enables `terminal_shutdown`
+    /// so held parcels and unheld limbo entities are flushed before the world leaves memory.
+    pub(super) fn save_game_for_shutdown_if_storage_healthy(&mut self) -> Result<bool> {
+        self.save_game_if_storage_healthy_inner(true, true)
+    }
+
+    fn save_game_if_storage_healthy_inner(
+        &mut self,
+        wait: bool,
+        terminal_shutdown: bool,
+    ) -> Result<bool> {
+        if self.save.storage_failure().is_some() {
+            return Ok(false);
+        }
+        match self.save_game_inner(wait, terminal_shutdown) {
+            Err(error) if error.is::<horizon_client::save::StorageFailed>() => Ok(false),
+            result => result.map(|()| true),
+        }
+    }
+}
+
+impl Game<'_> {
+    pub(super) fn admit_level_save(&self) -> Result<()> {
+        self.save.check_storage()?;
+        // A carrier transfer that broke after `prepared` stopped the
+        // session (`carrier_stop_session`): its recovery replays the
+        // affected regions from the disk state the transfer itself
+        // wrote, so no later save — the autosave a later tick would
+        // run, or any exit path's — may write over them.
+        if self.world.carrier_fences.is_broken() {
+            return Err(
+                "a carrier transfer did not finish; the world is left for recovery at reopen"
+                    .into(),
+            );
+        }
+        Self::admit_entity_save()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_api::{
+        Hooks, LevelSaveEvent, ModEntry, Mods, ServerHost, WorldSaveStartEvent, WorldSavedEvent,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct SaveOrderProbe {
+        events: Arc<Mutex<Vec<String>>>,
+        marker_path: PathBuf,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for SaveOrderProbe {
+        fn world_save_start(&self, _: &mut dyn ServerHost, event: &mut WorldSaveStartEvent) {
+            std::fs::write(&self.marker_path, b"written-before-save").unwrap();
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("world_save_start:{}", event.wait));
+        }
+
+        fn level_save(&self, _: &mut dyn ServerHost, event: &mut LevelSaveEvent<'_>) {
+            let content = std::fs::read_to_string(&self.marker_path).unwrap_or_default();
+            assert_eq!(
+                content, "written-before-save",
+                "file written in world_save_start must be on disk when level_save runs"
+            );
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("level_save:{}", event.dimension));
+        }
+
+        fn world_saved(&self, _: &mut dyn ServerHost, event: &mut WorldSavedEvent) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("world_saved:{}", event.wait));
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn world_save_start_precedes_level_save_and_world_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let marker_path = root.join("mod_before_save.txt");
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        visibility_unwind_tests::with_save_game(&root, |game| {
+            // Whole-world save-all cycle with a listening mod.
+            let mods: Mods = vec![ModEntry::new(
+                "save-order-probe",
+                Box::new(SaveOrderProbe {
+                    events: events.clone(),
+                    marker_path: marker_path.clone(),
+                }),
+            )]
+            .into();
+            mod_platform::testing::with_mods(mods, || {
+                mod_api::__private::mark_game_thread();
+                game.save_game().unwrap();
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    vec![
+                        "world_save_start:true",
+                        "level_save:minecraft:overworld",
+                        "world_saved:true",
+                    ]
+                );
+
+                // Autosave cycle forwards wait = false.
+                events.lock().unwrap().clear();
+                std::fs::remove_file(&marker_path).unwrap();
+                game.save_game_with(false).unwrap();
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    vec![
+                        "world_save_start:false",
+                        "level_save:minecraft:overworld",
+                        "world_saved:false",
+                    ]
+                );
+
+                // Per-level save must not fire world_save_start or world_saved.
+                events.lock().unwrap().clear();
+                game.save_level(true).unwrap();
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    vec!["level_save:minecraft:overworld"]
+                );
+            });
+
+            // Without any listener, saving completes with no behaviour change.
+            std::fs::remove_file(&marker_path).unwrap();
+            mod_platform::testing::with_mods(Mods::default(), || {
+                mod_api::__private::mark_game_thread();
+                game.level.name = "unlistened save".into();
+                game.save_game().unwrap();
+            });
+            assert!(!marker_path.exists());
+            let saved = horizon_client::save::Level::read(&root).unwrap();
+            assert_eq!(saved.name, "unlistened save");
+        });
+    }
+}
+
+#[cfg(test)]
+mod autosave_retry_tests {
+    use super::super::levels::AUTOSAVE_RETRY_TICKS;
+    use crate::game::native_guest_turn_tests::with_guests;
+    use horizon_client::join_seq::visibility::{PassLease, PassOwner};
+
+    /// An autosave that finds an entity pass lifted fails without ending the server's tick (which would stop the
+    /// server), and is tried again until it writes the world.
+    #[test]
+    #[ignore = "daily"]
+    fn an_autosave_that_finds_a_pass_lifted_is_tried_again_and_ends_no_tick() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            with_guests(|game| {
+                // This thread's passes are counted apart from the other tests' of the process.
+                let owner = PassOwner::default();
+                let _scope = owner.scope();
+                let lease = PassLease::enter();
+                game.ticks_until_autosave = 1;
+                game.tick_server(false)
+                    .expect("an autosave that failed ended the server's tick");
+                assert_eq!(game.autosave_failures, 1);
+                assert_eq!(game.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
+                drop(lease);
+                for _ in 0..=AUTOSAVE_RETRY_TICKS {
+                    game.tick_server(false).unwrap();
+                    if game.autosave_failures == 0 {
+                        break;
+                    }
+                }
+                assert_eq!(game.autosave_failures, 0, "the autosave never ran again");
+                assert!(game.ticks_until_autosave > i64::from(AUTOSAVE_RETRY_TICKS));
+            });
+        });
+    }
+}

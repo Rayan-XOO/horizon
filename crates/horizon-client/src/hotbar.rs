@@ -2,7 +2,7 @@
 //! `Hotbar`): nine saved rows of nine stacks, read through the `HOTBAR`
 //! data fixers when the file is from an older version.
 use crate::{items::ItemStack, save};
-use horizon_world::nbt::{JavaString, Tag};
+use horizon_core::nbt::{JavaString, Tag};
 use std::path::Path;
 
 /// `HotbarManager.NUM_HOTBAR_GROUPS`.
@@ -56,10 +56,11 @@ fn stack(tag: &Tag, known: &dyn Fn(&str) -> bool) -> Option<ItemStack> {
 
 /// `HotbarManager.load` on the file's tag.
 pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
-    let version = match tag.get("DataVersion") {
-        Some(Tag::Int(v)) => *v,
-        _ => 1343,
-    };
+    // `NbtUtils.getDataVersion(tag, 1343)`: `getIntOr` takes any numeric tag.
+    let version = tag
+        .get("DataVersion")
+        .and_then(crate::nbt_path::int_value)
+        .unwrap_or(1343);
     // Until the last fixer that rewrites item stacks (`UnfilledBuriedTreasureMapFix`,
     // 5016) the fixers read each row as a list of stacks: an entry that is
     // none is dropped from its row (a bare item id is a stack from 3818.5 on)

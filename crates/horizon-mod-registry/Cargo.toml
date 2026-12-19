@@ -2,29 +2,34 @@
 name = "horizon-mod-registry"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "LGPL-3.0-or-later"
 rust-version = "1.90"
 publish = false
-description = "The registry's submission service: GitHub sign-in, the file's checks, staging, and a pull request (docs/api/mod-index.md)"
+description = "The registry's submission service: GitHub sign-in, the file's checks, staging, and a pull request (docs/modding/src/reference/registry-index.md)"
 
-# Its own workspace, as the telemetry server's: the game's workspace never builds a web server.
+# Its own workspace: the game's workspace never builds a web server.
 [workspace]
 
 [dependencies]
-horizon-mods = { path = "../horizon-mods", default-features = false, features = ["index"] }
+horizon-addresses = { path = "../horizon-addresses" }
+horizon-platform = { path = "../horizon-platform", features = ["mod-index"] }
 horizon-release-sign = { path = "../horizon-release-sign" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "io-util", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 # GitHub's API, blocking, on tokio's blocking pool: the launcher's HTTP client.
 ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+# A submission's source address, parsed before the review pull request shows it (ureq's own).
+url = "2"
 hmac = "0.12"
+# Signing the GitHub App's JWT (RS256): already here, under ureq's rustls.
+ring = "0.17"
 sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
-# Ratings: one SQLite file on a small volume, as the telemetry server keeps its data.
+# Ratings: one SQLite file on a small volume.
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 # Draining a refused upload (already one of axum's).
 http-body-util = "0.1"
@@ -33,6 +38,14 @@ zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+# Same vendored mimalloc as the game workspace (see the root Cargo.toml): the registry
+# 0.1.49 build counts bits without POPCNT under MSVC, and `horizon-threads`' heap-owner
+# report uses the vendored `mi_thread_id` export.
+[patch.crates-io]
+libmimalloc-sys = { path = "../../third_party/libmimalloc-sys" }
+# horizon-shader-api uses the game's HLSL multisampling option.
+naga = { path = "../../third_party/naga" }
 
 [profile.release]
 strip = true

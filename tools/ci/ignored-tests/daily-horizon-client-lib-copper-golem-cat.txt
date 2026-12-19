@@ -1,0 +1,1 @@
+horizon-client-lib mobs::transport_items::tests::a_sitting_cat_leaves_no_container_for_the_golem lib daily resources

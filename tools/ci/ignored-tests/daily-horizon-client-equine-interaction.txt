@@ -1,0 +1,3 @@
+horizon-client game::mounts::tests::a_guarded_baby_llama_ages_through_animal_and_is_not_made_mad lib daily resources
+horizon-client game::llamas::tests::feeding_a_baby_llama_draws_three_doubles_from_its_own_random lib daily resources
+horizon-client game::mounts::tests::a_zombie_horse_arms_a_foal_is_chested_and_a_skeleton_horse_is_mounted lib daily resources

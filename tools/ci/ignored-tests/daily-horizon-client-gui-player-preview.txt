@@ -1,0 +1,2 @@
+# GUI profile rendering on the title screen, with a synthetic cached skin.
+horizon-client game::gui_entity::tests::title_profile_previews_draw_a_cached_skin_without_opening_a_world lib daily game-boot

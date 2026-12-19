@@ -1,6 +1,7 @@
 use super::*;
 
 #[test]
+#[ignore = "daily"]
 fn pistons_pop_fragile_blocks_and_refuse_obsidian() {
     let mut w = world!();
     w.floor(0, 10, "stone");
@@ -40,6 +41,7 @@ fn pistons_pop_fragile_blocks_and_refuse_obsidian() {
 /// moving, and drops nothing at all once its moving-piston block entity is
 /// gone.
 #[test]
+#[ignore = "daily"]
 fn a_broken_moving_piston_drops_the_block_it_carries() {
     let mut w = world!();
     let moving = w.id("moving_piston", &[("facing", "east"), ("type", "normal")]);
@@ -87,6 +89,7 @@ fn a_broken_moving_piston_drops_the_block_it_carries() {
 /// move is not in flight) is removed by the click, and one that is still moving
 /// keeps its block and passes the click on.
 #[test]
+#[ignore = "daily"]
 fn a_moving_piston_without_a_block_entity_is_removed_by_a_click() {
     let mut w = world!();
     let moving = w.id("moving_piston", &[("facing", "east"), ("type", "normal")]);
@@ -123,6 +126,7 @@ fn a_moving_piston_without_a_block_entity_is_removed_by_a_click() {
 /// `MovingPistonBlock.destroy`: a moving piston a player breaks takes the
 /// extended piston base behind it with it; an unextended base stays.
 #[test]
+#[ignore = "daily"]
 fn breaking_a_moving_piston_removes_its_extended_base() {
     let mut w = world!();
     let moving = w.id("moving_piston", &[("facing", "east"), ("type", "normal")]);
@@ -138,6 +142,7 @@ fn breaking_a_moving_piston_removes_its_extended_base() {
         BlockPos::new(1, 1, 0),
         false,
         true,
+        None,
     );
     assert_eq!(
         w.get(BlockPos::new(0, 1, 0)),
@@ -152,6 +157,7 @@ fn breaking_a_moving_piston_removes_its_extended_base() {
         BlockPos::new(6, 1, 0),
         false,
         true,
+        None,
     );
     assert_eq!(
         w.get(BlockPos::new(5, 1, 0)),
@@ -165,6 +171,7 @@ fn breaking_a_moving_piston_removes_its_extended_base() {
 /// extended base, is `ServerPlayerGameMode.destroyBlock`'s alone. `/setblock`,
 /// `/fill` and `Level.destroyBlock` over the head leave a headless piston.
 #[test]
+#[ignore = "daily"]
 fn replacing_a_moving_piston_leaves_its_extended_base() {
     let mut w = world!();
     let moving = w.id("moving_piston", &[("facing", "east"), ("type", "normal")]);
@@ -192,9 +199,47 @@ fn replacing_a_moving_piston_leaves_its_extended_base() {
     );
 }
 
-/// Runs the scheduled ticks and block events a piston's move needs: the event
-/// fires on the tick after the neighbour change, and the head is placed when it
-/// runs.
+#[test]
+#[ignore = "daily"]
+fn replacing_moving_piston_skips_the_same_effects_with_or_without_flag() {
+    let mut w = world!();
+    let moving = w.id("moving_piston", &[("facing", "east"), ("type", "normal")]);
+    let extended = w.id("piston", &[("facing", "east"), ("extended", "true")]);
+    let stone = w.id("stone", &[]);
+    let air = w.id("air", &[]);
+    for (x, flags) in [
+        (0, 0),
+        (5, super::flags::UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS),
+    ] {
+        let base = BlockPos::new(x, 1, 0);
+        let pos = BlockPos::new(x + 1, 1, 0);
+        w.put(base, extended);
+        w.put(pos, moving);
+        w.ticks.moving_pistons.push((
+            pos,
+            MovingPiston {
+                moved_state: stone,
+                direction: Direction::East,
+                extending: true,
+                source: false,
+                progress: 0.5,
+                progress_o: 0.4,
+                last_ticked: 0,
+                death_ticks: 0,
+                id: 0,
+            },
+        ));
+        assert!(w.b().set_block(&mut w.level, &mut w.ticks, pos, air, flags));
+        assert_eq!(w.get(pos), air);
+        assert_eq!(
+            w.get(base),
+            extended,
+            "setBlock over the head keeps the extended base"
+        );
+        assert!(!w.ticks.moving_pistons.iter().any(|(p, _)| *p == pos));
+    }
+}
+
 fn settle(w: &mut World) {
     for _ in 0..8 {
         w.full_tick();
@@ -205,6 +250,7 @@ fn settle(w: &mut World) {
 /// than 12 blocks: a line of twelve moves, and a thirteenth makes the whole
 /// push fail (the piston stays retracted), not move twelve of them.
 #[test]
+#[ignore = "daily"]
 fn a_piston_moves_twelve_blocks_and_refuses_a_thirteenth() {
     for (count, moves) in [(11, true), (12, true), (13, false)] {
         let mut w = world!();
@@ -253,6 +299,7 @@ fn a_piston_moves_twelve_blocks_and_refuses_a_thirteenth() {
 /// Built in open air: a slime block on stone drags the floor too, which is
 /// vanilla's as well but would make the check about something else.
 #[test]
+#[ignore = "daily"]
 fn slime_and_honey_each_drag_their_own_kind_and_never_each_other() {
     // (the block the piston faces, the block at its side, is the side one dragged)
     for (front, side, dragged) in [
@@ -296,6 +343,7 @@ fn slime_and_honey_each_drag_their_own_kind_and_never_each_other() {
 /// connectionDirection`, so a slime block beside it cannot drag it sideways,
 /// where it drags an ordinary block.
 #[test]
+#[ignore = "daily"]
 fn glazed_terracotta_is_pushed_in_line_but_never_dragged_sideways() {
     let mut w = world!();
     let slime = w.id("slime_block", &[]);
@@ -344,6 +392,7 @@ fn glazed_terracotta_is_pushed_in_line_but_never_dragged_sideways() {
 /// that retraction updates the pusher, which then pushes it: also vanilla, and
 /// not what is being checked.
 #[test]
+#[ignore = "daily"]
 fn a_piston_pushes_a_retracted_piston_and_refuses_an_extended_one() {
     for kind in ["piston", "sticky_piston"] {
         for (extended, held_by_power, moves) in [("false", false, true), ("true", true, false)] {
@@ -381,6 +430,7 @@ fn a_piston_pushes_a_retracted_piston_and_refuses_an_extended_one() {
 /// block entity is never pushed, whatever its push reaction, so the piston
 /// facing one does not extend at all.
 #[test]
+#[ignore = "daily"]
 fn a_piston_refuses_blocks_that_have_a_block_entity() {
     let blocks: [(&str, &[(&str, &str)]); 4] = [
         ("chest", &[("facing", "north"), ("type", "single")]),
@@ -417,6 +467,7 @@ fn a_piston_refuses_blocks_that_have_a_block_entity() {
 /// connectivity is a quirk and not a power source). Each case places the source and
 /// then pokes the piston with a block beside it, which powers nothing.
 #[test]
+#[ignore = "daily"]
 fn a_piston_is_powered_by_its_neighbours_except_the_front_and_by_quasi_connectivity() {
     // (where the redstone block stands relative to the piston, does it extend)
     let sources: [((i32, i32, i32), bool, &str); 12] = [
@@ -463,4 +514,278 @@ fn a_piston_is_powered_by_its_neighbours_except_the_front_and_by_quasi_connectiv
             "a redstone block {what}"
         );
     }
+}
+
+/// `ServerLevel.tick` runs its block events inside `handlingTick`
+/// (ServerLevel.java:360 sets it, :409 runs `runBlockEvents`, :412 clears it),
+/// so `PistonBaseBlock.checkIfExtend`'s `isHandlingTick()`
+/// (PistonBaseBlock.java:108) answers true while an event runs. A piston that
+/// loses its signal inside that pass, with the block it pushed still past
+/// half-way out and not ticked at the current game time, therefore asks for
+/// event 2 (`TRIGGER_DROP`) where a neighbour change outside the pass asks for
+/// event 1 (`TRIGGER_CONTRACT`); `PistonBaseBlock.triggerEvent` (:192-201)
+/// takes a different path for the two.
+///
+/// The second piston stands in a chunk the level holds back, so its event is
+/// rescheduled instead of run and the queue can be read.
+#[test]
+#[ignore = "daily"]
+fn a_piston_dropping_its_signal_inside_a_block_event_asks_for_event_two() {
+    struct Held<'a> {
+        inner: &'a mut TestLevel,
+        held: ChunkPos,
+    }
+    impl LevelAccess for Held<'_> {
+        fn block_state(&self, pos: BlockPos) -> BlockStateId {
+            self.inner.block_state(pos)
+        }
+        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
+            self.inner.set_raw(pos, state)
+        }
+        fn is_loaded(&self, pos: BlockPos) -> bool {
+            self.inner.is_loaded(pos)
+        }
+        fn random(&mut self) -> &mut LegacyRandom {
+            self.inner.random()
+        }
+        fn game_time(&self) -> i64 {
+            self.inner.game_time()
+        }
+        fn should_tick_blocks_at(&self, chunk: ChunkPos) -> bool {
+            chunk != self.held
+        }
+    }
+    impl crate::level::BlockEntityNeighbors for Held<'_> {}
+    let mut w = world!();
+    let piston = w.id("piston", &[("facing", "east")]);
+    let redstone = w.id("redstone_block", &[]);
+    // The piston whose event runs: empty air in front, so its extension only
+    // notifies the neighbours of the arm it places.
+    let mover = BlockPos::new(0, 5, 15);
+    // Beside that arm and in the next chunk: extended, unpowered, and its
+    // pushed block still in flight two ahead.
+    let losing = BlockPos::new(1, 5, 16);
+    let flight = BlockPos::new(3, 5, 16);
+    w.put(
+        losing,
+        w.id("piston", &[("facing", "east"), ("extended", "true")]),
+    );
+    w.put(
+        BlockPos::new(2, 5, 16),
+        w.id(
+            "piston_head",
+            &[("facing", "east"), ("type", "normal"), ("short", "false")],
+        ),
+    );
+    w.put(
+        flight,
+        w.id("moving_piston", &[("facing", "east"), ("type", "normal")]),
+    );
+    w.ticks.moving_pistons.push((
+        flight,
+        MovingPiston {
+            moved_state: w.id("sand", &[]),
+            direction: Direction::East,
+            extending: true,
+            source: false,
+            progress: 0.5,
+            progress_o: 0.5,
+            last_ticked: 0,
+            death_ticks: 0,
+            id: 0,
+        },
+    ));
+    // Ticked in an earlier game time: only `isHandlingTick` can still answer
+    // for the pass about to run.
+    w.level.time = 40;
+    w.set(mover, piston);
+    w.set(BlockPos::new(-1, 5, 15), redstone);
+    let queued: Vec<i32> = w.ticks.block_events.iter().map(|e| e.param_a).collect();
+    assert_eq!(queued, [0], "the powered piston queues its extension");
+    let b = w.b();
+    let mut held = Held {
+        inner: &mut w.level,
+        held: losing.chunk(),
+    };
+    // The level tick's block phases: the scheduled ticks and the block events
+    // inside `handlingTick` (ServerLevel.java:360-412).
+    b.tick_level_blocks(&mut held, &mut w.ticks);
+    let events: Vec<(BlockPos, i32)> = w
+        .ticks
+        .block_events
+        .iter()
+        .map(|e| (e.pos, e.param_a))
+        .collect();
+    assert_eq!(
+        events,
+        [(losing, 2)],
+        "the signal that goes during a block event asks for event 2, as vanilla's isHandlingTick makes it"
+    );
+}
+
+/// The other side of the same span: `ServerLevel.tick` clears `handlingTick`
+/// at :412 and ticks its block entities at :455, below it. A moving piston
+/// that finishes there places its block and notifies its neighbours outside
+/// `handlingTick`, so the piston beside it that loses its signal with a pushed
+/// block still in flight asks for event 1 (`TRIGGER_CONTRACT`) — event 2 is
+/// what the same neighbour change asks for inside the tick's block phases
+/// (see `a_piston_dropping_its_signal_inside_a_block_event_asks_for_event_two`).
+///
+/// The moving piston that notifies it ticks first (`Ticks::moving_pistons` is
+/// in tick order), so the pushed block it looks at has not been ticked at the
+/// current game time: only `isHandlingTick` can still answer.
+#[test]
+#[ignore = "daily"]
+fn a_piston_dropping_its_signal_in_the_block_entity_pass_asks_for_event_one() {
+    let mut w = world!();
+    // The block entity: a moving piston a full step out, so its tick places the
+    // stone it carries beside the piston below.
+    let finishing = BlockPos::new(1, 5, 15);
+    w.put(
+        finishing,
+        w.id("moving_piston", &[("facing", "east"), ("type", "normal")]),
+    );
+    w.ticks.moving_pistons.push((
+        finishing,
+        MovingPiston {
+            moved_state: w.id("stone", &[]),
+            direction: Direction::East,
+            extending: true,
+            source: false,
+            progress: 1.0,
+            progress_o: 1.0,
+            last_ticked: 0,
+            death_ticks: 0,
+            id: 0,
+        },
+    ));
+    // Beside it: extended, unpowered, its pushed block still in flight two
+    // ahead, and ticked after the moving piston above.
+    let losing = BlockPos::new(1, 5, 16);
+    let flight = BlockPos::new(3, 5, 16);
+    w.put(
+        losing,
+        w.id("piston", &[("facing", "east"), ("extended", "true")]),
+    );
+    w.put(
+        BlockPos::new(2, 5, 16),
+        w.id(
+            "piston_head",
+            &[("facing", "east"), ("type", "normal"), ("short", "false")],
+        ),
+    );
+    w.put(
+        flight,
+        w.id("moving_piston", &[("facing", "east"), ("type", "normal")]),
+    );
+    w.ticks.moving_pistons.push((
+        flight,
+        MovingPiston {
+            moved_state: w.id("sand", &[]),
+            direction: Direction::East,
+            extending: true,
+            source: false,
+            progress: 0.5,
+            progress_o: 0.5,
+            last_ticked: 0,
+            death_ticks: 0,
+            id: 1,
+        },
+    ));
+    w.level.time = 40;
+    assert_eq!(w.ticks.block_events.len(), 0, "nothing queued yet");
+    let b = w.b();
+    // The level tick's block phases, which open and close `handlingTick` with
+    // nothing due here (ServerLevel.java:360-412): they leave the world as it
+    // was, so the pass below starts outside the span.
+    b.tick_level_blocks(&mut w.level, &mut w.ticks);
+    // `Level.tickBlockEntities`, below the tick's `handlingTick`
+    // (ServerLevel.java:412, :455).
+    b.tick_block_entities(&mut w.level, &mut w.ticks);
+    assert_eq!(
+        w.name(finishing),
+        "stone[]",
+        "the moving piston finished where it stood"
+    );
+    let events: Vec<(BlockPos, i32)> = w
+        .ticks
+        .block_events
+        .iter()
+        .map(|e| (e.pos, e.param_a))
+        .collect();
+    assert_eq!(
+        events,
+        [(losing, 1)],
+        "a block entity ticks below handlingTick, so its neighbour change asks for event 1"
+    );
+}
+
+/// `PistonStructureResolver.resolve()` pops a `POPPED` block even at the
+/// build limit, where `isPushable` fails on the Y bound. A piston at Y=318
+/// facing up must break a torch at Y=319 and extend.
+#[test]
+#[ignore = "daily"]
+fn a_piston_pops_a_fragile_block_at_the_build_limit() {
+    let mut w = world!();
+    let piston = w.id("piston", &[("facing", "up")]);
+    let torch = w.id("torch", &[]);
+    let block = w.id("redstone_block", &[]);
+    w.set(BlockPos::new(0, 318, 0), piston);
+    w.set(BlockPos::new(0, 319, 0), torch);
+    w.set(BlockPos::new(-1, 318, 0), block);
+    for _ in 0..4 {
+        w.full_tick();
+    }
+    // The extended piston head now occupies the popped block's cell.
+    assert_eq!(w.prop(BlockPos::new(0, 318, 0), "extended"), "true");
+    assert!(
+        w.level
+            .events
+            .iter()
+            .any(|e| matches!(e, LevelEvent::DropResources { state, .. } if *state == torch))
+    );
+}
+
+/// A piston's extension reports the destroyed block and the extended base;
+/// its retraction reports the moving piston it becomes.
+#[test]
+#[ignore = "daily"]
+fn a_piston_reports_the_states_it_affects() {
+    let mut w = world!();
+    let at = BlockPos::new(0, 1, 0);
+    let front = BlockPos::new(1, 1, 0);
+    let source = BlockPos::new(-1, 1, 0);
+    let retracted = w.id("piston", &[("facing", "east"), ("extended", "false")]);
+    let extended = w.id("piston", &[("facing", "east"), ("extended", "true")]);
+    let torch = w.id("torch", &[]);
+    w.set(at, retracted);
+    w.set(front, torch);
+    w.level.events.clear();
+    w.set(source, w.id("redstone_block", &[]));
+    for _ in 0..4 {
+        w.full_tick();
+    }
+    assert_eq!(w.prop(at, "extended"), "true");
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_destroy", state: Some(s), pos: p, .. }
+        if *s == torch && *p == front
+    )));
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_activate", state: Some(s), pos: p, .. }
+        if *s == extended && *p == at
+    )));
+    w.level.events.clear();
+    w.set(source, w.b().air());
+    for _ in 0..4 {
+        w.full_tick();
+    }
+    assert_eq!(w.prop(at, "extended"), "false");
+    let moving = w.id("moving_piston", &[("facing", "east"), ("type", "normal")]);
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_deactivate", state: Some(s), pos: p, .. }
+        if *s == moving && *p == at
+    )));
 }

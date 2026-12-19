@@ -11,14 +11,14 @@ horizon-ctl memory            # one JSON object, from the running game
 horizon-ctl memory > a.json   # keep it to compare with a later one
 ```
 
-The reply is built in `crates/horizon-client/src/game/memory.rs`. Sizes are MiB with one decimal and end in `_mb`.
+The reply is built in `crates/horizon-client/src/game/runtime/memory.rs`. Sizes are MiB with one decimal and end in `_mb`.
 
 | Key | What it counts |
 | --- | --- |
 | `process.resident_mb` | The resident set: `/proc/self/statm` on Linux, the working set on Windows, `proc_pidinfo` on macOS |
 | `process.allocator_commit_mb`, `allocator_peak_commit_mb` | Bytes mimalloc has committed now and at its peak (`mi_process_info`) |
 | `render_distance` | The window's render distance in chunks |
-| `allocator` | `commit_mb`, `peak_commit_mb`, and where mimalloc's statistics are available `live_heap_mb` (the pages mimalloc has in use, each counted whole) and `overhead_mb` (committed less that) |
+| `allocator` | `commit_mb`, `peak_commit_mb`, and where mimalloc's statistics are available `live_heap_mb` (the pages mimalloc has in use, each counted whole; a huge block, larger than its largest size class, is left out because the statistics say how many huge pages there are but not how big) and `overhead_mb` (committed less that: committed memory no page holds, including any huge block) |
 | `client_columns` | The window's loaded columns (absent on a dedicated server, which has no window and names its columns `columns`): `total_mb`, counts of `columns`, `sections`, `unique_sections` (each shared section once), `uniform_block_sections`, `light_arrays`, and the heap bytes by part (`blocks_mb`, `biomes_mb`, `light_mb`, `heightmaps_mb`, `section_records_mb`, `column_records_mb`) |
 | `columns` | A dedicated server's loaded columns, the same fields as `client_columns` |
 | `server_columns` | The same for the single-player server thread's own levels; `null` when the window has no server thread |
@@ -31,14 +31,14 @@ The reply is built in `crates/horizon-client/src/game/memory.rs`. Sizes are MiB 
 | `far_tiles` | Far terrain tiles: `active` and `cached`, and the tiles `kept` for a return with their `kept_mb` |
 | `renderer.section_arenas_mb`, `section_vertices_mb` | The GPU buffers of the section vertex arenas, and the vertices that resident sections and far tiles hold in them |
 | `renderer.cpu` | The renderer's CPU-side bookkeeping: `resident_sections_mb`, `far_tiles_mb`, `block_entities_mb`, `light_sources_mb` |
-| `renderer.gpu` | The GPU allocator's `allocated_mb` and `reserved_mb`, and the 40 largest resources as `["label", mb]` rows in `by_label_mb`; `null` without Vulkan or DirectX 12 |
+| `renderer.gpu` | The GPU allocator's `allocated_mb` and `reserved_mb`, and the 40 largest resources as `["label", mb]` rows in `by_label_mb`, and `blocks`, each block of device memory as `[size_mb, used_mb, its largest allocations]` (reserved memory sitting empty shows as `used_mb` below `size_mb`); `null` without Vulkan or DirectX 12 |
 | `named_mb`, `unattributed_mb` | `named_mb` adds up the columns (a section both the window and its server thread hold once), `server_generation`, `entities`, `players`, `chunk_send`, the two queues, `renderer.cpu` and the far tiles' `kept_mb`. `unattributed_mb` is `process.resident_mb` less that; it can be negative where a census overlaps another, and `null` where the resident set is not read |
 | `heap_by_tag_mb` | Only in an `alloc-census` build, otherwise `null`: see [the heap census](#who-allocated-it-the-heap-census) |
 
 Which number answers which question:
 
 - `process.resident_mb` is what the operating system charges the game. It includes the GPU driver's host-side memory, mapped files and memory mimalloc holds but has not returned.
-- `process.allocator_commit_mb` is the memory mimalloc has committed, touched or not, so it can be higher than the resident set (1869 against 1268 MiB in a fresh single-player world). It is not the live heap; for that use the census.
+- `process.allocator_commit_mb` is the memory mimalloc has committed, touched or not, so it can be higher than the resident set (1869 against 1268 MiB in a fresh single-player world). It is not the live heap: `allocator.live_heap_mb` counts the pages holding allocations, and the census says who holds them.
 - The columns, `server_generation` and `renderer.*` are censuses: each walks its structures and adds up the bytes it finds. What no census reaches shows as the resident set less the parts. A census is a count of what is reachable, so it does not see leaked or forgotten blocks; the heap census does.
 - `renderer.gpu` is video memory, not RAM.
 
@@ -49,7 +49,7 @@ F3 shows three vanilla memory lines on Linux and Windows, read every half second
 `alloc-count` makes the game's allocator count blocks. Each thread owns a slot of four counters (allocations, bytes allocated, frees, bytes freed) that only it writes, so counting is two loads and stores per allocation and per free, with no atomic read-modify-write and no shared cache line. A `realloc` counts as a free of the old size and an allocation of the new one, so a growing `Vec` shows as churn. Slots are never reused: a finished thread's counts stay in the total. Beyond 1023 threads the rest share slot 0.
 
 ```sh
-cargo build --profile fast -p horizon-client --features alloc-count
+cargo build --profile fast -p horizon-game --features alloc-count
 ```
 
 Without the feature `horizon_threads::GameAllocator` is plain mimalloc: nothing is counted and nothing is added to the allocation path. `alloc-census` includes `alloc-count`. With `system-allocator` nothing counts, and `alloc` is `null` as in a build without the feature.
@@ -81,12 +81,12 @@ On the game, three alternating runs of `--benchmark standard` with and without t
 
 ## Who allocated it: the heap census
 
-`alloc-census` replaces the global allocator with `horizon_threads::CensusAllocator`, which also counts like `alloc-count`: mimalloc with a 16-byte header in front of each block (more for alignments above 16). The last four bytes of the header hold the block's tag, and `LIVE[tag]` is a relaxed atomic that every allocation adds to and every free subtracts from. `horizon-ctl memory` then lists `heap_by_tag_mb`, the 60 largest tags, as `["tag", mb]` rows.
+`alloc-census` replaces the global allocator with `horizon_threads::CensusAllocator`, which also counts like `alloc-count`: mimalloc with a 16-byte header in front of each block (more for alignments above 16). The last four bytes of the header hold the block's tag, and `LIVE[tag]` is a relaxed atomic that every allocation adds to and every free subtracts from. `horizon-ctl memory` lists every tag returned by the census in `heap_by_tag_mb` as `["tag", mb]` rows, largest first.
 
 Build it and read it:
 
 ```sh
-cargo build --profile fast -p horizon-client --features alloc-census
+cargo build --profile fast -p horizon-game --features alloc-census
 target/fast/horizon-client --resources .local/horizon-client/26.3 --world T &
 target/fast/horizon-ctl memory | jq '.heap_by_tag_mb'
 ```
@@ -143,6 +143,6 @@ See [Graphics](graphics.md) for how the spans are used to chase a slow frame.
 `--features system-allocator` sends Rust's allocations to the system heap instead of mimalloc, so profilers that replace `malloc` (heaptrack, valgrind's massif) see them. Use it on small probes only: the whole game is far too large for them (heaptrack needed more than 7 GB to follow it), and the system heap is slower than mimalloc. `system-allocator` wins over `alloc-census` when both are given.
 
 ```sh
-cargo build --profile fast -p horizon-client --features system-allocator
+cargo build --profile fast -p horizon-game --features system-allocator
 heaptrack target/fast/horizon-client --resources .local/horizon-client/26.3 --world T
 ```

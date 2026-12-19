@@ -7,7 +7,7 @@ mod compiler;
 mod seeded;
 #[cfg(test)]
 mod tests;
-pub use compiler::DensityCompiler;
+pub use compiler::{DensityCompiler, MAX_PROGRAM_NODES, ProgramExportError, ProgramExportReason};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FunctionId(usize);
@@ -380,11 +380,22 @@ impl std::fmt::Display for CompileError {
 }
 impl std::error::Error for CompileError {}
 
+/// A density node whose sampler needs the world seed, which decoding doesn't have: a seeded
+/// compiler asks for it with its own seed (a mod's density function type).
+pub trait SeededDensity: std::fmt::Debug + Send + Sync {
+    fn sampler(&self, seed: i64) -> Arc<dyn DensitySampler>;
+}
+
 #[derive(Clone, Debug)]
 enum Definition {
     Node(GraphNode),
     Bound {
         sampler: Arc<dyn DensitySampler>,
+        range: Interval,
+        axes: u8,
+    },
+    Seeded {
+        factory: Arc<dyn SeededDensity>,
         range: Interval,
         axes: u8,
     },
@@ -526,6 +537,30 @@ impl DensityGraph {
         });
         Ok(id)
     }
+    /// [`Self::bind`] for a node whose sampler a seeded compiler makes with its seed; an unseeded
+    /// compiler refuses it with [`CompileError::MissingSeededContext`].
+    pub fn bind_seeded(
+        &mut self,
+        factory: Arc<dyn SeededDensity>,
+        range: Interval,
+        axes: u8,
+    ) -> Result<FunctionId, CompileError> {
+        if axes & !7 != 0 {
+            return Err(CompileError::InvalidAxes);
+        }
+        let id = FunctionId(self.entries.len());
+        self.entries.push(Entry {
+            definition: Definition::Seeded {
+                factory,
+                range,
+                axes,
+            },
+            depth: 1,
+            equality_id: id,
+            hash_variant: false,
+        });
+        Ok(id)
+    }
     fn entry(&self, id: FunctionId) -> Result<&Entry, CompileError> {
         self.entries.get(id.0).ok_or(CompileError::UnknownFunction)
     }
@@ -584,17 +619,31 @@ impl DensityGraph {
         Ok(self.entry(left)?.equality_id == self.entry(right)?.equality_id)
     }
     pub fn domain_axes(&self, id: FunctionId) -> Result<u8, CompileError> {
+        self.domain_axes_mapped(id, false)
+    }
+    /// `domain_axes` of a level whose X/Z leaves read at a coordinate map (`mapped`): a leaf that
+    /// reads X or Z then reads the mapped column, which moves with both, so it varies along both.
+    /// The widening is at the leaves, below the slices: a slice of real X still leaves a mapped
+    /// leaf moving with real Z. Unmapped, the declared axes.
+    pub fn domain_axes_mapped(&self, id: FunctionId, mapped: bool) -> Result<u8, CompileError> {
+        let leaf = |axes: u8| {
+            Ok(if mapped && axes & 5 != 0 {
+                axes | 5
+            } else {
+                axes
+            })
+        };
         let mut node = match &self.entry(id)?.definition {
-            Definition::Bound { axes, .. } => return Ok(*axes),
+            Definition::Bound { axes, .. } | Definition::Seeded { axes, .. } => return leaf(*axes),
             Definition::Node(node) => node.clone(),
         };
         let mask = match node {
-            GraphNode::EndIslands => return Ok(5),
-            GraphNode::WorldField(field) => return Ok(field.domain_axes()),
+            GraphNode::EndIslands => return leaf(5),
+            GraphNode::WorldField(field) => return leaf(field.domain_axes()),
             GraphNode::OffsetNoise { kind, .. } => {
-                return Ok(if kind == ShiftNoiseKind::Shift { 7 } else { 5 });
+                return leaf(if kind == ShiftNoiseKind::Shift { 7 } else { 5 });
             }
-            GraphNode::BlendedNoise(_) => return Ok(7),
+            GraphNode::BlendedNoise(_) => return leaf(7),
             GraphNode::Noise {
                 xz_scale, y_scale, ..
             } => {
@@ -603,26 +652,28 @@ impl DensityGraph {
                     axes |= 2;
                 }
                 for child in node.children_mut() {
-                    axes |= self.domain_axes(*child)?;
+                    axes |= self.domain_axes_mapped(*child, mapped)?;
                 }
-                return Ok(axes);
+                return leaf(axes);
             }
             GraphNode::Constant(_) => return Ok(0),
-            GraphNode::Gradient { axis, .. } => return Ok(1 << axis as u8),
-            GraphNode::DistanceToPoint { .. } => return Ok(7),
+            GraphNode::Gradient { axis, .. } => return leaf(1 << axis as u8),
+            GraphNode::DistanceToPoint { .. } => return leaf(7),
             GraphNode::Slice { axis, .. } => !(1 << axis as u8),
             GraphNode::Surface { .. } => !2,
             _ => 7,
         };
         let mut axes = 0;
         for child in node.children_mut() {
-            axes |= self.domain_axes(*child)?;
+            axes |= self.domain_axes_mapped(*child, mapped)?;
         }
         Ok(axes & mask)
     }
     pub fn range(&self, id: FunctionId) -> Result<Interval, CompileError> {
         let node = match &self.entry(id)?.definition {
-            Definition::Bound { range, .. } => return Ok(*range),
+            Definition::Bound { range, .. } | Definition::Seeded { range, .. } => {
+                return Ok(*range);
+            }
             Definition::Node(node) => node,
         };
         Ok(match *node {
@@ -767,13 +818,13 @@ impl DensityGraph {
         Ok(Some(bounds))
     }
     /// The node `id` names, past registry and direct references; `None` for
-    /// a bound sampler.
+    /// a bound or seeded sampler.
     fn resolve_references(&self, mut id: FunctionId) -> Result<Option<&GraphNode>, CompileError> {
         loop {
             match &self.entry(id)?.definition {
                 Definition::Node(GraphNode::Reference { input, .. }) => id = *input,
                 Definition::Node(node) => return Ok(Some(node)),
-                Definition::Bound { .. } => return Ok(None),
+                Definition::Bound { .. } | Definition::Seeded { .. } => return Ok(None),
             }
         }
     }

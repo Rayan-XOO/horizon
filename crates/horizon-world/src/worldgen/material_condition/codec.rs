@@ -5,6 +5,7 @@ use crate::worldgen::{
 };
 use serde_json::{Value, value::RawValue};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -72,20 +73,12 @@ impl MaterialConditionRegistry {
         biomes: &BTreeSet<String>,
         tags: &BTreeMap<String, Vec<String>>,
     ) -> Result<Self, DecodeError> {
-        if biomes.len() > 8192 || tags.len() > 8192 {
-            return Err(DecodeError::Field("material biome catalog size"));
-        }
         let names: BTreeSet<_> = biomes
             .iter()
             .map(|name| identifier(name))
             .collect::<Result<_, _>>()?;
         let mut values = BTreeMap::new();
-        let mut count = 0usize;
         for (name, members) in tags {
-            count = count.saturating_add(members.len());
-            if count > 65536 {
-                return Err(DecodeError::Field("material biome tag size"));
-            }
             let mut bound = Vec::with_capacity(members.len());
             for member in members {
                 let member = identifier(member)?;
@@ -131,14 +124,16 @@ impl MaterialConditionRegistry {
             loader.resolve(&name, 0)?;
         }
         Ok(Self {
-            values: loader.values,
+            values: loader.values.into_owned(),
             biomes: loader.biomes,
         })
     }
     pub fn decode(&self, json: &str) -> Result<MaterialCondition, DecodeError> {
         let raw: Box<RawValue> = serde_json::from_str(json)?;
+        // Decoding only reads the accepted map, so borrow it instead of
+        // cloning every entry; the loading path above owns its map.
         Loader {
-            values: self.values.clone(),
+            values: Cow::Borrowed(&self.values),
             biomes: self.biomes.clone(),
             ..Loader::default()
         }
@@ -153,6 +148,10 @@ impl MaterialConditionRegistry {
                 value: value.clone(),
             })
     }
+    /// A direct lookup in the accepted decoded registry, without constructing a holder.
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.values.contains_key(name)
+    }
     pub fn entries(&self) -> impl Iterator<Item = (&str, &MaterialCondition)> {
         self.values
             .iter()
@@ -160,14 +159,14 @@ impl MaterialConditionRegistry {
     }
 }
 #[derive(Default)]
-struct Loader {
+struct Loader<'a> {
     definitions: BTreeMap<String, Box<RawValue>>,
-    values: BTreeMap<String, Arc<MaterialCondition>>,
+    values: Cow<'a, BTreeMap<String, Arc<MaterialCondition>>>,
     active: BTreeSet<String>,
     biomes: Option<Arc<BiomeCatalog>>,
     nodes: usize,
 }
-impl Loader {
+impl Loader<'_> {
     fn resolve(&mut self, name: &str, depth: usize) -> Result<Arc<MaterialCondition>, DecodeError> {
         if depth >= 256 {
             return Err(DecodeError::Field("material condition depth"));
@@ -188,7 +187,7 @@ impl Loader {
         }
         let value = Arc::new(self.node(&json, depth + 1)?);
         self.active.remove(name);
-        self.values.insert(name.to_owned(), value.clone());
+        self.values.to_mut().insert(name.to_owned(), value.clone());
         Ok(value)
     }
     fn node(&mut self, raw: &RawValue, depth: usize) -> Result<MaterialCondition, DecodeError> {
@@ -259,9 +258,6 @@ impl Loader {
                 } else {
                     serde_json::from_str(raw.get())?
                 };
-                if names.len() > 8192 {
-                    return Err(DecodeError::Field("biome condition size"));
-                }
                 let mut resolved = Vec::with_capacity(names.len());
                 for name in names {
                     let name = identifier(&name)?;
@@ -464,5 +460,117 @@ mod tests {
         duplicate.insert("minecraft:z".to_owned(), r#"{"type":"steep"}"#.to_owned());
         assert!(MaterialConditionRegistry::from_json(&duplicate).is_err());
         assert_eq!(reference.to_json().unwrap(), r#""minecraft:a""#);
+    }
+
+    #[test]
+    fn repeated_decode_is_stable_and_pins_unknown_and_cyclic_errors() {
+        let definitions = BTreeMap::from([
+            ("a".to_owned(), r#"{"type":"not","invert":"z"}"#.to_owned()),
+            ("b".to_owned(), r#"{"type":"steep"}"#.to_owned()),
+            ("z".to_owned(), r#"{"type":"hole"}"#.to_owned()),
+        ]);
+        let registry = MaterialConditionRegistry::from_json(&definitions).unwrap();
+        // Decoding borrows the accepted map: repeated direct, reference and
+        // nested-reference decodes give identical output and leave the
+        // registry untouched.
+        for _ in 0..2 {
+            assert_eq!(
+                registry.decode(r#""a""#).unwrap().to_json().unwrap(),
+                r#""minecraft:a""#
+            );
+            assert_eq!(
+                registry
+                    .decode(r#"{"type":"not","invert":"z"}"#)
+                    .unwrap()
+                    .to_json()
+                    .unwrap(),
+                r#"{"type":"minecraft:not","invert":"minecraft:z"}"#
+            );
+            assert_eq!(
+                registry
+                    .decode(r#"{"type":"hole"}"#)
+                    .unwrap()
+                    .to_json()
+                    .unwrap(),
+                r#"{"type":"minecraft:hole"}"#
+            );
+            assert_eq!(registry.entries().count(), 3);
+        }
+        for json in [r#""missing""#, r#"{"type":"not","invert":"missing"}"#] {
+            assert!(matches!(
+                registry.decode(json).unwrap_err(),
+                DecodeError::Field("missing material condition")
+            ));
+        }
+        assert_eq!(registry.entries().count(), 3);
+        assert_eq!(
+            registry.decode(r#""a""#).unwrap().to_json().unwrap(),
+            r#""minecraft:a""#
+        );
+        // Cycles are still rejected by the owning loading path.
+        for cyclic in [
+            BTreeMap::from([
+                ("a".to_owned(), r#"{"type":"not","invert":"b"}"#.to_owned()),
+                ("b".to_owned(), r#"{"type":"not","invert":"a"}"#.to_owned()),
+            ]),
+            BTreeMap::from([("a".to_owned(), r#"{"type":"not","invert":"a"}"#.to_owned())]),
+        ] {
+            assert!(matches!(
+                MaterialConditionRegistry::from_json(&cyclic).unwrap_err(),
+                DecodeError::Field("cyclic material condition")
+            ));
+        }
+    }
+
+    #[test]
+    fn large_biome_catalogs_and_conditions_bind_in_full() {
+        let biome_names: Vec<String> = (0..70_000)
+            .map(|index| format!("test:biome/{index}"))
+            .collect();
+        let biomes: BTreeSet<String> = biome_names.iter().cloned().collect();
+        let tags = BTreeMap::from([
+            ("test:big".to_owned(), biome_names[..40_000].to_vec()),
+            ("test:other".to_owned(), biome_names[40_000..].to_vec()),
+        ]);
+        let registry =
+            MaterialConditionRegistry::from_json_with_biome_tags(&BTreeMap::new(), &biomes, &tags)
+                .unwrap();
+
+        let MaterialCondition::BiomeTag(tag) = registry
+            .decode(r##"{"type":"minecraft:biome","biome_is":"#test:big"}"##)
+            .unwrap()
+        else {
+            panic!("expected a biome tag condition");
+        };
+        assert_eq!(tag.name(), "test:big");
+        assert_eq!(tag.members(), &biome_names[..40_000]);
+
+        let condition_names: Vec<String> = biome_names[..9_000].to_vec();
+        let list = serde_json::to_string(&condition_names).unwrap();
+        let MaterialCondition::Biome(names) = registry
+            .decode(&format!(
+                r#"{{"type":"minecraft:biome","biome_is":{list}}}"#
+            ))
+            .unwrap()
+        else {
+            panic!("expected a biome condition");
+        };
+        assert_eq!(names, condition_names);
+
+        assert!(
+            registry
+                .decode(r#"{"type":"minecraft:biome","biome_is":"test:unknown"}"#)
+                .is_err()
+        );
+        let unknown_tag =
+            BTreeMap::from([("test:bad".to_owned(), vec!["test:unknown".to_owned()])]);
+        assert!(
+            MaterialConditionRegistry::from_json_with_biome_tags(
+                &BTreeMap::new(),
+                &biomes,
+                &unknown_tag,
+            )
+            .is_err()
+        );
     }
 }

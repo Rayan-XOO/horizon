@@ -1,9 +1,10 @@
-//! The registry source against the sample index of `horizon_mods::index`
-//! (`crates/horizon-mods/tests/index/`), its files served from disk.
+//! The registry source against the sample index of `horizon_platform::mod_package::index`
+//! (`crates/horizon-mod-package/tests/index/`), its files served from disk.
 use super::*;
+use crate::game_shader_api::tests::with_game;
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/horizon-mods/tests/index")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/horizon-mod-package/tests/index")
 }
 
 /// The sample index with its files on disk, as a local test registry lists them.
@@ -30,31 +31,13 @@ pub(super) fn scratch(name: &str) -> PathBuf {
 }
 
 fn hud(index: &Index) -> Project {
-    project_of(index.project("coords_hud").unwrap()).unwrap()
+    project_of(index, index.project("coords_hud").unwrap()).unwrap()
 }
 
-/// Installs the sample's WebAssembly mod as a modpack does: the browser won't, it needs a native
-/// port.
-fn put(index: &Index, local: bool, home: &Path) -> Result<Vec<installed::Entry>, String> {
+/// Installs the sample's checked content mod, as a modpack does.
+fn put(index: &Index, files: &Files, home: &Path) -> Result<Vec<installed::Entry>, String> {
     let p = index.project("coords_hud").unwrap();
-    install_version(index, local, p, &p.versions[0], home, &|_, _| {}).map(|e| vec![e])
-}
-
-#[test]
-fn a_search_keeps_only_what_its_filter_takes() {
-    let mut index = sample();
-    index.projects[0].kind = index::Kind::NativeMod;
-    index.projects[0].versions[0].file.name = "coords_hud-0.1.0.hnmod".into();
-    let id = index.projects[0].id.clone();
-    let query = Query::new("", Kind::Mod);
-    let found = |keep: bool| -> Vec<String> {
-        search_where(&index, &query, |p| keep || p.id != id)
-            .into_iter()
-            .map(|p| p.id)
-            .collect()
-    };
-    assert!(found(true).contains(&id));
-    assert!(!found(false).contains(&id));
+    install_version(index, files, p, &p.versions[0], home, &|_, _| {}).map(|e| vec![e])
 }
 
 #[test]
@@ -62,7 +45,7 @@ fn native_registry_entries_are_mods_that_say_they_run_native_code() {
     assert_eq!(kind_of(&index::Kind::NativeMod), Some(Kind::Mod));
     let mut index = sample();
     index.projects[0].kind = index::Kind::NativeMod;
-    index.projects[0].versions[0].file.name = "coords_hud-0.1.0.hnmod".into();
+    index.projects[0].versions[0].file.name = "coords_hud-0.1.0.hmod".into();
     let found = search(&index, &Query::new("", Kind::Mod));
     assert!(found.iter().any(|p| p.id == index.projects[0].id));
     let entry = |file: &str| {
@@ -73,10 +56,101 @@ fn native_registry_entries_are_mods_that_say_they_run_native_code() {
         .unwrap()
     };
     assert_eq!(
-        mod_id(&entry("horizon-native-mods/veinminer.hnmod")),
+        mod_id(&entry("horizon-native-mods/veinminer.hmod")),
         Some("veinminer")
     );
     assert_eq!(mod_id(&entry("horizon-mods/zoom.hmod")), Some("zoom"));
+}
+
+#[test]
+fn build_filter_checks_the_install_target_before_paging() {
+    let mut index = sample();
+    let mut native = index.projects[0].clone();
+    native.kind = index::Kind::NativeMod;
+    native.id = "zoom".into();
+    native.downloads = 1_000_000;
+    native.versions[0].api = format!("native-1/{}/{}", "a".repeat(40), "b".repeat(40));
+    index.projects.push(native);
+
+    let mut q = Query::new("", Kind::Mod);
+    q.limit = 1;
+    // Without an installed build the pin is still useful.
+    let found = search(&index, &q);
+    assert_eq!(found[0].built_for.as_deref(), Some("Built for aaaaaaa"));
+    q.plays = Some(crate::native_fit::Plays {
+        revision: "a".repeat(40),
+    });
+    assert_eq!(search(&index, &q)[0].id, "zoom");
+    q.plays = Some(crate::native_fit::Plays {
+        revision: "c".repeat(40),
+    });
+    let found = search(&index, &q);
+    assert_eq!(found[0].id, "coords_hud");
+    assert_eq!(found[0].built_for.as_deref(), Some("Mod API 0.2"));
+    q.filters.works_on = false;
+    assert_eq!(search(&index, &q)[0].id, "zoom");
+}
+
+#[test]
+fn unfiltered_shaders_show_their_api_without_allowing_an_incompatible_install() {
+    with_game(&["0.2"], || {
+        let mut index = sample();
+        let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+        let mut newer = glow.versions[0].clone();
+        newer.api = "0.1".into();
+        glow.versions.insert(0, newer);
+        let mut q = Query::new("", Kind::Shader);
+        assert_eq!(
+            search(&index, &q)[0].built_for.as_deref(),
+            Some("Shader API 0.2")
+        );
+        index
+            .projects
+            .iter_mut()
+            .find(|p| p.id == "glow")
+            .unwrap()
+            .versions
+            .truncate(1);
+        assert!(search(&index, &q).is_empty());
+        q.filters.works_on = false;
+        let found = search(&index, &q);
+        assert_eq!(found[0].built_for.as_deref(), Some("Shader API 0.1"));
+        assert!(!found[0].support().installable());
+    });
+}
+
+#[test]
+fn unfiltered_shaders_skip_revoked_versions_across_api_lines() {
+    with_game(&["0.2"], || {
+        let mut index = sample();
+        let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+        glow.versions[0].api = "0.3".into();
+        let mut revoked = glow.versions[0].clone();
+        revoked.api = "0.1".into();
+        revoked.file.sha256 = "1".repeat(64);
+        index.revoked.push(index::Revoked {
+            id: glow.id.clone(),
+            sha256: Some(revoked.file.sha256.clone()),
+            reason: "Test.".into(),
+            date: String::new(),
+        });
+        glow.versions.insert(0, revoked);
+        let mut unknown = glow.versions[1].clone();
+        unknown.api = "0.4".into();
+        unknown.capabilities = vec!["game-read".to_string()].into();
+        glow.versions.insert(1, unknown);
+        let mut q = Query::new("", Kind::Shader);
+        assert!(search(&index, &q).is_empty());
+        q.filters.works_on = false;
+        let found = search(&index, &q);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].built_for.as_deref(), Some("Shader API 0.3"));
+        assert!(!found[0].support().installable());
+        assert!(found[0].blocked.as_deref().unwrap().contains("0.3"));
+
+        index.revoked.last_mut().unwrap().sha256 = None;
+        assert!(search(&index, &q).is_empty());
+    });
 }
 
 #[test]
@@ -114,9 +188,8 @@ fn searches_by_kind_and_words() {
             .map(|p| p.id)
             .collect()
     };
-    // The sample's only mod is a WebAssembly one: it stays in the index, not in the browser.
-    assert!(found("", Kind::Mod).is_empty());
-    assert!(found("coordinates HUD", Kind::Mod).is_empty());
+    assert_eq!(found("", Kind::Mod), ["coords_hud"]);
+    assert_eq!(found("coordinates HUD", Kind::Mod), ["coords_hud"]);
     assert!(found("zoom", Kind::Mod).is_empty());
     // Modpacks under Modpacks; a kind this launcher can't install yet (a world) never.
     assert_eq!(found("", Kind::Modpack), ["cozy"]);
@@ -125,7 +198,7 @@ fn searches_by_kind_and_words() {
     // The index's download counts, most downloaded first (of native mods: the browser lists them).
     let mut counted = index.clone();
     counted.projects[0].kind = index::Kind::NativeMod;
-    counted.projects[0].versions[0].file.name = "coords_hud-0.1.0.hnmod".into();
+    counted.projects[0].versions[0].file.name = "coords_hud-0.1.0.hmod".into();
     counted.projects.push(index::Project {
         id: "zoom".into(),
         name: "Zoom".into(),
@@ -140,6 +213,7 @@ fn searches_by_kind_and_words() {
     let mut dated = counted.clone();
     let base = dated.projects[0].versions[0].clone();
     let version_on = |day: &str| index::Version {
+        native_binaries: Vec::new(),
         published: day.into(),
         ..base.clone()
     };
@@ -166,6 +240,223 @@ fn searches_by_kind_and_words() {
     let p = hud(&index);
     assert_eq!(p.support(), super::super::Support::Works);
     assert_eq!(p.page, "https://playhorizon.dev/mods/coords_hud");
+}
+
+#[test]
+fn update_rejects_a_changed_kind_without_removing_the_installed_file() {
+    let mut index = sample();
+    let home = scratch("changed-kind");
+    put(&index, &Files::LOCAL, &home).unwrap();
+    let project = index
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap();
+    project.kind = index::Kind::NativeMod;
+    let path = home.join("horizon-mods/coords_hud.hmod");
+    let before = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let p = index.project("coords_hud").unwrap();
+    let error =
+        install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap_err();
+    assert!(error.contains("different installed kind"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn installed_kind_comes_from_the_archive_not_its_folder() {
+    for native in [false, true] {
+        let mut index = sample();
+        let home = scratch(if native {
+            "native-in-content"
+        } else {
+            "content-in-native"
+        });
+        put(&index, &Files::LOCAL, &home).unwrap();
+        let mut list = installed::Installed::load(&home).unwrap();
+        let old = home.join(&list.entries[0].file);
+        let folder = if native {
+            "horizon-mods"
+        } else {
+            "horizon-native-mods"
+        };
+        fs::create_dir_all(home.join(folder)).unwrap();
+        let file = format!("{folder}/misplaced.hmod");
+        let path = home.join(&file);
+        if native {
+            let manifest = format!(
+                "id='coords_hud'\nname='HUD'\nversion='0.1.0'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='26.3'\nhorizon='{}'\nmixins='{}'\n",
+                "a".repeat(40),
+                "b".repeat(40)
+            );
+            let files: &[(&str, &[u8])] = &[
+                ("Cargo.toml", b"[package]\nname='hud'\nversion='1'\n"),
+                ("src/lib.rs", b"pub fn hooks() {}"),
+            ];
+            fs::write(
+                &path,
+                horizon_platform::mod_package::Package::write_files(&manifest, files).unwrap(),
+            )
+            .unwrap();
+            index::native::Bundle::read(&path).unwrap();
+            index
+                .projects
+                .iter_mut()
+                .find(|p| p.id == "coords_hud")
+                .unwrap()
+                .kind = index::Kind::NativeMod;
+        } else {
+            fs::copy(&old, &path).unwrap();
+        }
+        list.entries[0].file = file;
+        list.save(&home).unwrap();
+        let p = index.project("coords_hud").unwrap();
+        let result = install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {});
+        assert!(result.is_ok(), "{result:?}");
+        assert!(path.is_file());
+        fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn corrupt_installed_archive_is_not_treated_as_content() {
+    let index = sample();
+    let home = scratch("corrupt-installed");
+    put(&index, &Files::LOCAL, &home).unwrap();
+    let path = home.join("horizon-mods/coords_hud.hmod");
+    fs::write(&path, b"not a zip").unwrap();
+    let before = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let p = index.project("coords_hud").unwrap();
+    let error =
+        install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap_err();
+    assert!(error.contains("Cannot inspect installed"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn removing_native_mod_does_not_remove_a_separate_content_file() {
+    let index = sample();
+    let home = scratch("native-remove");
+    put(&index, &Files::LOCAL, &home).unwrap();
+    let mut list = installed::Installed::load(&home).unwrap();
+    list.entries[0].file = "horizon-native-mods/coords_hud.hmod".into();
+    list.save(&home).unwrap();
+    fs::create_dir_all(home.join("horizon-native-mods")).unwrap();
+    fs::write(home.join("horizon-native-mods/coords_hud.hmod"), "").unwrap();
+    installed::remove(&home, "coords_hud").unwrap();
+    assert!(home.join("horizon-mods/coords_hud.hmod").is_file());
+    assert!(!home.join("horizon-native-mods/coords_hud.hmod").exists());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn companions_group_under_their_primary_card() {
+    let mut index = sample();
+    {
+        let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+        glow.companion_of = Some("coords_hud".into());
+        glow.downloads = 30;
+    }
+    index
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap()
+        .downloads = 70;
+    // The primary's kind lists one card, with the group's downloads.
+    let found = search(&index, &Query::new("", Kind::Mod));
+    assert_eq!(
+        found.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["coords_hud"]
+    );
+    assert_eq!(found[0].downloads, 100);
+    // The companion's kind lists none of its own, even showing everything.
+    assert!(search(&index, &Query::new("", Kind::Shader)).is_empty());
+    let mut everything = Query::new("", Kind::Shader);
+    everything.everything = true;
+    assert!(search(&index, &everything).is_empty());
+    // The companion's own words find the primary's card in its kind.
+    assert_eq!(
+        search(&index, &Query::new("glow", Kind::Mod))
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["coords_hud"]
+    );
+    // Each companion is still its own project, looked up by id as before.
+    assert_eq!(
+        companion_projects_in(&index, "coords_hud")
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["glow"]
+    );
+    let body = details_body(&index, index.project("coords_hud").unwrap());
+    assert!(body.contains("## Components"), "{body}");
+    assert!(body.contains("Soft Glow (shader) 1.0.0 for 26.3"), "{body}");
+    let body = details_body(&index, index.project("glow").unwrap());
+    assert!(body.starts_with("Part of Coordinates HUD."), "{body}");
+    // A group stays listed while any member supports the game: with the
+    // primary's only version gone, the companion's keeps the card.
+    let mut unavailable = sample();
+    unavailable
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap()
+        .versions
+        .clear();
+    unavailable
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "glow")
+        .unwrap()
+        .companion_of = Some("coords_hud".into());
+    assert_eq!(
+        search(&unavailable, &Query::new("", Kind::Mod))
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        ["coords_hud"]
+    );
+    // A primary whose version for this game is taken down still lists the
+    // group when a companion installs; the card reads as usable.
+    with_game(&["0.2"], || {
+        let mut taken_down = sample();
+        taken_down
+            .projects
+            .iter_mut()
+            .find(|p| p.id == "glow")
+            .unwrap()
+            .companion_of = Some("coords_hud".into());
+        let sha = taken_down
+            .projects
+            .iter()
+            .find(|p| p.id == "coords_hud")
+            .unwrap()
+            .versions[0]
+            .file
+            .sha256
+            .clone();
+        taken_down.revoked.push(index::Revoked {
+            id: "coords_hud".into(),
+            sha256: Some(sha),
+            reason: "Test.".into(),
+            date: String::new(),
+        });
+        let found = search(&taken_down, &Query::new("", Kind::Mod));
+        assert_eq!(
+            found.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["coords_hud"]
+        );
+        assert!(found[0].support().installable(), "{:?}", found[0].support());
+        assert!(found[0].blocked.is_none(), "{:?}", found[0].blocked);
+    });
 }
 
 #[test]
@@ -251,8 +542,7 @@ fn data_pack(index: &mut Index, dir: &Path) -> Project {
     version.version = "1.0.0".into();
     version.api = "94".into();
     version.side = None;
-    version.capabilities.clear();
-    version.api_level = None;
+    version.capabilities = Default::default();
     version.requires.clear();
     version.file = index::File {
         name: "lanterns-1.0.0.zip".into(),
@@ -269,7 +559,7 @@ fn data_pack(index: &mut Index, dir: &Path) -> Project {
         versions: vec![version],
         ..base
     });
-    project_of(index.project("lanterns").unwrap()).unwrap()
+    project_of(index, index.project("lanterns").unwrap()).unwrap()
 }
 
 #[test]
@@ -285,8 +575,9 @@ fn a_registry_data_pack_is_checked_then_goes_into_a_world() {
         .collect();
     assert_eq!(found, ["lanterns"]);
     // Not into the game folder: into a world.
-    assert!(install_from(&index, true, None, &p, &dir.join("home"), &|_, _| {}).is_err());
-    let (zip, number) = fetch_datapack_from(&index, true, &p, &dir.join("dl"), &|_| {}).unwrap();
+    assert!(install_from(&index, &Files::LOCAL, &p, &dir.join("home"), &|_, _| {}).is_err());
+    let (zip, number) =
+        fetch_datapack_from(&index, &Files::LOCAL, &p, &dir.join("dl"), &|_| {}).unwrap();
     assert_eq!(number, "1.0.0");
     let world = dir.join("world");
     let pack = crate::datapacks::add(&world, &zip).unwrap();
@@ -296,7 +587,8 @@ fn a_registry_data_pack_is_checked_then_goes_into_a_world() {
     let mut changed = index.clone();
     let at = changed.projects.len() - 1;
     changed.projects[at].versions[0].file.sha256 = "0".repeat(64);
-    let e = fetch_datapack_from(&changed, true, &p, &dir.join("dl2"), &|_| {}).unwrap_err();
+    let e =
+        fetch_datapack_from(&changed, &Files::LOCAL, &p, &dir.join("dl2"), &|_| {}).unwrap_err();
     assert!(e.contains("checksum") || e.contains("SHA-256"), "{e}");
     // Nor one taken down.
     index.revoked.push(index::Revoked {
@@ -305,7 +597,7 @@ fn a_registry_data_pack_is_checked_then_goes_into_a_world() {
         reason: "Test.".into(),
         date: String::new(),
     });
-    let e = fetch_datapack_from(&index, true, &p, &dir.join("dl3"), &|_| {}).unwrap_err();
+    let e = fetch_datapack_from(&index, &Files::LOCAL, &p, &dir.join("dl3"), &|_| {}).unwrap_err();
     assert_eq!(e, "Lanterns was taken down: Test.");
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -333,9 +625,9 @@ fn installs_combined_native_content_as_one_hmod() {
     let b = "b".repeat(40);
     let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
     for (name, text) in [
-        ("horizon-native.json", serde_json::json!({"schema":1,"id":"coords_hud","version":"0.1.0","game":GAME,"horizon":a,"mixins":b,"hooks":1}).to_string()),
-        ("mixins/coords_hud/horizon-mixin.toml", format!("[mod]\nid=\"coords_hud\"\nversion=\"0.1.0\"\n[compatibility]\nhorizon_revision=\"{a}\"\n")),
-        ("horizon-mod.toml", "id=\"coords_hud\"\nname=\"Sound proof\"\nversion=\"0.1.0\"\napi=\"0.2\"\ncapabilities=[\"registries\"]\n".into()),
+        ("Cargo.toml", "[package]\nname='coords_hud'\nversion='0.1.0'\n".into()),
+        ("src/lib.rs", "fn hook() {}".into()),
+        ("horizon-mod.toml", format!("id='coords_hud'\nname='Sound proof'\nversion='0.1.0'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='{GAME}'\nhorizon='{a}'\nmixins='{b}'\n")),
         ("assets/coords_hud/sounds.json", "{}".into()),
     ] {
         zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -353,20 +645,19 @@ fn installs_combined_native_content_as_one_hmod() {
     v.game = GAME.into();
     v.side = None;
     v.requires.clear();
-    v.capabilities.clear();
-    v.api_level = None;
-    v.hooks = Some(1);
+    v.capabilities = Default::default();
     v.file.name = "coords_hud.hmod".into();
     v.file.url = format!("file://{}", archive.display());
     v.file.size = bytes.len() as u64;
     v.file.sha256 = index::sha256(&bytes);
     v.file.signature = None;
     let p = &index.projects[0];
-    let entry = install_version(&index, true, p, &p.versions[0], &home, &|_, _| {}).unwrap();
+    let entry =
+        install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
     assert_eq!(entry.file, "horizon-native-mods/coords_hud.hmod");
     assert_eq!(mod_id(&entry), Some("coords_hud"));
     let bundle = index::native::Bundle::read(&home.join(&entry.file)).unwrap();
-    assert_eq!(bundle.content["assets/coords_hud/sounds.json"], b"{}");
+    assert_eq!(bundle.files["assets/coords_hud/sounds.json"], b"{}");
     assert_eq!(crate::native_status::enabled(&home).len(), 1);
     installed::remove(&home, "coords_hud").unwrap();
     assert!(!home.join(entry.file).exists());
@@ -378,13 +669,14 @@ fn installs_checked_turns_on_and_removes() {
     let index = sample();
     let home = scratch("install");
     let p = hud(&index);
-    let e = install_from(&index, true, None, &p, &home, &|_, _| {}).unwrap_err();
-    assert_eq!(e, format!("Coordinates HUD {NEEDS_PORT}."));
-    let done = put(&index, true, &home).unwrap();
+    let done = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap();
     assert_eq!(done[0].file, "horizon-mods/coords_hud.hmod");
-    assert_eq!(done[0].skipped, [format!("its code ({NEEDS_PORT})")]);
+    assert!(done[0].skipped.is_empty());
     assert_eq!(done[0].verdict.as_deref(), Some("Verified"));
-    assert!(done[0].checksum.starts_with("SHA-256:e1135345"));
+    assert_eq!(
+        done[0].checksum,
+        "SHA-256:f891bde88f4b841fd35c4f3305bc8904b671ebe9d5ad28d5aecc57e8b23fc3ce"
+    );
     assert!(home.join("horizon-mods/coords_hud.hmod").is_file());
     let list = fs::read_to_string(home.join("horizon-mods.txt")).unwrap();
     assert_eq!(list, "mod.coords_hud:true\n");
@@ -395,7 +687,7 @@ fn installs_checked_turns_on_and_removes() {
         0
     );
     // Installed already: nothing to do.
-    let again = put(&index, true, &home).unwrap();
+    let again = put(&index, &Files::LOCAL, &home).unwrap();
     assert_eq!(again, done);
 
     let mut revoked = index.clone();
@@ -414,38 +706,54 @@ fn installs_checked_turns_on_and_removes() {
 
     installed::remove(&home, "coords_hud").unwrap();
     assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
-    assert!(installed::Installed::load(&home).entries.is_empty());
+    assert!(installed::Installed::load(&home)
+        .unwrap()
+        .entries
+        .is_empty());
     fs::remove_dir_all(&home).unwrap();
 }
 
 #[test]
-fn a_mod_that_turned_native_keeps_its_hmod_until_removed() {
-    assert!(stays(true, "horizon-mods/coords_hud.hmod"));
-    assert!(!stays(false, "horizon-mods/coords_hud.hmod"));
-    assert!(!stays(true, "horizon-native-mods/coords_hud.hnmod"));
-    assert!(!stays(true, "horizon-native-mods/coords_hud.hmod"));
-    let index = sample();
-    let home = scratch("turned-native");
-    put(&index, true, &home).unwrap();
-    // As install_version leaves it after the native update.
-    let mut list = installed::Installed::load(&home);
-    list.entries[0].file = "horizon-native-mods/coords_hud.hnmod".into();
-    list.save(&home).unwrap();
-    fs::create_dir_all(home.join("horizon-native-mods")).unwrap();
-    fs::write(home.join("horizon-native-mods/coords_hud.hnmod"), "").unwrap();
-    installed::remove(&home, "coords_hud").unwrap();
-    assert!(!home.join("horizon-native-mods/coords_hud.hnmod").exists());
+fn executable_content_is_refused_without_installing_or_skipping_code() {
+    use std::io::Write;
+    let home = scratch("executable");
+    let path = home.join("executable.hmod");
+    fs::copy(fixtures().join("coords_hud-0.1.0.hmod"), &path).unwrap();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new_append(file).unwrap();
+    zip.start_file("mod.wasm", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"\0asm").unwrap();
+    zip.finish().unwrap();
+    let mut index = sample();
+    let p = &mut index.projects[0];
+    p.key = None;
+    let v = &mut p.versions[0];
+    v.file.url = format!("file://{}", path.display());
+    v.file.size = fs::metadata(&path).unwrap().len();
+    v.file.sha256 = index::sha256_file(&path).unwrap();
+    v.file.signature = None;
+    let e = put(&index, &Files::LOCAL, &home).unwrap_err();
+    assert_eq!(e, "mod.wasm needs a [wasm] section");
     assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
-    fs::remove_dir_all(&home).unwrap();
+    assert!(installed::Installed::load(&home)
+        .unwrap()
+        .entries
+        .is_empty());
+    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 fn installs_a_shader_pack_into_shaderpacks() {
     let index = sample();
     let home = scratch("shader");
-    let p = project_of(index.project("glow").unwrap()).unwrap();
+    let p = project_of(&index, index.project("glow").unwrap()).unwrap();
     assert_eq!(p.support(), super::super::Support::Works);
-    let done = install_from(&index, true, None, &p, &home, &|_, _| {}).unwrap();
+    let done = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap();
     assert_eq!(done[0].file, "shaderpacks/glow-1.0.0.hshader");
     assert_eq!(done[0].kind, Kind::Shader);
     assert!(home.join("shaderpacks/glow-1.0.0.hshader").is_file());
@@ -466,12 +774,389 @@ fn installs_a_shader_pack_into_shaderpacks() {
     assert!(!home.join("shaderpacks/glow-1.0.0.hshader").exists());
     // A file of the same name the registry didn't put there is left alone.
     fs::write(home.join("shaderpacks/glow-1.0.0.hshader"), b"mine").unwrap();
-    let e = install_from(&index, true, None, &p, &home, &|_, _| {}).unwrap_err();
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
     assert_eq!(
         e,
         "shaderpacks/glow-1.0.0.hshader is already there: move it away first."
     );
     fs::remove_dir_all(&home).unwrap();
+}
+
+/// The browser's versions of `id`, as `Registry::versions` gives them.
+fn versions_of(index: &Index, id: &str) -> Vec<Version> {
+    let p = index.project(id).unwrap();
+    p.versions.iter().map(|v| version_of(index, p, v)).collect()
+}
+
+/// A shader pack whose every version is for a shader API the installed game doesn't serve is
+/// marked, and neither picked nor downloaded (#17245).
+#[test]
+#[ignore = "daily"]
+fn shader_packs_for_another_shader_api_are_marked_and_not_installed() {
+    with_game(&["0.2"], marked_and_not_installed);
+}
+
+fn marked_and_not_installed() {
+    let mut index = sample();
+    let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+    glow.versions[0].api = "0.1".into();
+    let versions = versions_of(&index, "glow");
+    assert_eq!(
+        versions[0].blocked.as_deref(),
+        Some("needs shader API 0.1; this Horizon serves 0.2")
+    );
+    assert!(super::super::pick(Kind::Shader, &versions, true).is_none());
+    let p = index.project("glow").unwrap();
+    assert_eq!(
+        newest(&index, p).unwrap_err(),
+        "Soft Glow needs shader API 0.1; this Horizon serves 0.2."
+    );
+    assert!(installable(&index, p).is_none());
+    let home = scratch("shader-api");
+    let project = project_of(&index, p).unwrap();
+    // The card, the CLI and MCP give this answer. As everything that can't be installed here,
+    // it is left out of the list, and listed last with `everything`.
+    let marked =
+        super::super::Support::No("Made for shader API 0.1: this Horizon serves 0.2.".into());
+    assert_eq!(project.support(), marked);
+    assert!(search(&index, &Query::new("", Kind::Shader)).is_empty());
+    let everything = Query {
+        everything: true,
+        ..Query::new("", Kind::Shader)
+    };
+    let listed = search(&index, &everything);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].support(), marked);
+    // Not counted as a mod for the earlier mod system by the note above the list.
+    assert!(matches!(
+        blocked(&index, p),
+        Some(Blocked::OtherShaderApi(_))
+    ));
+    let e = install_from(&index, &Files::LOCAL, &project, &home, &|_, _| {}).unwrap_err();
+    assert_eq!(
+        e,
+        "Soft Glow needs shader API 0.1; this Horizon serves 0.2."
+    );
+    assert!(!home.join("mod-browser").exists(), "nothing was downloaded");
+    assert!(!home.join("shaderpacks").exists());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A newer version that asks for a capability this Horizon doesn't know is passed over by an
+/// install, as the page and automatic updates pass it over (`installable`): Install takes the
+/// newest version the game can load, and says why when there is none.
+#[test]
+fn install_passes_over_a_newer_version_this_horizon_cant_load() {
+    let mut index = sample();
+    let entry = index
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap();
+    entry.versions[0].game = GAME.into();
+    let loadable = entry.versions[0].version.clone();
+    let mut newer = entry.versions[0].clone();
+    newer.version = "9.0.0".into();
+    newer.capabilities = vec!["game-read".to_string()].into();
+    newer.file.sha256 = "1".repeat(64);
+    entry.versions.insert(0, newer);
+    let p = index.project("coords_hud").unwrap();
+    assert_eq!(installable(&index, p).unwrap().version, loadable);
+    assert_eq!(newest(&index, p).unwrap().version, loadable);
+    let home = scratch("unknown-capability");
+    let done = install_from(&index, &Files::LOCAL, &hud(&index), &home, &|_, _| {}).unwrap();
+    assert_eq!(done[0].version, loadable);
+    fs::remove_dir_all(&home).unwrap();
+    let mut only = index.clone();
+    only.projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap()
+        .versions
+        .truncate(1);
+    let e = newest(&only, only.project("coords_hud").unwrap()).unwrap_err();
+    assert!(e.contains("earlier mod system (game-read)"), "{e}");
+}
+
+/// A newer version for a shader API the installed game doesn't serve above one for a line it
+/// does: the one that runs is picked, installed and updated to.
+#[test]
+#[ignore = "daily"]
+fn a_shader_pack_offers_its_newest_version_for_this_shader_api() {
+    with_game(&["0.2"], offers_its_newest_version_for_the_games_shader_api);
+}
+
+fn offers_its_newest_version_for_the_games_shader_api() {
+    let mut index = sample();
+    let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+    let mut old_api = glow.versions[0].clone();
+    old_api.version = "1.1.0".into();
+    old_api.api = "0.1".into();
+    old_api.file.sha256 = "1".repeat(64);
+    glow.versions.insert(0, old_api);
+    let versions = versions_of(&index, "glow");
+    let picked = super::super::pick(Kind::Shader, &versions, true).unwrap();
+    assert_eq!(picked.number, "1.0.0");
+    let p = index.project("glow").unwrap();
+    assert_eq!(newest(&index, p).unwrap().version, "1.0.0");
+    assert_eq!(installable(&index, p).unwrap().version, "1.0.0");
+    let home = scratch("shader-api-mixed");
+    let project = project_of(&index, p).unwrap();
+    assert_eq!(project.support(), super::super::Support::Works);
+    let done = install_from(&index, &Files::LOCAL, &project, &home, &|_, _| {}).unwrap();
+    assert_eq!(done[0].version, "1.0.0");
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A registry shader pack made for shader API 0.1 on disk, as the registry's 13 packs are:
+/// `glow`'s only version, or its newest above the sample's 0.2 one.
+fn glow_for_0_1(index: &mut Index, dir: &Path, only: bool) {
+    use std::io::Write;
+    let path = dir.join("glow-0.9.0.hshader");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name, text) in [
+        (
+            horizon_shader_api::MANIFEST,
+            "schema = 1\nid = \"glow\"\nname = \"Soft Glow\"\nversion = \"0.9.0\"\napi = \"0.1\"\n\
+             [[post]]\nfile = \"post.wgsl\"\n",
+        ),
+        (
+            "post.wgsl",
+            "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n",
+        ),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+    let mut version = glow.versions[0].clone();
+    version.version = "0.9.0".into();
+    version.api = "0.1".into();
+    version.file = index::File {
+        name: "glow-0.9.0.hshader".into(),
+        url: format!("file://{}", path.display()),
+        size: fs::metadata(&path).unwrap().len(),
+        sha256: index::sha256_file(&path).unwrap(),
+        signature: None,
+    };
+    if only {
+        glow.versions.clear();
+    }
+    glow.versions.insert(0, version);
+}
+
+/// What the browser, an install and an automatic update make of `glow` in `index`: the version
+/// each takes (an install really downloads and checks it), or the reason the card gives.
+fn glow_taken(index: &Index, name: &str) -> Result<String, String> {
+    let p = index.project("glow").unwrap();
+    let project = project_of(index, p).unwrap();
+    let home = scratch(name);
+    let installed = install_from(index, &Files::LOCAL, &project, &home, &|_, _| {});
+    let versions = versions_of(index, "glow");
+    let picked = super::super::pick(Kind::Shader, &versions, true);
+    let listed = search(index, &Query::new("", Kind::Shader)).len() == 1;
+    let taken = match (installed, project.support()) {
+        (Ok(done), super::super::Support::Works) => {
+            let version = done[0].version.clone();
+            assert!(home.join(&done[0].file).is_file());
+            // The three places agree: the card, the picked version, the install, the update.
+            assert_eq!(picked.unwrap().number, version);
+            assert_eq!(newest(index, p).unwrap().version, version);
+            assert_eq!(installable(index, p).unwrap().version, version);
+            assert!(listed);
+            Ok(version)
+        }
+        (Err(refused), super::super::Support::No(why)) => {
+            assert!(picked.is_none() && installable(index, p).is_none() && !listed);
+            assert!(newest(index, p).is_err());
+            assert!(!home.join("mod-browser").exists(), "nothing was downloaded");
+            assert!(
+                refused.starts_with("Soft Glow needs shader API "),
+                "{refused}"
+            );
+            Err(why)
+        }
+        other => panic!("the card and the install disagree: {other:?}"),
+    };
+    fs::remove_dir_all(&home).unwrap();
+    taken
+}
+
+/// The launcher offers and installs a shader pack for the game it installed, not for the build
+/// it is itself (#17527): a game that serves 0.1 and 0.2, one that serves only 0.2 (main since
+/// #15886), and the Nightly of 2026-11-13, whose `--launch-api` says 0.1. The 0.1 file goes
+/// through the index's checks although this launcher's own checker can't read it.
+#[test]
+#[ignore = "daily"]
+fn shader_packs_are_offered_for_the_shader_api_the_installed_game_serves() {
+    let dir = scratch("shader-api-game");
+    let only_0_2 = sample();
+    let (mut only_0_1, mut mixed) = (sample(), sample());
+    glow_for_0_1(&mut only_0_1, &dir, true);
+    glow_for_0_1(&mut mixed, &dir, false);
+    let taken = |game: &[&str], index: &Index| with_game(game, || glow_taken(index, "taken"));
+    let ok = |version: &str| Ok(version.to_owned());
+    let made_for = |api: &str, served: &str| {
+        Err(format!(
+            "Made for shader API {api}: this Horizon serves {served}."
+        ))
+    };
+
+    let both = ["0.1", "0.2"];
+    assert_eq!(taken(&both, &only_0_1), ok("0.9.0"));
+    assert_eq!(taken(&both, &only_0_2), ok("1.0.0"));
+    assert_eq!(taken(&both, &mixed), ok("0.9.0"));
+
+    assert_eq!(taken(&["0.2"], &only_0_1), made_for("0.1", "0.2"));
+    assert_eq!(taken(&["0.2"], &only_0_2), ok("1.0.0"));
+    assert_eq!(taken(&["0.2"], &mixed), ok("1.0.0"));
+
+    assert_eq!(taken(&["0.1"], &only_0_1), ok("0.9.0"));
+    assert_eq!(taken(&["0.1"], &only_0_2), made_for("0.2", "0.1"));
+    assert_eq!(taken(&["0.1"], &mixed), ok("0.9.0"));
+
+    // A game that gave no answer: the launcher's own line, as before.
+    assert_eq!(glow_taken(&only_0_1, "taken"), made_for("0.1", "0.2"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two instances playing different games: what is installed into one, updated in it and marked
+/// in its pack list goes by the game that instance plays, not by the selected instance's
+/// (#17527). In its own launcher folders, since it installs versions and makes an instance.
+#[test]
+fn a_shader_pack_goes_by_the_game_of_the_instance_it_is_for() {
+    const CHILD: &str = "HORIZON_TEST_TWO_GAMES";
+    let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) else {
+        let root = scratch("two-games");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                "browser::horizon::tests::a_shader_pack_goes_by_the_game_of_the_instance_it_is_for",
+                "--nocapture",
+            ])
+            .env(CHILD, &root)
+            .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
+            .env("HORIZON_HOME", root.join("game"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{said}");
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    };
+    use crate::game_shader_api::tests::answers;
+    // The selected instance plays the launcher's version, the newest: a game from main. The
+    // other one keeps the Nightly of 2026-11-13.
+    answers("nightly-2026-11-13-9f42064", &["0.1"]);
+    answers("nightly-2026-11-16-aaaaaaa", &["0.2"]);
+    let selected = crate::instances::selected();
+    crate::instances::create("Kept", None).unwrap();
+    let kept = crate::instances::edit("Kept", |meta| {
+        meta.version = Some("nightly-2026-11-13-9f42064".into());
+    })
+    .unwrap();
+    assert_ne!(kept.home, selected.home);
+    assert_eq!(crate::game_shader_api::served(), ["0.2"]);
+
+    let for_0_2 = sample();
+    let mut for_0_1 = sample();
+    glow_for_0_1(&mut for_0_1, &root, true);
+    let install = |index: &Index, home: &Path| {
+        let project = project_of(index, index.project("glow").unwrap()).unwrap();
+        let done = install_from(index, &Files::LOCAL, &project, home, &|_, _| {});
+        done.map(|done| done[0].version.clone())
+    };
+    assert_eq!(
+        install(&for_0_2, &kept.home).unwrap_err(),
+        "Soft Glow needs shader API 0.2; this Horizon serves 0.1."
+    );
+    {
+        // An operation on one folder that reaches into another (an instance's command that
+        // installs into another profile): each folder goes by its own game, and the outer
+        // one's comes back.
+        use crate::game_shader_api::{for_home, served};
+        let _outer = for_home(&selected.home);
+        assert_eq!(served(), ["0.2"]);
+        assert_eq!(install(&for_0_1, &kept.home).unwrap(), "0.9.0");
+        assert_eq!(served(), ["0.2"]);
+        let inner = for_home(&kept.home);
+        let same = for_home(&kept.home);
+        assert_eq!(served(), ["0.1"]);
+        drop(same);
+        assert_eq!(served(), ["0.1"]);
+        drop(inner);
+        assert_eq!(served(), ["0.2"]);
+    }
+    assert_eq!(
+        install(&for_0_1, &selected.home).unwrap_err(),
+        "Soft Glow needs shader API 0.1; this Horizon serves 0.2."
+    );
+    assert_eq!(install(&for_0_2, &selected.home).unwrap(), "1.0.0");
+
+    // An installed game that didn't say its lines (too slow at its first start, say): no shader
+    // pack goes in by the launcher's own line, not even one refused as made for another game,
+    // and the next install asks it again and goes by its answer.
+    let quiet = "nightly-2026-11-17-bbbbbbb";
+    fs::create_dir_all(crate::backend::version_dir(quiet)).unwrap();
+    fs::write(crate::backend::version_dir(quiet).join(".installed"), "").unwrap();
+    crate::instances::create("Quiet", None).unwrap();
+    let quiet_home = crate::instances::edit("Quiet", |meta| meta.version = Some(quiet.into()))
+        .unwrap()
+        .home;
+    assert_eq!(
+        install(&for_0_1, &quiet_home).unwrap_err(),
+        "Soft Glow: the installed game didn't say which shader API it serves. Try again."
+    );
+    assert!(
+        !quiet_home.join("mod-browser").exists(),
+        "nothing was downloaded"
+    );
+    crate::game_shader_api::tests::will_say(quiet, &["0.1"]);
+    assert_eq!(install(&for_0_1, &quiet_home).unwrap(), "0.9.0");
+
+    // A newer version for 0.2 comes out: the instance on the Nightly stays on its 0.1 version.
+    let mut newer = sample();
+    glow_for_0_1(&mut newer, &root, false);
+    newer
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "glow")
+        .unwrap()
+        .versions
+        .swap(0, 1);
+    let play = auto::Context { in_pack: false };
+    let report = auto::run_with(&newer, &Files::LOCAL, &kept.home, &play, &|_, _| {});
+    assert_eq!(report, auto::Report::default());
+    assert!(kept.home.join("shaderpacks/glow-0.9.0.hshader").is_file());
+    // Its pack list doesn't mark the pack its game runs.
+    let listed = crate::packs::list(&kept.home, crate::packs::Kind::Shader);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].unsupported, None);
+}
+
+/// A shader pack for this build's shader API, and a shaders/-folder pack (which names none), are
+/// left as they were.
+#[test]
+fn shader_packs_for_this_shader_api_are_offered_as_before() {
+    let mut index = sample();
+    let versions = versions_of(&index, "glow");
+    assert_eq!(versions[0].blocked, None);
+    let support = |index: &Index| {
+        project_of(index, index.project("glow").unwrap())
+            .unwrap()
+            .support()
+    };
+    assert_eq!(support(&index), super::super::Support::Works);
+    let glow = index.projects.iter_mut().find(|p| p.id == "glow").unwrap();
+    glow.kind = index::Kind::ShaderPack;
+    glow.versions[0].api = String::new();
+    assert_eq!(versions_of(&index, "glow")[0].blocked, None);
+    assert_eq!(support(&index), super::super::Support::Works);
 }
 
 #[test]
@@ -482,15 +1167,15 @@ fn refuses_a_changed_file_a_taken_id_and_local_files_from_the_real_registry() {
     let mut tampered = index.clone();
     let cozy = tampered.projects[1].versions[0].file.url.clone();
     tampered.projects[0].versions[0].file.url = cozy;
-    let e = put(&tampered, true, &home).unwrap_err();
+    let e = put(&tampered, &Files::LOCAL, &home).unwrap_err();
     assert!(e.contains("larger than its source says"), "{e}");
     assert!(!home.join("horizon-mods").exists());
 
-    let e = put(&index, false, &home).unwrap_err();
+    let e = put(&index, &Files::default(), &home).unwrap_err();
     assert!(e.contains("file servers"), "{e}");
 
     fs::create_dir_all(home.join("horizon-mods/coords_hud")).unwrap();
-    let e = put(&index, true, &home).unwrap_err();
+    let e = put(&index, &Files::LOCAL, &home).unwrap_err();
     assert!(e.contains("already in horizon-mods"), "{e}");
 
     let mut taken_down = index.clone();
@@ -500,7 +1185,7 @@ fn refuses_a_changed_file_a_taken_id_and_local_files_from_the_real_registry() {
         reason: "Test.".into(),
         date: String::new(),
     });
-    let e = put(&taken_down, true, &home).unwrap_err();
+    let e = put(&taken_down, &Files::LOCAL, &home).unwrap_err();
     assert_eq!(e, "Coordinates HUD was taken down: Test.");
     fs::remove_dir_all(&home).unwrap();
 }
@@ -517,7 +1202,7 @@ fn registry_versions_run_when_made_for_this_game() {
         let p = index.project(id).unwrap();
         p.versions
             .iter()
-            .map(|x| version_of(&index, p, x, None))
+            .map(|x| version_of(&index, p, x))
             .collect()
     };
     assert_eq!(
@@ -526,10 +1211,68 @@ fn registry_versions_run_when_made_for_this_game() {
             .number,
         "1.0.0"
     );
-    // A WebAssembly mod is never picked: it needs a native port.
     let hud = versions("coords_hud");
-    assert_eq!(hud[0].blocked.as_deref(), Some(NEEDS_PORT));
-    assert!(pick(Kind::Mod, &hud, false).is_none());
+    assert!(hud[0].blocked.is_none());
+    assert_eq!(pick(Kind::Mod, &hud, false).unwrap().number, "0.1.0");
+}
+
+#[test]
+fn a_project_made_for_the_earlier_mod_system_says_it_cant_be_installed() {
+    let mut index = sample();
+    let hud = index
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap();
+    hud.versions[0].game = GAME.into();
+    hud.versions[0].capabilities = vec!["game-read".to_string()].into();
+    let p = project_of(&index, index.project("coords_hud").unwrap()).unwrap();
+    assert!(!p.support().installable());
+    assert!(p.support().reason().unwrap().contains("earlier mod system"));
+    // Beside a mod that installs, with fewer downloads:
+    let mut other = index.project("coords_hud").unwrap().clone();
+    other.id = "lanterns_plus".into();
+    other.versions[0].capabilities = Default::default();
+    other.downloads = 0;
+    index.projects.push(other);
+    index
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap()
+        .downloads = 1_000_000;
+    let ids = |everything: bool| -> Vec<String> {
+        let mut q = Query::new("", Kind::Mod);
+        q.everything = everything;
+        search(&index, &q).into_iter().map(|p| p.id).collect()
+    };
+    // The list leaves it out, as the note above it says.
+    assert!(!ids(false).iter().any(|id| id == "coords_hud"));
+    // Asked for everything, it comes after what installs, despite its downloads.
+    let order = ids(true);
+    let at = |id: &str| order.iter().position(|o| o == id).unwrap();
+    assert!(at("lanterns_plus") < at("coords_hud"), "{order:?}");
+    // The same project with a version this Horizon can use installs as before.
+    let mut fine = sample();
+    fine.projects
+        .iter_mut()
+        .find(|p| p.id == "coords_hud")
+        .unwrap()
+        .versions[0]
+        .game = GAME.into();
+    let p = project_of(&fine, fine.project("coords_hud").unwrap()).unwrap();
+    assert!(p.blocked.is_none());
+}
+
+#[test]
+fn a_summary_the_registry_cut_mid_word_ends_on_a_whole_word() {
+    let cut = format!("{} and tools at the crafti", "x".repeat(SUMMARY_CUT - 24));
+    assert_eq!(cut.chars().count(), SUMMARY_CUT);
+    assert!(summary(&cut).ends_with(" at the…"), "{}", summary(&cut));
+    // Whole sentences, and short ones, stay as written.
+    let whole = format!("{}.", "x ".repeat(SUMMARY_CUT / 2));
+    assert_eq!(summary(&whole), whole);
+    assert_eq!(summary("A short one"), "A short one");
 }
 
 #[test]
@@ -549,24 +1292,6 @@ fn owner_links_only_take_github_logins() {
     ] {
         assert!(!github_login(bad), "{bad}");
     }
-}
-
-/// A version that calls mod API functions the game doesn't have is marked and skipped.
-#[test]
-fn versions_for_a_newer_horizon_are_not_installed() {
-    let mut index = sample();
-    index.projects[0].versions[0].api_level = Some(1);
-    let p = index.project("coords_hud").unwrap();
-    let e = newest(&index, p, Some(0)).unwrap_err();
-    assert_eq!(
-        e,
-        "Coordinates HUD needs a newer Horizon than the game you play: update it first."
-    );
-    assert!(newest(&index, p, Some(1)).is_ok());
-    assert!(newest(&index, p, None).is_ok());
-    // In the browser, a WebAssembly mod needs a native port first.
-    let v = version_of(&index, p, &p.versions[0], Some(0));
-    assert_eq!(v.blocked.as_deref(), Some(NEEDS_PORT));
 }
 
 #[test]
@@ -632,18 +1357,1552 @@ fn a_project_is_starred_on_the_repository_its_source_is_in() {
     }
 }
 
+/// A zip in the native format this Horizon retired (`horizon-native.json`, as `zoom` 2.0.0 was).
+fn retired_native(path: &Path) {
+    use std::io::Write;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for name in [
+        "horizon-native.json",
+        "mixins/coords_hud/horizon-mixin.toml",
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"{}").unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+/// The browser's list holding `coords_hud` at `version` in `file`, turned on.
+fn old_entry(home: &Path, file: &str, version: &str) -> Vec<installed::Entry> {
+    let entry = serde_json::json!({
+        "source": "horizon", "project": "coords_hud", "slug": "coords_hud",
+        "title": "Coordinates HUD", "kind": "mod", "version": version, "number": version,
+        "file": file, "checksum": "SHA-256:00", "page": ""
+    });
+    let list = installed::Installed {
+        entries: vec![serde_json::from_value(entry).unwrap()],
+    };
+    list.save(home).unwrap();
+    java::set_enabled(home, "coords_hud", true).unwrap();
+    list.entries
+}
+
+/// An id that was a native mod and came back as a plain mod (`zoom` 3.0.0): the player's
+/// entry from then points into `horizon-native-mods/`, at a file that is gone or in the retired
+/// native format. Installing the mod replaces that entry, so its row reads the new file. So does
+/// an entry of the very version installed whose file is gone: it is downloaded again.
 #[test]
-fn a_picked_version_is_kept_until_it_is_cleared() {
-    let home = scratch("chosen-versions");
-    assert!(chosen(&home).is_empty());
-    set_chosen(&home, "skins_3d", Some("1.0.1")).unwrap();
-    set_chosen(&home, "flair", Some("1.0.0")).unwrap();
-    assert_eq!(
-        chosen(&home).get("skins_3d").map(String::as_str),
-        Some("1.0.1")
+fn a_stale_native_entry_is_replaced_by_the_mod_the_id_became() {
+    let index = sample();
+    let p = hud(&index);
+    let current = &index.project("coords_hud").unwrap().versions[0].version;
+    let native = "horizon-native-mods/coords_hud.hmod";
+    for (case, old, version, retired) in [
+        ("gone", native, "0.0.1", false),
+        ("retired", native, "0.0.1", true),
+        (
+            "same-version-gone",
+            "horizon-mods/coords_hud.hmod",
+            current.as_str(),
+            false,
+        ),
+    ] {
+        let home = scratch(&format!("stale-native-{case}"));
+        if retired {
+            retired_native(&home.join(old));
+        }
+        old_entry(&home, old, version);
+
+        let done = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap();
+        assert_eq!(done[0].file, "horizon-mods/coords_hud.hmod");
+        let list = installed::Installed::load(&home).unwrap().entries;
+        assert_eq!(list, done);
+        let package = horizon_platform::mod_package::Package::read(&home.join(&list[0].file));
+        assert_eq!(package.unwrap().manifest.id, "coords_hud");
+        assert!(!home.join(native).exists());
+        assert!(java::is_enabled(&home, "coords_hud"));
+        assert!(crate::native_status::enabled(&home).is_empty());
+        fs::remove_dir_all(&home).unwrap();
+    }
+}
+
+/// A zip at `path` holding `name` with `text`: an archive this Horizon can't read as a mod.
+fn outdated(path: &Path, name: &str, text: &str) -> Vec<u8> {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    zip.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+    zip.finish().unwrap();
+    assert!(horizon_platform::mod_package::Package::read(path).is_err());
+    fs::read(path).unwrap()
+}
+
+/// As `zoom` 1.0.0's manifest was, made for the earlier mod system.
+const EARLIER: &str = "id = \"coords_hud\"\nversion = \"0.0.1\"\ncapabilities = [\"render\"]\n";
+const HUD: &str = "horizon-mods/coords_hud.hmod";
+
+/// [`old_entry`] for [`HUD`], with the checksum of the file that is there.
+fn old_entry_checked(home: &Path) -> Vec<installed::Entry> {
+    let mut list = installed::Installed {
+        entries: old_entry(home, HUD, "0.0.1"),
+    };
+    let hash = index::sha256_file(&home.join(HUD)).unwrap();
+    list.entries[0].checksum = format!("SHA-256:{hash}");
+    list.save(home).unwrap();
+    list.entries
+}
+
+/// The files moved aside in `horizon-mods/`.
+fn backups(home: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(home.join("horizon-mods"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().contains(".hmod.replaced-"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// An entry from the earlier mod system (as `zoom` 1.0.0 was) names a `.hmod` right where the new
+/// file goes, an archive this Horizon can't read as a mod. Installing the mod replaces it, and
+/// the old file is kept beside it, though the entry's checksum names it. A file there that is
+/// no archive at all is refused as before and stays.
+#[test]
+fn an_outdated_mod_file_is_replaced_by_the_new_version() {
+    let index = sample();
+    let p = hud(&index);
+
+    let home = scratch("stale-outdated");
+    let old = home.join(HUD);
+    let before = outdated(&old, "horizon-mod.toml", EARLIER);
+    old_entry_checked(&home);
+
+    let done = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap();
+    assert_eq!(done[0].file, HUD);
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, done);
+    let package = horizon_platform::mod_package::Package::read(&old).unwrap();
+    assert_eq!(package.manifest.version, done[0].version);
+    assert!(java::is_enabled(&home, "coords_hud"));
+    let kept = backups(&home);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(&kept[0]).unwrap(), before);
+    fs::remove_dir_all(&home).unwrap();
+
+    let home = scratch("stale-not-an-archive");
+    let old = home.join(HUD);
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "not an archive").unwrap();
+    let list = old_entry(&home, HUD, "0.0.1");
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
+    assert!(e.contains("Cannot inspect installed"), "{e}");
+    assert_eq!(fs::read(&old).unwrap(), b"not an archive");
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, list);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// An archive at the entry's path that the entry's checksum doesn't name (a file the player put
+/// there) isn't lost: it is moved aside under a name the game doesn't load, and stays.
+#[test]
+fn an_unrelated_archive_where_the_mod_goes_is_kept_beside_it() {
+    let index = sample();
+    let p = hud(&index);
+    let home = scratch("stale-outdated-unrelated");
+    let before = outdated(&home.join(HUD), "notes.txt", "mine");
+    old_entry(&home, HUD, "0.0.1");
+
+    let done = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap();
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, done);
+    assert!(horizon_platform::mod_package::Package::read(&home.join(HUD)).is_ok());
+    let kept = backups(&home);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(&kept[0]).unwrap(), before);
+    let loaded = horizon_platform::mod_package::manifest::find(&home.join("horizon-mods"));
+    assert_eq!(loaded, [home.join(HUD)]);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// The list can't be saved once the new file is in: the old file comes back to its place, with
+/// its entry, and nothing of the install is left.
+#[test]
+fn a_failed_save_puts_the_outdated_file_back() {
+    let index = sample();
+    let p = hud(&index);
+    let home = scratch("stale-outdated-save-fails");
+    let before = outdated(&home.join(HUD), "horizon-mod.toml", EARLIER);
+    let list = old_entry_checked(&home);
+    fs::create_dir_all(home.join("mod-browser/downloads")).unwrap();
+
+    // Read but not replaced: held without delete sharing on Windows, in a folder that takes no
+    // new file on Unix.
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(home.join("mod-browser.json"))
+            .unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(home.join("probe"), "").is_ok() {
+            eprintln!("skipped: permissions don't stop this user (root?)");
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_dir_all(&home).unwrap();
+            return;
+        }
+    }
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
+    #[cfg(windows)]
+    drop(held);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(e.contains("mod-browser.json"), "{e}");
+    assert_eq!(fs::read(home.join(HUD)).unwrap(), before);
+    assert_eq!(backups(&home), Vec::<PathBuf>::new());
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, list);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// `horizon-mods` is a link (a junction on Windows) to a folder outside the game folder: the
+/// outdated file behind it is not replaced or moved.
+#[test]
+fn an_outdated_file_behind_a_linked_mod_folder_is_left_alone() {
+    let index = sample();
+    let p = hud(&index);
+    let home = scratch("stale-outdated-linked-folder");
+    let outside = scratch("stale-outdated-linked-folder-outside");
+    let before = outdated(
+        &outside.join("coords_hud.hmod"),
+        "horizon-mod.toml",
+        EARLIER,
     );
-    set_chosen(&home, "skins_3d", None).unwrap();
-    assert_eq!(chosen(&home).keys().collect::<Vec<_>>(), ["flair"]);
-    fs::write(home.join(CHOSEN), b"not json").unwrap();
-    assert!(chosen(&home).is_empty(), "an unreadable file picks nothing");
+    let link = home.join("horizon-mods");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([&link, &outside])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !made {
+        eprintln!("skipped: this account can't make folder links");
+        fs::remove_dir_all(&home).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+        return;
+    }
+    let list = old_entry_checked(&home);
+
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
+    assert!(e.contains("leads outside the game folder"), "{e}");
+    assert_eq!(fs::read(outside.join("coords_hud.hmod")).unwrap(), before);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, list);
+    let downloads = home.join("mod-browser/downloads");
+    assert_eq!(fs::read_dir(downloads).map_or(0, |d| d.count()), 0);
+    // The link itself goes, never what it points at.
+    #[cfg(windows)]
+    fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(&link).unwrap();
+    fs::remove_dir_all(&home).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+}
+
+/// Two files moved aside in the same second get two names, and an earlier one is never
+/// written over.
+#[test]
+fn a_backup_name_is_never_taken_twice() {
+    let home = scratch("backup-names");
+    let file = home.join("coords_hud.hmod");
+    let first = reserve_backup(&file, 7).unwrap();
+    fs::write(&first, "earlier").unwrap();
+    let second = reserve_backup(&file, 7).unwrap();
+    let third = reserve_backup(&file, 7).unwrap();
+    assert_eq!(first, home.join("coords_hud.hmod.replaced-7"));
+    assert_eq!(second, home.join("coords_hud.hmod.replaced-7-1"));
+    assert_eq!(third, home.join("coords_hud.hmod.replaced-7-2"));
+    assert_eq!(fs::read(&first).unwrap(), b"earlier");
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A retired native file the launcher can't read right now (another program holds it, or no
+/// permission) is not taken for gone or retired: the install refuses, as before, and leaves the
+/// file and the list as they were.
+#[test]
+fn an_old_native_file_that_cannot_be_read_is_left_alone() {
+    let index = sample();
+    let p = hud(&index);
+    let home = scratch("stale-native-unreadable");
+    let old = home.join("horizon-native-mods/coords_hud.hmod");
+    retired_native(&old);
+    let before = fs::read(&old).unwrap();
+    let list = old_entry(&home, "horizon-native-mods/coords_hud.hmod", "0.0.1");
+
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&old)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&old).is_ok() {
+            eprintln!("skipped: permissions don't stop this user (root?)");
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::remove_dir_all(&home).unwrap();
+            return;
+        }
+    }
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
+    #[cfg(windows)]
+    drop(held);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(e.contains("Cannot inspect installed"), "{e}");
+    assert_eq!(fs::read(&old).unwrap(), before);
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, list);
+    assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// An old entry whose path is a link to a retired native file elsewhere: the install refuses,
+/// and neither the link nor what it points at is removed.
+#[test]
+fn a_linked_old_native_file_is_left_alone() {
+    let index = sample();
+    let p = hud(&index);
+    let home = scratch("stale-native-link");
+    let real = home.join("elsewhere/coords_hud.hmod");
+    retired_native(&real);
+    let before = fs::read(&real).unwrap();
+    let link = home.join("horizon-native-mods/coords_hud.hmod");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, &link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&real, &link);
+    if let Err(e) = made {
+        eprintln!("skipped: this account can't make links: {e}");
+        fs::remove_dir_all(&home).unwrap();
+        return;
+    }
+    let list = old_entry(&home, "horizon-native-mods/coords_hud.hmod", "0.0.1");
+
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
+    assert!(e.contains("Cannot inspect installed"), "{e}");
+    assert_eq!(fs::read(&real).unwrap(), before);
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, list);
+    assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
+    let downloads = home.join("mod-browser/downloads");
+    assert_eq!(fs::read_dir(downloads).map_or(0, |d| d.count()), 0);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// An old entry whose path is not a regular file (here a folder; a pipe is never opened) isn't
+/// taken for a retired archive: the install refuses and the folder stays as it was.
+#[test]
+fn an_old_native_path_that_is_not_a_file_is_left_alone() {
+    let index = sample();
+    let p = hud(&index);
+    let home = scratch("stale-native-folder");
+    let old = home.join("horizon-native-mods/coords_hud.hmod");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("horizon-native.json"), b"{}").unwrap();
+    let list = old_entry(&home, "horizon-native-mods/coords_hud.hmod", "0.0.1");
+
+    let e = install_from(&index, &Files::LOCAL, &p, &home, &|_, _| {}).unwrap_err();
+    assert!(e.contains("Cannot inspect installed"), "{e}");
+    assert_eq!(fs::read(old.join("horizon-native.json")).unwrap(), b"{}");
+    assert_eq!(installed::Installed::load(&home).unwrap().entries, list);
+    assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// The registry list's bases in these tests.
+const BASES: [&str; 2] = [
+    "https://dl.playhorizon.dev/{tag}/{file}",
+    "https://second.example.org/r/{tag}/{file}",
+];
+
+fn registry_list(seq: u64, text: &str) -> horizon_release_sign::dist::List {
+    use horizon_release_sign::dist;
+    dist::List {
+        epoch: 1,
+        seq,
+        digest: String::new(),
+        issued_at: None,
+        body: dist::Body::Registry(dist::Registry {
+            index: dist::Pin {
+                sha256: horizon_release_sign::sha256_hex(text.as_bytes()),
+                size: text.len() as u64,
+            },
+            bases: BASES.iter().map(|b| b.to_string()).collect(),
+        }),
+        bytes: Vec::new(),
+    }
+}
+
+fn verified_list(seq: u64, text: &str) -> list::Verified {
+    list::Verified::of(&registry_list(seq, text)).unwrap()
+}
+
+/// The launcher's read of the index `list` pins, into `home`.
+fn index_from(
+    home: &Path,
+    list: &horizon_release_sign::dist::List,
+    get: &list::Get<'_>,
+) -> Result<String, String> {
+    let list = list::Verified::of(list)?;
+    let now = holds(|| Ok(list.clone()));
+    list::text(home, &list, get, &now)
+}
+
+/// An operation's read after a refresh, into `home`.
+fn index_in(
+    records: &Path,
+    anchor: &horizon_release_sign::dist_store::Anchor,
+    built_in: &[String],
+    home: &Path,
+    get: &list::Get<'_>,
+) -> Result<String, String> {
+    let fresh = std::time::Duration::ZERO;
+    let refresh = || {
+        horizon_release_sign::dist_store::refresh(records, anchor, built_in, |url, cap| {
+            get(url, cap as u64)
+        })
+        .map(drop)
+    };
+    let now = store(records, anchor);
+    list::current_in(&refresh, &now, home, fresh).and_then(|v| list::text(home, &v, get, &now))
+}
+
+/// The registry list the store in `records` holds, given under its shared lock, as the launcher's own store gives it.
+fn store<'a>(
+    records: &'a Path,
+    anchor: &'a horizon_release_sign::dist_store::Anchor,
+) -> impl Fn(&mut dyn FnMut(Result<list::Verified, String>)) + 'a {
+    move |then| {
+        horizon_release_sign::dist_store::with_snapshot(records, anchor, |snapshot| {
+            then(list::Verified::in_snapshot(snapshot))
+        })
+    }
+}
+
+/// A store that holds what `read` gives, each time it is read.
+fn holds(
+    read: impl Fn() -> Result<list::Verified, String>,
+) -> impl Fn(&mut dyn FnMut(Result<list::Verified, String>)) {
+    move |then| then(read())
+}
+
+/// What `before_play` reads for `home`, without the network.
+fn kept_in(
+    records: &Path,
+    anchor: &horizon_release_sign::dist_store::Anchor,
+    home: &Path,
+) -> Result<String, String> {
+    list::sync_in(&store(records, anchor), home, home).map(|(_, text)| text)
+}
+
+fn object_url(base: &str, text: &str) -> String {
+    horizon_release_sign::dist::fill(
+        base,
+        "objects",
+        &horizon_release_sign::sha256_hex(text.as_bytes()),
+    )
+}
+
+#[test]
+fn the_index_comes_by_the_lists_pin_and_is_kept_by_digest() {
+    let home = tempfile::tempdir().unwrap();
+    let text = fs::read_to_string(fixtures().join("index-v1.json")).unwrap();
+    let list = registry_list(4, &text);
+    let asked = Mutex::new(Vec::new());
+    let get = |url: &str, max: u64| {
+        asked.lock().unwrap().push((url.to_owned(), max));
+        Ok(text.clone().into_bytes())
+    };
+    assert_eq!(index_from(home.path(), &list, &get).unwrap(), text);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [(object_url(BASES[0], &text), text.len() as u64)]
+    );
+    // The game's read, and the old path written for older games.
+    assert_eq!(index::record::read(home.path(), None).unwrap(), text);
+    assert_eq!(fs::read_to_string(home.path().join(CACHE)).unwrap(), text);
+    // A copy whose index file went is written again, not only read past.
+    let sha = horizon_release_sign::sha256_hex(text.as_bytes());
+    fs::remove_file(index::record::index_path(home.path(), &sha)).unwrap();
+    assert_eq!(index_from(home.path(), &list, &get).unwrap(), text);
+    assert_eq!(index::record::read(home.path(), None).unwrap(), text);
+    // Kept: no second fetch.
+    let offline = |_: &str, _: u64| -> Result<Vec<u8>, String> { panic!("fetched again") };
+    assert_eq!(index_from(home.path(), &list, &offline).unwrap(), text);
+}
+
+#[test]
+fn other_bytes_from_a_base_are_refused_and_the_next_base_tried() {
+    let home = tempfile::tempdir().unwrap();
+    let text = String::from("{\"projects\": []}");
+    let list = registry_list(1, &text);
+    let second = object_url(BASES[1], &text);
+    let get = |url: &str, _: u64| match url == second {
+        true => Ok(text.clone().into_bytes()),
+        false => Ok(text.replace('[', "(").into_bytes()),
+    };
+    assert_eq!(index_from(home.path(), &list, &get).unwrap(), text);
+    let bad = tempfile::tempdir().unwrap();
+    let wrong = |_: &str, _: u64| Ok(b"{\"projects\": [1]}".to_vec());
+    let e = index_from(bad.path(), &list, &wrong).unwrap_err();
+    assert!(e.contains("serves another file"), "{e}");
+    assert!(index::record::read(bad.path(), None).is_err());
+    assert!(!bad.path().join(CACHE).exists());
+}
+
+#[test]
+fn the_old_cache_is_never_read() {
+    let home = tempfile::tempdir().unwrap();
+    let text = String::from("{\"projects\": []}");
+    fs::create_dir_all(home.path().join("mod-browser")).unwrap();
+    fs::write(home.path().join(CACHE), &text).unwrap();
+    let down = |url: &str, _: u64| -> Result<Vec<u8>, String> { Err(format!("{url} is down")) };
+    let e = index_from(home.path(), &registry_list(1, &text), &down).unwrap_err();
+    assert!(e.contains("is down"), "{e}");
+}
+
+#[test]
+fn an_index_larger_than_the_cap_is_never_fetched() {
+    let home = tempfile::tempdir().unwrap();
+    let mut list = registry_list(1, "{}");
+    if let horizon_release_sign::dist::Body::Registry(r) = &mut list.body {
+        r.index.size = index::record::MAX_INDEX + 1;
+    }
+    let never = |_: &str, _: u64| -> Result<Vec<u8>, String> { panic!("fetched") };
+    assert!(index_from(home.path(), &list, &never)
+        .unwrap_err()
+        .contains("larger"));
+}
+
+/// A file or an image passes the list's bases only under them, and only for the registry's own downloads and images.
+#[test]
+fn files_and_images_may_come_from_the_lists_bases_only() {
+    let v = verified_list(1, "{}");
+    let listed = |url: &str| v.allows(url);
+    let file = |url: &str| FileRef {
+        url: url.into(),
+        name: "a.hmod".into(),
+        size: 3,
+        sha512: None,
+        sha256: Some("ab".into()),
+        sha1: None,
+        primary: true,
+    };
+    for good in [
+        "https://dl.playhorizon.dev/mods/releases/a/a.hmod",
+        "https://second.example.org/r/objects/a.hmod",
+    ] {
+        assert_eq!(download::refuse_from(&file(good), &listed), None, "{good}");
+        // A Modrinth or CurseForge download gains nothing from the list.
+        assert!(download::refuse(&file(good)).is_some(), "{good}");
+    }
+    for bad in [
+        "https://second.example.org/x/a.hmod",
+        "https://second.example.org/rr/a.hmod",
+        "https://second.example.org/r/../x/a.hmod",
+        "https://second.example.org/r/%2E%2E/x/a.hmod",
+        "https://second.example.org/r/..%2Fx/a.hmod",
+        "https://second.example.org/r/..%5cx/a.hmod",
+        "https://second.example.org/r/.\\../x/a.hmod",
+        "https://dl.playhorizon.dev.evil.example/a.hmod",
+        "http://dl.playhorizon.dev/mods/a.hmod",
+        "https://playhorizon.dev/a.hmod",
+    ] {
+        assert!(
+            download::refuse_from(&file(bad), &listed).is_some(),
+            "{bad}"
+        );
+    }
+    let icon = "https://second.example.org/r/icons/coords_hud.png";
+    let text = fs::read_to_string(fixtures().join("index-v1.json"))
+        .unwrap()
+        .replace(
+            "https://horizon-rust.github.io/horizon-mods/icons/coords_hud.png?v=565b7c33f72f",
+            icon,
+        );
+    let loaded = Loaded {
+        index: Arc::new(Index::parse(&text).unwrap()),
+        files: Files {
+            local: false,
+            list: Some(v.clone()),
+        },
+        at: Instant::now(),
+    };
+    assert!(names_image(&loaded, icon));
+    // Under a base but not the index's, or the index's but not under a base.
+    assert!(!names_image(
+        &loaded,
+        "https://second.example.org/r/icons/other.png"
+    ));
+    assert!(!names_image(
+        &loaded,
+        "https://horizon-rust.github.io/horizon-mods/icons/cozy.png?v=565b7c33f72f"
+    ));
+    let unlisted = Loaded {
+        files: Files::default(),
+        ..loaded
+    };
+    assert!(!names_image(&unlisted, icon));
+    assert!(super::super::images::refuse(icon).is_some());
+    assert!(super::super::images::refuse(
+        "https://horizon-rust.github.io/horizon-mods/icons/a.png"
+    )
+    .is_none());
+    assert!(
+        super::super::images::refuse("https://ludovic111.github.io/horizon-mods/icons/a.png")
+            .is_some()
+    );
+}
+
+/// A test root and its registry key, and the signed files a base serves for them: `roles-1.json` and a registry list
+/// pinning `text` (the index), by URL.
+struct Served {
+    anchor: horizon_release_sign::dist_store::Anchor<'static>,
+    files: HashMap<String, Vec<u8>>,
+}
+
+/// A test root and registry key.
+fn keys() -> (
+    horizon_release_sign::SigningKey,
+    horizon_release_sign::SigningKey,
+) {
+    let key = || horizon_release_sign::SigningKey::generate().unwrap().0;
+    (key(), key())
+}
+
+fn served(text: &str) -> Served {
+    served_by(&keys(), 1, text)
+}
+
+/// [`served`] by these keys, the registry list at `seq`.
+fn served_by(
+    (root, registry): &(
+        horizon_release_sign::SigningKey,
+        horizon_release_sign::SigningKey,
+    ),
+    seq: u64,
+    text: &str,
+) -> Served {
+    use horizon_release_sign::{dist, dist_store, SigningKey};
+    let roles = serde_json::json!({
+        "root": {"keys": [root.public_base64()], "threshold": 1},
+        "releases": [], "launcher": [], "registry": [registry.public_base64()],
+        "floors": {"releases": 0, "registry": 0},
+    });
+    let list = serde_json::json!({
+        "index": {"sha256": horizon_release_sign::sha256_hex(text.as_bytes()), "size": text.len()},
+        "bases": BASES,
+    });
+    let envelope = |kind: dist::Kind, seq: u64, body: serde_json::Value, key: &SigningKey| {
+        let payload =
+            dist::make_payload(kind, 1, seq, "2026-12-07", body.to_string().as_bytes()).unwrap();
+        let mut envelope = dist::Envelope::new(&payload);
+        envelope.sign(kind, key).unwrap();
+        envelope.to_bytes()
+    };
+    let at = |file: &str| dist::fill(BASES[0], "dist", file);
+    let files = HashMap::from([
+        (
+            at("roles-1.json"),
+            envelope(dist::Kind::Roles, 1, roles, root),
+        ),
+        (
+            at("registry.json"),
+            envelope(dist::Kind::Registry, seq, list, registry),
+        ),
+        (object_url(BASES[0], text), text.as_bytes().to_vec()),
+    ]);
+    let anchor = dist_store::Anchor {
+        root: dist::Root::new(vec![root.public()], 1).unwrap(),
+        chain: &[],
+    };
+    Served { anchor, files }
+}
+
+impl Served {
+    /// The bases' answer to `url`, within its cap, and whether an index was asked for.
+    fn get<'a>(
+        &'a self,
+        objects: &'a Mutex<usize>,
+    ) -> impl Fn(&str, u64) -> Result<Vec<u8>, String> + 'a {
+        move |url, cap| {
+            if url.contains("/objects/") {
+                *objects.lock().unwrap() += 1;
+            }
+            match self.files.get(url) {
+                Some(bytes) if bytes.len() as u64 <= cap => Ok(bytes.clone()),
+                Some(_) => Err(format!("{url} is over its cap")),
+                None => Err(format!("{url} answered 404")),
+            }
+        }
+    }
+}
+
+fn built_in() -> Vec<String> {
+    vec![BASES[0].to_owned()]
+}
+
+#[test]
+fn the_index_comes_through_the_refreshed_store() {
+    let (records, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let text = String::from("{\"projects\": []}");
+    let s = served(&text);
+    let objects = Mutex::new(0);
+    let got = index_in(
+        records.path(),
+        &s.anchor,
+        &built_in(),
+        home.path(),
+        &s.get(&objects),
+    );
+    assert_eq!(got.unwrap(), text);
+    assert_eq!(*objects.lock().unwrap(), 1);
+    assert_eq!(
+        kept_in(records.path(), &s.anchor, home.path()).unwrap(),
+        text
+    );
+    assert_eq!(index::record::read(home.path(), None).unwrap(), text);
+}
+
+/// No verified list: nothing is fetched or read, whatever the game folder holds (a copy, the old cache).
+#[test]
+fn without_a_verified_list_nothing_is_read_or_fetched() {
+    let (records, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let text = String::from("{\"projects\": []}");
+    let mut s = served(&text);
+    s.files.retain(|url, _| url.contains("/objects/"));
+    let copy = index::record::Record {
+        epoch: 1,
+        seq: 1,
+        index: index::record::Pin {
+            sha256: horizon_release_sign::sha256_hex(text.as_bytes()),
+            size: text.len() as u64,
+        },
+    };
+    index::record::store(home.path(), &copy, text.as_bytes()).unwrap();
+    fs::write(home.path().join(CACHE), &text).unwrap();
+    let objects = Mutex::new(0);
+    assert!(index_in(
+        records.path(),
+        &s.anchor,
+        &built_in(),
+        home.path(),
+        &s.get(&objects)
+    )
+    .is_err());
+    assert!(kept_in(records.path(), &s.anchor, home.path()).is_err());
+    assert_eq!(*objects.lock().unwrap(), 0);
+}
+
+/// A registry record that verified once and is damaged now blocks the index, offline and after a refresh.
+#[test]
+fn a_damaged_registry_record_fails_closed() {
+    let (records, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let text = String::from("{\"projects\": []}");
+    let s = served(&text);
+    let objects = Mutex::new(0);
+    index_in(
+        records.path(),
+        &s.anchor,
+        &built_in(),
+        home.path(),
+        &s.get(&objects),
+    )
+    .unwrap();
+    let state = horizon_release_sign::dist_store::state_dir(records.path(), &s.anchor);
+    fs::write(
+        state.join("registry.json"),
+        "{\"payload\": \"\", \"signatures\": []}",
+    )
+    .unwrap();
+    let e = kept_in(records.path(), &s.anchor, home.path()).unwrap_err();
+    assert!(e.contains("registry"), "{e}");
+    // The game stops reading the copy too.
+    let e = index::record::read(home.path(), None).unwrap_err();
+    assert!(e.contains("open the launcher"), "{e}");
+    assert!(index_in(
+        records.path(),
+        &s.anchor,
+        &built_in(),
+        home.path(),
+        &s.get(&objects)
+    )
+    .is_err());
+    assert_eq!(*objects.lock().unwrap(), 1);
+}
+
+/// A warm launcher reads the local snapshot at each operation: when another writer moved the store on, the next
+/// operation goes by the new pin; when the store fails closed, nothing is kept.
+#[test]
+fn a_warm_index_follows_the_store_at_the_next_operation() {
+    let (records, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (records, home) = (records.path(), home.path());
+    let keys = keys();
+    let empty = String::from("{\"schema\": 1, \"projects\": []}");
+    let fixture = fs::read_to_string(fixtures().join("index-v1.json")).unwrap();
+    let (one, two) = (served_by(&keys, 1, &empty), served_by(&keys, 2, &fixture));
+    let objects = Mutex::new(0);
+    let slot = Mutex::new(None);
+    let operation = |s: &Served| {
+        from_list(
+            &slot,
+            list::verified(home, &store(records, &s.anchor)),
+            |l| list::text(home, l, &s.get(&objects), &store(records, &s.anchor)),
+        )
+    };
+    let refresh = |s: &Served| {
+        horizon_release_sign::dist_store::refresh(records, &s.anchor, &built_in(), |url, cap| {
+            s.get(&objects)(url, cap as u64)
+        })
+    };
+    refresh(&one).unwrap();
+    let first = operation(&one).unwrap();
+    assert!(first.index.projects.is_empty());
+    assert!(Arc::ptr_eq(&first.index, &operation(&one).unwrap().index));
+    // Another launcher refreshes the store meanwhile.
+    refresh(&two).unwrap();
+    let next = operation(&two).unwrap();
+    let pin = &next.files.list.as_ref().unwrap().pin;
+    assert_eq!(
+        pin.sha256,
+        horizon_release_sign::sha256_hex(fixture.as_bytes())
+    );
+    assert!(next.index.project("coords_hud").is_some());
+    assert_eq!(index::record::read(home, None).unwrap(), fixture);
+    let state = horizon_release_sign::dist_store::state_dir(records, &two.anchor);
+    fs::write(
+        state.join("registry.json"),
+        "{\"payload\": \"\", \"signatures\": []}",
+    )
+    .unwrap();
+    assert!(operation(&two).is_err());
+    assert!(slot.lock().unwrap().is_none());
+    assert!(index::record::read(home, None).is_err());
+}
+
+/// Poisons `lock` with a scoped thread that panics holding it, as a panicking launcher thread would.
+fn poison_lock<T: Send>(lock: &std::sync::Mutex<T>) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::scope(|scope| {
+            let thread = scope.spawn(|| {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                panic!("deliberately poisoned lock");
+            });
+            let _ = thread.join();
+        });
+    }));
+    assert!(lock.lock().is_err(), "the lock is poisoned");
+}
+
+#[test]
+fn a_poisoned_index_slot_recovers_for_the_next_operation() {
+    let slot = Mutex::new(None);
+    let text = String::from("{\"schema\": 1, \"projects\": []}");
+    let first = from_list(&slot, Ok(verified_list(1, &text)), |_| Ok(text.clone())).unwrap();
+    assert!(Arc::ptr_eq(
+        &first.index,
+        &known_index_in(&slot).expect("the index just loaded")
+    ));
+    assert!(!listed_image_in(&slot, "https://example.invalid/icon.png"));
+    poison_lock(&slot);
+    // Still pinned by the same list: the kept index is read back through the recovered lock,
+    // by the readers that never ask the network as well as by the next operation.
+    assert!(Arc::ptr_eq(
+        &first.index,
+        &known_index_in(&slot).expect("the kept index survives the poison")
+    ));
+    let again = from_list(&slot, Ok(verified_list(1, &text)), |_| {
+        panic!("must not refetch")
+    })
+    .unwrap();
+    assert!(Arc::ptr_eq(&first.index, &again.index));
+    // A new list refetches and replaces the slot through the recovered lock too.
+    let next = from_list(&slot, Ok(verified_list(2, &text)), |_| Ok(text.clone())).unwrap();
+    assert!(!Arc::ptr_eq(&first.index, &next.index));
+    // And a failed operation empties it instead of crashing.
+    assert!(from_list(&slot, Err("no list".into()), |_| unreachable!()).is_err());
+    assert!(slot.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+}
+
+/// `before_play`'s copy: every game folder the launcher starts gets the verified pin and index, from the launcher's
+/// own game folder when it has none, replacing an older copy.
+#[test]
+fn every_game_folder_gets_the_verified_copy() {
+    let (records, main) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let text = String::from("{\"projects\": []}");
+    let s = served(&text);
+    let objects = Mutex::new(0);
+    index_in(
+        records.path(),
+        &s.anchor,
+        &built_in(),
+        main.path(),
+        &s.get(&objects),
+    )
+    .unwrap();
+    let (fresh, old) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let before = String::from("{\"projects\": [], \"left_out\": []}");
+    let pin = verified_list(0, &before).pin;
+    let copy = index::record::Record {
+        epoch: 1,
+        seq: 0,
+        index: pin,
+    };
+    index::record::store(old.path(), &copy, before.as_bytes()).unwrap();
+    for home in [fresh.path(), old.path()] {
+        let verify = store(records.path(), &s.anchor);
+        let (_, got) = list::sync_in(&verify, main.path(), home).unwrap();
+        assert_eq!(got, text);
+        assert_eq!(index::record::read(home, None).unwrap(), text);
+    }
+    assert_eq!(*objects.lock().unwrap(), 1);
+}
+
+/// A pin whose index went between the snapshot and the read is tried once more on a fresh snapshot; gone again, the
+/// folder's copy is cleared. Never the old cache.
+#[test]
+fn a_pruned_pin_is_tried_once_more_on_a_fresh_snapshot() {
+    let (main, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (old, new) = (
+        String::from("{\"projects\": []}"),
+        String::from("{\"projects\":[]}"),
+    );
+    let newer = verified_list(2, &new);
+    let record = index::record::Record {
+        epoch: 1,
+        seq: 2,
+        index: newer.pin.clone(),
+    };
+    index::record::store(main.path(), &record, new.as_bytes()).unwrap();
+    let reads = std::cell::Cell::new(0);
+    let verify = holds(|| {
+        reads.set(reads.get() + 1);
+        Ok(match reads.get() {
+            1 => verified_list(1, &old),
+            _ => newer.clone(),
+        })
+    });
+    let (got, text) = list::sync_in(&verify, main.path(), home.path()).unwrap();
+    // The second read, and the store read again before the copy is written.
+    assert_eq!((got, text, reads.get()), (newer.clone(), new.clone(), 3));
+    fs::write(home.path().join(CACHE), &old).unwrap();
+    let gone = holds(|| Ok(verified_list(1, &old)));
+    assert!(list::sync_in(&gone, main.path(), home.path()).is_err());
+    assert!(index::record::read(home.path(), None).is_err());
+    let none = holds(|| Err("no list".to_string()));
+    assert!(list::sync_in(&none, main.path(), home.path()).is_err());
+}
+
+/// `before_play` makes the copy first, in a folder with no registry installs too.
+#[test]
+fn before_play_syncs_a_folder_without_registry_installs() {
+    let home = tempfile::tempdir().unwrap();
+    let synced = std::cell::Cell::new(false);
+    before_play_with(home.path(), |h| {
+        synced.set(h == home.path());
+        None
+    });
+    assert!(synced.get());
+}
+
+/// An operation that read its list before the store moved on never writes that list into a game folder: the copy is
+/// the store's record then, or none.
+#[test]
+fn an_older_operation_never_writes_its_list_back() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (old, new) = (
+        String::from("{\"projects\": []}"),
+        String::from("{\"projects\":[]}"),
+    );
+    let (older, newer) = (verified_list(1, &old), verified_list(2, &new));
+    let serve = |text: &String| {
+        let bytes = text.clone().into_bytes();
+        move |_: &str, _: u64| Ok(bytes.clone())
+    };
+    let store_holds_newer = holds(|| Ok(newer.clone()));
+    // Another launcher stored the newer list, and its copy.
+    list::text(home, &newer, &serve(&new), &store_holds_newer).unwrap();
+    // This operation still holds the older list: it reads it, and leaves the copy at the store's record.
+    let got = list::text(home, &older, &serve(&old), &store_holds_newer).unwrap();
+    assert_eq!(got, old);
+    assert_eq!(index::record::read(home, None).unwrap(), new);
+    // The store holds nothing now (superseded, or taken down): the copy goes, and the older list isn't written.
+    let refused = holds(|| Err("superseded".to_string()));
+    list::text(home, &older, &serve(&old), &refused).unwrap();
+    assert!(index::record::read(home, None).is_err());
+    // Over no copy, the older list still isn't written.
+    list::text(home, &older, &serve(&old), &store_holds_newer).unwrap();
+    assert!(index::record::read(home, None).is_err());
+    // An older operation that can't fetch its index leaves the store's record in place: a clear goes by the same check.
+    list::text(home, &newer, &serve(&new), &store_holds_newer).unwrap();
+    let offline = |_: &str, _: u64| Err("offline".to_string());
+    assert!(list::text(home, &older, &offline, &store_holds_newer).is_err());
+    assert_eq!(index::record::read(home, None).unwrap(), new);
+}
+
+/// The store's shared lock is held from the read under the game folder's lock until the copy is written: a refresh
+/// meanwhile commits only after it, and the next operation moves the copy on.
+#[test]
+fn a_refresh_commits_only_after_the_copy_is_written() {
+    let (records, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (records, home) = (records.path(), home.path());
+    let keys = keys();
+    let (old, new) = (
+        String::from("{\"projects\": []}"),
+        String::from("{\"projects\":[]}"),
+    );
+    let (one, two) = (served_by(&keys, 1, &old), served_by(&keys, 2, &new));
+    let objects = Mutex::new(0);
+    let refresh = |s: &Served| {
+        horizon_release_sign::dist_store::refresh(records, &s.anchor, &built_in(), |url, cap| {
+            s.get(&objects)(url, cap as u64)
+        })
+        .map(drop)
+    };
+    refresh(&one).unwrap();
+    let first = list::verified(home, &store(records, &one.anchor)).unwrap();
+    let (landed, waited) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let (started, held, two) = (
+            std::cell::Cell::new(false),
+            store(records, &one.anchor),
+            &two,
+        );
+        let writing = |then: &mut dyn FnMut(Result<list::Verified, String>)| {
+            held(&mut |list| {
+                let first = !started.replace(true);
+                if first {
+                    let landed = landed.clone();
+                    scope.spawn(move || landed.send(refresh(two)).unwrap());
+                    let early = waited.recv_timeout(Duration::from_millis(500));
+                    assert!(
+                        early.is_err(),
+                        "a refresh committed while the copy was written"
+                    );
+                }
+                then(list);
+                if first {
+                    // Written before the store's lock is let go, with the refresh still waiting.
+                    assert_eq!(index::record::read(home, None).unwrap(), old);
+                    assert!(
+                        waited.try_recv().is_err(),
+                        "a refresh committed before the write"
+                    );
+                }
+            })
+        };
+        list::text(home, &first, &one.get(&objects), &writing).unwrap();
+        assert!(started.get());
+        assert_eq!(index::record::read(home, None).unwrap(), old);
+        waited
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+    });
+    let now = store(records, &two.anchor);
+    let second = list::verified(home, &now).unwrap();
+    assert_ne!(second, first);
+    assert_eq!(
+        list::text(home, &second, &two.get(&objects), &now).unwrap(),
+        new
+    );
+    assert_eq!(index::record::read(home, None).unwrap(), new);
+}
+
+#[test]
+fn a_published_mod_installs_its_required_manifest_dependency_first() {
+    use std::io::Write;
+    let home = scratch("published-dependency");
+    let archive = home.join("overlay.hmod");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    zip.start_file("horizon-mod.toml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(
+        b"id='overlay'\nname='Overlay'\nversion='0.1.0'\napi='0.2'\nside='client'\n\
+          capabilities=['registries']\n[dependencies]\ncoords_hud='*'\nextra={version='*',optional=true}",
+    )
+    .unwrap();
+    zip.finish().unwrap();
+    let mut index = sample();
+    let mut overlay = index.project("coords_hud").unwrap().clone();
+    overlay.id = "overlay".into();
+    overlay.name = "Overlay".into();
+    overlay.key = None;
+    let v = &mut overlay.versions[0];
+    v.dependencies = index::inspect(&overlay.kind, &archive)
+        .unwrap()
+        .dependencies;
+    v.file = index::File {
+        name: "overlay.hmod".into(),
+        url: format!("file://{}", archive.display()),
+        size: fs::metadata(&archive).unwrap().len(),
+        sha256: index::sha256_file(&archive).unwrap(),
+        signature: None,
+    };
+    index.projects.push(overlay);
+    let project = project_of(&index, index.project("overlay").unwrap()).unwrap();
+    let done = install_from(&index, &Files::LOCAL, &project, &home, &|_, _| {}).unwrap();
+    assert_eq!(done.len(), 2);
+    assert_eq!(done[0].project, "coords_hud");
+    assert!(done[0].dependency);
+    assert!(home.join(&done[0].file).is_file());
+    assert_eq!(done[1].required_deps, ["coords_hud"]);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforces_max_depth() {
+    let base = sample();
+    let template = base.project("coords_hud").unwrap().clone();
+    let make_mod = |id: &str, name: &str, requires: &[&str]| -> index::Project {
+        let mut p = template.clone();
+        p.id = id.into();
+        p.name = name.into();
+        p.versions[0].version = "1.0.0".into();
+        p.versions[0].requires = requires
+            .iter()
+            .map(|r| index::Requirement {
+                id: (*r).into(),
+                version: "1.0.0".into(),
+                sha256: String::new(),
+            })
+            .collect();
+        p
+    };
+
+    // 1. Transitive chain: app -> mid -> core
+    let mut index = base.clone();
+    index.projects = vec![
+        make_mod("app", "App", &["mid"]),
+        make_mod("mid", "Mid", &["core"]),
+        make_mod("core", "Core Lib", &[]),
+    ];
+    let home = scratch("dep-plan");
+    let empty = installed::Installed::default();
+    let planned: Vec<(String, bool)> = {
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &empty);
+        planner.add(app, &app.versions[0], false, 0).unwrap();
+        planner
+            .steps
+            .iter()
+            .map(|s| (s.project.id.clone(), s.dependency))
+            .collect()
+    };
+    assert_eq!(
+        planned,
+        [
+            ("core".into(), true),
+            ("mid".into(), true),
+            ("app".into(), false)
+        ]
+    );
+
+    // Structured dependencies resolve project names from the index.
+    let deps = dependencies_of(&index, &index.project("mid").unwrap().versions[0]);
+    assert_eq!(
+        deps,
+        vec![Dependency {
+            id: "core".into(),
+            name: Some("Core Lib".into()),
+            kind: DependencyKind::Required,
+            version_req: Some("1.0.0".into()),
+        }]
+    );
+
+    // 2. Skip already-installed dependency only when version, digest, file, and enabled state match.
+    let core_file = home.join("horizon-mods/core.hmod");
+    fs::create_dir_all(core_file.parent().unwrap()).unwrap();
+    fs::copy(fixtures().join("coords_hud-0.1.0.hmod"), &core_file).unwrap();
+    java::set_enabled(&home, "core", true).unwrap();
+    let core_sha = index.project("core").unwrap().versions[0]
+        .file
+        .sha256
+        .clone();
+    let already = installed::Installed {
+        entries: vec![installed::Entry {
+            source: SourceId::Horizon,
+            project: "core".into(),
+            slug: "core".into(),
+            title: "Core Lib".into(),
+            kind: Kind::Mod,
+            version: "1.0.0".into(),
+            number: "1.0.0".into(),
+            file: "horizon-mods/core.hmod".into(),
+            checksum: format!("SHA-256:{core_sha}"),
+            page: String::new(),
+            dependency: false,
+            verdict: None,
+            skipped: Vec::new(),
+            namespaces: Vec::new(),
+            required_deps: Vec::new(),
+        }],
+    };
+    let planned: Vec<(String, bool)> = {
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &already);
+        planner.add(app, &app.versions[0], false, 0).unwrap();
+        planner
+            .steps
+            .iter()
+            .map(|s| (s.project.id.clone(), s.dependency))
+            .collect()
+    };
+    assert_eq!(planned, [("mid".into(), true), ("app".into(), false)]);
+
+    // Mismatched installed version or digest is NOT skipped.
+    let mut wrong_ver = installed::Installed {
+        entries: already.entries.clone(),
+    };
+    wrong_ver.entries[0].version = "0.9.0".into();
+    let planned_wrong_ver: Vec<(String, bool)> = {
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &wrong_ver);
+        planner.add(app, &app.versions[0], false, 0).unwrap();
+        planner
+            .steps
+            .iter()
+            .map(|s| (s.project.id.clone(), s.dependency))
+            .collect()
+    };
+    assert_eq!(
+        planned_wrong_ver,
+        [
+            ("core".into(), true),
+            ("mid".into(), true),
+            ("app".into(), false)
+        ]
+    );
+
+    // Conflicting versions of the same dependency (app -> left -> core 1.0, app -> right -> core 2.0) are rejected.
+    let mut core_multi = make_mod("core", "Core Lib", &[]);
+    let mut core_v2 = core_multi.versions[0].clone();
+    core_v2.version = "2.0.0".into();
+    core_multi.versions.push(core_v2);
+    let left = make_mod("left", "Left", &["core"]);
+    let mut right = make_mod("right", "Right", &["core"]);
+    right.versions[0].requires[0].version = "2.0.0".into();
+    let app_conflict = make_mod("app", "App", &["left", "right"]);
+    let mut conflict_index = base.clone();
+    conflict_index.projects = vec![app_conflict, left, right, core_multi];
+    let err = {
+        let app = conflict_index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&conflict_index, &home, &empty);
+        planner.add(app, &app.versions[0], false, 0).unwrap_err()
+    };
+    assert!(err.contains("conflicting versions"), "{err}");
+
+    // Exact sha256 pin mismatch fails without falling back to a version-only match.
+    let mut bad_pin = index.clone();
+    bad_pin.projects[0].versions[0].requires[0].sha256 = "0".repeat(64);
+    let err = {
+        let app = bad_pin.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&bad_pin, &home, &empty);
+        planner.add(app, &app.versions[0], false, 0).unwrap_err()
+    };
+    assert!(err.contains("isn't in Horizon's registry"), "{err}");
+
+    // 3. Cycle protection: a -> b -> a terminates cleanly.
+    index.projects = vec![
+        make_mod("a", "Mod A", &["b"]),
+        make_mod("b", "Mod B", &["a"]),
+    ];
+    let planned: Vec<(String, bool)> = {
+        let mod_a = index.project("a").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &empty);
+        planner.add(mod_a, &mod_a.versions[0], false, 0).unwrap();
+        planner
+            .steps
+            .iter()
+            .map(|s| (s.project.id.clone(), s.dependency))
+            .collect()
+    };
+    assert_eq!(planned, [("b".into(), true), ("a".into(), false)]);
+
+    // 4. MAX_DEPTH = 4 enforcement: depth 5 chain fails.
+    index.projects = vec![
+        make_mod("m0", "M0", &["m1"]),
+        make_mod("m1", "M1", &["m2"]),
+        make_mod("m2", "M2", &["m3"]),
+        make_mod("m3", "M3", &["m4"]),
+        make_mod("m4", "M4", &["m5"]),
+        make_mod("m5", "M5", &[]),
+    ];
+    let err = {
+        let m0 = index.project("m0").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &empty);
+        planner.add(m0, &m0.versions[0], false, 0).unwrap_err()
+    };
+    assert!(err.contains("too deep"), "{err}");
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn plan_install_honours_a_mods_version_requirement() {
+    let base = sample();
+    let template = base.project("coords_hud").unwrap().clone();
+    let sha = template.versions[0].file.sha256.clone();
+    let mod_with = |id: &str, versions: &[&str], requires: &[(&str, &str)]| {
+        let mut p = template.clone();
+        p.id = id.into();
+        p.name = id.into();
+        p.versions = versions
+            .iter()
+            .map(|v| {
+                let mut w = template.versions[0].clone();
+                w.version = (*v).into();
+                w.requires = requires
+                    .iter()
+                    .map(|(r, version)| index::Requirement {
+                        id: (*r).into(),
+                        version: (*version).into(),
+                        sha256: String::new(),
+                    })
+                    .collect();
+                w
+            })
+            .collect();
+        p
+    };
+    let planned = |index: &Index, installed: &installed::Installed, home: &Path| {
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(index, home, installed);
+        planner.add(app, &app.versions[0], false, 0).unwrap();
+        planner
+            .steps
+            .iter()
+            .map(|s| (s.project.id.clone(), s.version.version.clone()))
+            .collect::<Vec<_>>()
+    };
+    let core = mod_with("core", &["2.0.0", "1.9.0", "1.5.0"], &[]);
+    let installed_entry = |version: &str| installed::Entry {
+        source: SourceId::Horizon,
+        project: "core".into(),
+        slug: "core".into(),
+        title: "core".into(),
+        kind: Kind::Mod,
+        version: version.into(),
+        number: version.into(),
+        file: "horizon-mods/core.hmod".into(),
+        checksum: format!("SHA-256:{sha}"),
+        page: String::new(),
+        dependency: false,
+        verdict: None,
+        skipped: Vec::new(),
+        namespaces: Vec::new(),
+        required_deps: Vec::new(),
+    };
+    let with_core_file = |home: &Path| {
+        let f = home.join("horizon-mods/core.hmod");
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::copy(fixtures().join("coords_hud-0.1.0.hmod"), &f).unwrap();
+    };
+
+    // A manifest-style requirement ("^1", no file hash) resolves the newest version
+    // satisfying it, not the newest version overall.
+    let index = {
+        let mut i = base.clone();
+        i.projects = vec![mod_with("app", &["1.0.0"], &[("core", "^1")]), core.clone()];
+        i
+    };
+    let home = scratch("dep-req-newest");
+    let empty = installed::Installed::default();
+    assert_eq!(
+        planned(&index, &empty, &home),
+        [
+            ("core".into(), "1.9.0".into()),
+            ("app".into(), "1.0.0".into())
+        ]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // An installed, enabled version satisfying the requirement is kept, not replaced by the newest.
+    let home = scratch("dep-req-installed");
+    with_core_file(&home);
+    java::set_enabled(&home, "core", true).unwrap();
+    let already = installed::Installed {
+        entries: vec![installed_entry("1.5.0")],
+    };
+    assert_eq!(
+        planned(&index, &already, &home),
+        [("app".into(), "1.0.0".into())]
+    );
+    // When the installed satisfying dependency is switched off, the planner schedules it so
+    // installation turns it back on instead of leaving the dependent broken.
+    java::set_enabled(&home, "core", false).unwrap();
+    assert_eq!(
+        planned(&index, &already, &home),
+        [
+            ("core".into(), "1.5.0".into()),
+            ("app".into(), "1.0.0".into()),
+        ]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // Short version strings like "1.5" satisfy "^1" just like `parse_version` in manifests.
+    let short_index = {
+        let mut i = base.clone();
+        i.projects = vec![
+            mod_with("app", &["1.0.0"], &[("core", "^1")]),
+            mod_with("core", &["2", "1.5"], &[]),
+        ];
+        i
+    };
+    let home = scratch("dep-req-short-ver");
+    assert_eq!(
+        planned(&short_index, &empty, &home),
+        [
+            ("core".into(), "1.5".into()),
+            ("app".into(), "1.0.0".into()),
+        ]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // Two requirements satisfied by the installed version plan it once, with no conflict:
+    // left wants ^1, right wants >=1.5 <2; the newest (^1) would be 1.9.0 for one of them.
+    let index = {
+        let mut i = base.clone();
+        i.projects = vec![
+            mod_with("app", &["1.0.0"], &[("left", "^1"), ("right", "^1")]),
+            mod_with("left", &["1.0.0"], &[("core", "^1")]),
+            mod_with("right", &["1.0.0"], &[("core", ">=1.5, <2")]),
+            core.clone(),
+        ];
+        i
+    };
+    let home = scratch("dep-req-selected");
+    with_core_file(&home);
+    java::set_enabled(&home, "core", true).unwrap();
+    assert_eq!(
+        planned(&index, &already, &home),
+        [
+            ("left".into(), "1.0.0".into()),
+            ("right".into(), "1.0.0".into()),
+            ("app".into(), "1.0.0".into()),
+        ]
+    );
+    fs::remove_dir_all(&home).unwrap();
+
+    // A requirement nothing satisfies, and one that does not parse, fail before any install.
+    for (name, want) in [("dep-req-none", "^3"), ("dep-req-bad", "not a req!!")] {
+        let index = {
+            let mut i = base.clone();
+            i.projects = vec![mod_with("app", &["1.0.0"], &[("core", want)]), core.clone()];
+            i
+        };
+        let home = scratch(name);
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &empty);
+        let err = planner.add(app, &app.versions[0], false, 0).unwrap_err();
+        assert!(
+            err.contains("isn't in Horizon's registry") && err.contains(want),
+            "{err}"
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
+}
+
+#[test]
+fn details_dependencies_uses_newest_installable_version() {
+    let mut index = sample();
+    let template = index.project("coords_hud").unwrap().clone();
+    let mut core = template.clone();
+    core.id = "core".into();
+    core.name = "Core Lib".into();
+    let mut new_lib = template.clone();
+    new_lib.id = "new_lib".into();
+    new_lib.name = "New Lib".into();
+
+    let mut app = template.clone();
+    app.id = "app".into();
+    app.name = "App".into();
+    let mut v2_other_game = template.versions[0].clone();
+    v2_other_game.version = "2.0.0".into();
+    v2_other_game.game = "99.9".into();
+    v2_other_game.dependencies = vec![index::Requirement {
+        id: "new_lib".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    let mut v1_installable = template.versions[0].clone();
+    v1_installable.version = "1.0.0".into();
+    v1_installable.dependencies = vec![index::Requirement {
+        id: "core".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    app.versions = vec![v2_other_game, v1_installable];
+    index.projects = vec![app, core, new_lib];
+
+    let deps = details_dependencies(&index, index.project("app").unwrap());
+    assert_eq!(deps.len(), 1);
+    assert_eq!(deps[0].id, "core");
+    assert_eq!(deps[0].name.as_deref(), Some("Core Lib"));
+}
+
+#[test]
+fn search_page_reports_total_before_slicing() {
+    let mut index = sample();
+    let base = index.projects[0].clone();
+    index.projects = (0..5)
+        .map(|i| {
+            let mut p = base.clone();
+            p.id = format!("mod_{i}");
+            p.name = format!("Mod {i}");
+            p.downloads = (5 - i) as u64;
+            p
+        })
+        .collect();
+
+    let mut query = Query::new("", Kind::Mod);
+    query.limit = 2;
+
+    let p0 = search_page(&index, &query);
+    assert_eq!(p0.total, Some(5));
+    assert_eq!(p0.projects.len(), 2);
+    assert_eq!(p0.next_offset, Some(2));
+
+    query.offset = 2;
+    let p1 = search_page(&index, &query);
+    assert_eq!(p1.total, Some(5));
+    assert_eq!(p1.projects.len(), 2);
+    assert_eq!(p1.next_offset, Some(4));
+
+    query.offset = 4;
+    let p2 = search_page(&index, &query);
+    assert_eq!(p2.total, Some(5));
+    assert_eq!(p2.projects.len(), 1);
+    assert_eq!(p2.next_offset, None);
 }

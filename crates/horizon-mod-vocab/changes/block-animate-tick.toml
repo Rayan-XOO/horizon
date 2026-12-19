@@ -1,0 +1,3 @@
+ids = ["hook:block_animate_tick", "type:BlockAnimateTickEvent"]
+why = "Adds a client hook where vanilla's Block.animateTick runs: mods are told each block the client's random display tick picks near the player, with its state, position and a copy of the animate random, for ambient particles and sounds on blocks as the 60 mods that mixin into Block.animateTick do. Selection is vanilla's (667 picks within 16 blocks and 667 within 32 each client tick); picks are told after the tick's vanilla animate ticks, in pick order."
+migrate = "Additive. Listen on the client, check the state first and answer fast; it is asked up to 1,334 times a tick, air and stone included. Drawing from the event's random does not move vanilla's stream."

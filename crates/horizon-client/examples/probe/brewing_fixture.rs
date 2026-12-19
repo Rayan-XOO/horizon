@@ -12,8 +12,61 @@ use horizon_client::{
 };
 use horizon_client_render::providers::Providers;
 use horizon_world::loot::PackOverlay;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fmt::Write as _, fs};
+
+/// The `HORIZON_DATAPACKS` folder's recipe files as a pack overlay, the
+/// Rust side of the vanilla oracle's pack repository selection: every
+/// `data/<ns>/recipe/**/*.json` of every pack, keyed `recipe/<ns>:<path>`.
+fn datapack_overlay() -> horizon_client::Result<Vec<(String, Vec<Vec<u8>>)>> {
+    let Some(root) = std::env::var_os("HORIZON_DATAPACKS") else {
+        return Ok(Vec::new());
+    };
+    fn sorted_dirs(dir: &Path) -> horizon_client::Result<Vec<PathBuf>> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        Ok(entries)
+    }
+    fn collect(
+        dir: &Path,
+        base: &Path,
+        ns: &str,
+        out: &mut Vec<(String, Vec<Vec<u8>>)>,
+    ) -> horizon_client::Result<()> {
+        for path in sorted_dirs(dir)? {
+            if path.is_dir() {
+                collect(&path, base, ns, out)?;
+            } else if path.extension().is_some_and(|e| e == "json") {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .with_extension("")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((format!("recipe/{ns}:{rel}"), vec![fs::read(&path)?]));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    for pack in sorted_dirs(&PathBuf::from(&root))? {
+        let data = pack.join("data");
+        if !data.is_dir() {
+            continue;
+        }
+        for ns_dir in sorted_dirs(&data)? {
+            let recipe = ns_dir.join("recipe");
+            if recipe.is_dir() {
+                let ns = ns_dir.file_name().unwrap().to_string_lossy();
+                collect(&recipe, &recipe, &ns, &mut out)?;
+            }
+        }
+    }
+    Ok(out)
+}
 
 pub fn main() -> horizon_client::Result<()> {
     let args: Vec<String> = crate::args().collect();
@@ -23,8 +76,13 @@ pub fn main() -> horizon_client::Result<()> {
         .find_map(|line| line.strip_prefix("#resources "))
         .map(std::path::PathBuf::from)
         .ok_or("no #resources line")?;
-    let items = Items::catalog(&root, &PackOverlay::NONE)?;
-    let brewing = Brewing::load(&root, &items, &PackOverlay::NONE);
+    let items = Items::catalog(
+        &root,
+        &PackOverlay::NONE,
+        &horizon_world::item_defaults::read(&root)?,
+    )?;
+    let overlay_files = datapack_overlay()?;
+    let brewing = Brewing::load(&root, &items, &PackOverlay::new(&overlay_files));
     let providers = Providers::load(&root);
     let mut out = String::new();
     for (n, line) in input
@@ -49,7 +107,11 @@ pub fn main() -> horizon_client::Result<()> {
             stand.ingredient = (f[12] != "-").then(|| Arc::<str>::from(f[12]));
             let mut brews = 0;
             for _ in 0..ticks {
-                brews += stand.tick(&brewing, &items, &providers).brewed as u32;
+                brews += stand
+                    .tick(&brewing, &items, &providers, &|s| {
+                        horizon_client::crafting::CraftingRemainder::crafting_remainder(&items, s)
+                    })
+                    .brewed as u32;
             }
             let bits: String = stand.items[..3]
                 .iter()

@@ -11,31 +11,49 @@ description = "Horizon simulation foundations for the pinned vanilla Java Editio
 rng-trace = []
 
 [dependencies]
+horizon-simd = { path = "../horizon-simd" }
 libm = "=0.2.16"
+# Warm terrain sections' block words (paletted.rs `compress_words`); already in the tree for region files.
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+serde = { version = "1", features = ["derive"] }
+unicode_names2 = "=2.0.0"
 
+[target.'cfg(unix)'.dependencies]
+# `no_follow::open`: O_NOFOLLOW and ELOOP for the target.
+rustix = { version = "1.1.6", features = ["fs"] }
+
+# The binaries hold no tests (the library does): `cargo test` builds no empty test harness for them, each of which
+# linked the whole crate again. They still build for integration tests (CARGO_BIN_EXE_*) and clippy --all-targets.
 [[bin]]
 name = "horizon-parity"
 path = "src/bin/parity.rs"
+test = false
 
 [[bin]]
 name = "horizon-tick-parity"
 path = "src/bin/tick_parity.rs"
+test = false
 
 [[bin]]
 name = "horizon-geometry-parity"
 path = "src/bin/geometry_parity.rs"
+test = false
 
 [[bin]]
 name = "horizon-noise-parity"
 path = "src/bin/noise_parity.rs"
+test = false
 
 [[bin]]
 name = "horizon-density-parity"
 path = "src/bin/density_parity.rs"
+test = false
 
 [[bin]]
 name = "horizon-float-log-parity"
 path = "src/bin/float_log_parity.rs"
+test = false
 
 [lints]
 workspace = true

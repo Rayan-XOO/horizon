@@ -1,0 +1,3 @@
+# Prepared-resource test for a villager's bonemeal repick in the grow tick.
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+horizon-client-lib mobs::villager_brain::farming_tests::bonemeal_repick_is_applied_by_the_grow_call_with_that_ticks_draws lib daily resources

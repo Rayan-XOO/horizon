@@ -2,14 +2,12 @@
 //! vanilla's default, parser and serializer. Reading a value writes its
 //! normalized form back, so storing afterwards rewrites the file the way the
 //! vanilla server does on start; the legacy keys are dropped.
-use super::{
-    java_properties::{Properties, date_string, now_millis},
-    json::{self, Json},
-};
+use super::json::{self, Json};
 use horizon_core::{
     random::java_string_hash,
-    text::{parse_java_integer, parse_java_long},
+    text::{parse_java_integer, parse_java_long, parse_java_uuid},
 };
+use horizon_java_properties::{Properties, date_string, now_millis};
 use horizon_protocol::crypto::md5;
 
 /// MinecraftServer.ServerResourcePackInfo.
@@ -60,6 +58,10 @@ pub struct ServerProperties {
     pub spawn_protection: i32,
     pub op_permission_level: i32,
     pub function_permission_level: i32,
+    /// Id of the permission handler a mod provides (`permission-handler`); empty selects the
+    /// default handler. An id no mod provides is logged, and every permission query then returns
+    /// `HandlerFailed` and every command usage that asks a node is refused.
+    pub permission_handler: String,
     pub max_tick_time: i64,
     pub max_chained_neighbor_updates: i32,
     pub rate_limit: i32,
@@ -110,7 +112,7 @@ pub const GAME_MODES: [&str; 4] = ["survival", "creative", "adventure", "spectat
 pub trait Entropy {
     /// RandomSource.create().nextLong() (WorldOptions.randomSeed).
     fn next_long(&mut self) -> i64;
-    /// SecureRandom.nextInt(bound).
+    /// The JDK's bounded random int.
     fn next_int(&mut self, bound: u32) -> u32;
 }
 /// RandomSource.create(): a fast stream seeded once from the operating system (the clock only
@@ -183,7 +185,7 @@ pub fn generate_secret_key(entropy: &mut dyn Entropy) -> String {
         .collect()
 }
 
-/// UUID.nameUUIDFromBytes.
+/// The JDK's name-based UUIDv3.
 pub fn name_uuid(bytes: &[u8]) -> u128 {
     let mut h = md5(bytes);
     h[6] = (h[6] & 0x0f) | 0x30;
@@ -191,25 +193,12 @@ pub fn name_uuid(bytes: &[u8]) -> u128 {
     u128::from_be_bytes(h)
 }
 
-/// UUID.fromString (the lenient JDK parser: five dash-separated hex groups).
+/// The JDK's lenient UUID parser (`UUID.fromString`): five dash-separated signed-long hex groups.
 pub fn parse_uuid(s: &str) -> Option<u128> {
-    let parts: Vec<&str> = s.split('-').collect();
-    if parts.len() != 5 || s.len() > 36 {
-        return None;
-    }
-    let mut v = [0u64; 5];
-    for (i, p) in parts.iter().enumerate() {
-        if p.is_empty() || p.len() > 16 {
-            return None;
-        }
-        v[i] = u64::from_str_radix(p, 16).ok()?;
-    }
-    let msb = (v[0] & 0xffff_ffff) << 32 | (v[1] & 0xffff) << 16 | (v[2] & 0xffff);
-    let lsb = (v[3] & 0xffff) << 48 | (v[4] & 0xffff_ffff_ffff);
-    Some(u128::from(msb) << 64 | u128::from(lsb))
+    parse_java_uuid(s)
 }
 
-/// Boolean.valueOf.
+/// Java's `Boolean` parsing.
 fn java_bool(s: &str) -> bool {
     s.eq_ignore_ascii_case("true")
 }
@@ -263,12 +252,20 @@ impl Reader {
 }
 
 impl ServerProperties {
-    /// DedicatedServerProperties.fromFile; a file that cannot be read is an
-    /// empty set (Settings.loadFromFile logs and continues).
+    /// `DedicatedServerProperties.fromFile`; unlike vanilla's `Settings.loadFromFile`,
+    /// only a missing file is empty. Do not let callers store defaults over unreadable settings.
     pub fn from_file(path: &std::path::Path, entropy: &mut dyn Entropy) -> Result<Self, String> {
         let p = match std::fs::read(path) {
             Ok(bytes) => Properties::load_file(&bytes).map_err(|e| e.to_string())?,
-            Err(_) => Properties::default(),
+            // `read` also returns NotFound for a dangling link; renaming over it would lose it.
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Properties::default()
+            }
+            Err(e) => return Err(format!("Failed to read {}: {e}", path.display())),
         };
         Self::new(p, entropy)
     }
@@ -330,6 +327,9 @@ impl ServerProperties {
         let spawn_protection = r.int("spawn-protection", 16);
         let op_permission_level = r.permission("op-permission-level", 4);
         let function_permission_level = r.permission("function-permission-level", 2);
+        // Horizon's own key: read, and kept in the file only when it is there (vanilla writes
+        // 71 lines, and an unset handler adds none).
+        let permission_handler = r.raw("permission-handler").unwrap_or_default();
         let max_tick_time = r.long("max-tick-time", 60_000);
         let max_chained_neighbor_updates = r.int("max-chained-neighbor-updates", 1_000_000);
         let rate_limit = r.int("rate-limit", 0);
@@ -454,6 +454,7 @@ impl ServerProperties {
             spawn_protection,
             op_permission_level,
             function_permission_level,
+            permission_handler,
             max_tick_time,
             max_chained_neighbor_updates,
             rate_limit,
@@ -623,8 +624,13 @@ fn parse_prompt(prompt: &str, warnings: &mut Vec<String>) -> Option<Json> {
 }
 fn is_component(v: &Json) -> bool {
     match v {
-        Json::String(_) | Json::Number(_) | Json::Bool(_) => true,
-        Json::Array(items) => !items.is_empty() && items.iter().all(is_component),
+        // Vanilla's component codec (`ComponentSerialization.CODEC`): a string is a
+        // literal component; a number or boolean is none of its shapes.
+        Json::String(_) => true,
+        // Vanilla's list-of-components decoding is lenient: an element that is not a
+        // component is dropped, so the list decodes when one element does (`[1, "hi"]`
+        // is the literal "hi" against vanilla 26.3; a list of none of them is refused).
+        Json::Array(items) => items.iter().any(is_component),
         Json::Object(m) => [
             "text",
             "translate",
@@ -636,7 +642,7 @@ fn is_component(v: &Json) -> bool {
         ]
         .iter()
         .any(|k| m.iter().any(|(n, _)| n == k)),
-        Json::Null => false,
+        Json::Number(_) | Json::Bool(_) | Json::Null => false,
     }
 }
 
@@ -652,7 +658,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("server.properties");
-        let props = ServerProperties::new(Properties::default(), &mut Fixed).unwrap();
+        let props = ServerProperties::from_file(&path, &mut Fixed).unwrap();
         props.store(&path).unwrap();
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
@@ -666,7 +672,42 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
-    use crate::java_properties::line_separator;
+    use horizon_java_properties::line_separator;
+
+    /// `parseResourcePackPrompt` decodes the property as a component
+    /// (`ComponentSerialization.CODEC`): a string (a literal), a list holding a
+    /// component (vanilla's list decoding drops the rest), or an object with a
+    /// content field. A number, a boolean, an empty list or a list holding no
+    /// component is refused, with the same warning as unparseable JSON.
+    #[test]
+    fn only_component_shapes_parse_as_a_resource_pack_prompt() {
+        let prompt = |text: &str| {
+            let mut warnings = Vec::new();
+            let parsed = parse_prompt(text, &mut warnings);
+            (parsed, warnings)
+        };
+        for text in [
+            "\"hello\"",
+            "[\"hello\"]",
+            "[\"hello\", {\"text\": \"world\"}]",
+            "[1, \"hi\"]",
+            "{\"translate\": \"pack.prompt\"}",
+        ] {
+            let (parsed, warnings) = prompt(text);
+            assert!(parsed.is_some(), "{text}: {warnings:?}");
+            assert!(warnings.is_empty(), "{text}");
+        }
+        for text in ["123", "true", "[]", "[123]", "{}", "null"] {
+            let (parsed, warnings) = prompt(text);
+            assert_eq!(parsed, None, "{text}");
+            assert_eq!(
+                warnings,
+                [format!("Failed to parse resource pack prompt '{text}'")],
+                "{text}"
+            );
+        }
+    }
+
     struct Fixed;
     impl Entropy for Fixed {
         fn next_long(&mut self) -> i64 {
@@ -729,7 +770,7 @@ mod tests {
     #[test]
     fn defaults_match_vanilla_init_settings() {
         let p = ServerProperties::new(Properties::default(), &mut Fixed).unwrap();
-        // Lines end in System.lineSeparator() (java_properties checks that): read them as "\n".
+        // Lines end in the platform line separator (java_properties checks that): read them as "\n".
         let stored = p.stored(0).replace(line_separator(), "\n");
         assert!(stored.starts_with(
             "#Minecraft server properties\n#Thu Jan 01 00:00:00 UTC 1970\naccepts-transfers=false\n"
@@ -741,9 +782,22 @@ mod tests {
         assert!(secret.bytes().all(|b| b.is_ascii_alphanumeric()));
         assert!(stored.contains(&format!("\nmanagement-server-secret={secret}\n")));
         assert!(stored.ends_with("\nview-distance=10\nwhite-list=true\n"));
+        // Vanilla's 71 lines: Horizon's `permission-handler` is written only when it is set.
+        assert!(!stored.contains("permission-handler"));
         assert_eq!(stored.lines().count(), 71);
         assert!(p.random_seed);
         assert_eq!(p.seed, 7);
+    }
+    /// A set `permission-handler` is read and kept in the file; an absent one stays absent.
+    #[test]
+    fn a_set_permission_handler_is_read_and_kept() {
+        let mut raw = Properties::default();
+        raw.put("permission-handler", "garden.policy".into());
+        let p = ServerProperties::new(raw, &mut Fixed).unwrap();
+        assert_eq!(p.permission_handler, "garden.policy");
+        let stored = p.stored(0).replace(line_separator(), "\n");
+        assert!(stored.contains("\npermission-handler=garden.policy\n"));
+        assert_eq!(stored.lines().count(), 72);
     }
     #[test]
     fn parses_like_vanilla() {
@@ -766,6 +820,23 @@ mod tests {
         assert_eq!(
             parse_uuid("1-2-3-4-5"),
             Some(0x0000_0001_0002_0003_0004_0000_0000_0005)
+        );
+    }
+
+    #[test]
+    fn parse_uuid_matches_java_signed_long_and_unicode_hex_digits() {
+        // Signed-long overflow in any group is rejected by Java's UUID.fromString.
+        assert_eq!(parse_uuid("ffffffffffffffff-0-0-0-0"), None);
+        assert_eq!(parse_uuid("8000000000000000-0-0-0-0"), None);
+        // i64::MAX is accepted and masked to the field's low 32 bits.
+        assert_eq!(
+            parse_uuid("7fffffffffffffff-0-0-0-0"),
+            Some(0xffff_ffff_0000_0000_0000_0000_0000_0000)
+        );
+        // Non-ASCII BMP hex digits (Arabic-Indic 1, fullwidth 2/A/f) are accepted.
+        assert_eq!(
+            parse_uuid("\u{0661}-\u{ff12}-\u{ff21}-4-\u{ff46}"),
+            Some(0x0000_0001_0002_000a_0004_0000_0000_000f)
         );
     }
 }

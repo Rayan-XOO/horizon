@@ -1,0 +1,1 @@
+horizon-client game::native_hooks::camera_type::camera_type_tests::a_client_mod_can_mark_the_first_person_camera_detached lib daily resources

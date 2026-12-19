@@ -1,0 +1,3 @@
+# The allay take-back and liked-player tests use prepared resources.
+horizon-client game::allay_pickup_cooldown_tests::taking_an_item_back_from_an_allay_throws_it_below_its_eyes lib daily resources
+horizon-client game::allay_pickup_cooldown_tests::the_liked_player_lookup_only_accepts_survival_and_creative lib daily resources

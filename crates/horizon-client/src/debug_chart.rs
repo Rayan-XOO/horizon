@@ -48,6 +48,14 @@ impl SampleLogger {
     pub fn reset(&mut self) {
         self.samples.clear();
     }
+    /// The newest primary sample, if any, without copying the history.
+    pub fn latest(&self) -> Option<i64> {
+        self.samples.back().map(|sample| sample[0])
+    }
+    /// The newest full sample, if any.
+    pub fn latest_sample(&self) -> Option<[i64; 4]> {
+        self.samples.back().copied()
+    }
     fn get(&self, index: usize, dimension: usize) -> i64 {
         self.samples[index][dimension]
     }
@@ -123,6 +131,13 @@ impl DebugCharts {
     /// tick method for `method` (`MinecraftServer.logFullTickTime` and
     /// `logTickMethodTime`): the full tick runs from one start to the next,
     /// and what the tick method leaves of it is idle.
+    /// `MinecraftServer.logFullTickTime` advances its last-tick clock every
+    /// tick, even when tick-time logging is disabled (`isTickTimeLoggingEnabled`
+    /// false): the next logged tick's full dimension spans only since this
+    /// tick, not since the last logged one.
+    pub fn note_tick(&mut self, started: Instant) {
+        self.previous_tick = Some(started);
+    }
     pub fn log_tick(&mut self, started: Instant, method: Duration) {
         let method = method.as_nanos() as i64;
         let full = self
@@ -132,6 +147,18 @@ impl DebugCharts {
         self.previous_tick = Some(started);
         self.tick_times.log_full([full, method, 0, full - method]);
         self.smoothed_tick_ms = self.smoothed_tick_ms * 0.8 + method as f32 / 1e6 * 0.199_999_99;
+    }
+    /// `DebugScreenOverlay.logRemoteSample`: a remote server's sample for
+    /// a `RemoteDebugSampleType`, logged in full into that type's logger.
+    /// The only type is tick time, whose logger is the tick-time one the
+    /// right-hand chart draws; dimensions past the sample read as 0, as
+    /// `LocalSampleLogger.logFullSample`'s copy into its four slots does.
+    pub fn log_remote_sample(&mut self, sample: &[i64], kind: i32) {
+        if kind == horizon_protocol::packets::play::remote_debug_sample_type::TICK_TIME {
+            let mut full = [0i64; 4];
+            full[..sample.len().min(4)].copy_from_slice(&sample[..sample.len().min(4)]);
+            self.tick_times.log_full(full);
+        }
     }
     /// `BandwidthDebugMonitor.tick`: the bytes received since the last
     /// tick, from the connection's running total.
@@ -378,11 +405,11 @@ impl Chart {
                 }
             }
             Chart::Tps { mspt } => {
-                let tps = 1000.0 / mspt;
+                let tps = horizon_core::java_number::format_fixed(f64::from(1000.0 / mspt), 1);
                 shaded(
                     out,
                     font,
-                    &format!("{tps:.1} tps"),
+                    &format!("{tps} tps"),
                     left + 1,
                     bottom - CHART_HEIGHT + 1,
                 );
@@ -434,9 +461,15 @@ impl Chart {
 /// `BandwidthDebugChart.toDisplayStringInternal`.
 fn bandwidth_display(bytes_per_second: f64) -> String {
     if bytes_per_second >= MEGABYTE {
-        format!("{:.1} MiB/s", bytes_per_second / MEGABYTE)
+        format!(
+            "{} MiB/s",
+            horizon_core::java_number::format_fixed(bytes_per_second / MEGABYTE, 1)
+        )
     } else if bytes_per_second >= 1024.0 {
-        format!("{:.1} KiB/s", bytes_per_second / 1024.0)
+        format!(
+            "{} KiB/s",
+            horizon_core::java_number::format_fixed(bytes_per_second / 1024.0, 1)
+        )
     } else {
         format!("{} B/s", bytes_per_second.floor() as i64)
     }
@@ -618,6 +651,27 @@ mod tests {
     }
 
     #[test]
+    fn remote_tick_samples_log_in_full_into_the_tick_chart() {
+        use horizon_protocol::packets::play::remote_debug_sample_type;
+        let mut c = DebugCharts::default();
+        // A short sample pads with zeroes; a long one truncates to four.
+        c.log_remote_sample(
+            &[50_000_000, 7_000_000],
+            remote_debug_sample_type::TICK_TIME,
+        );
+        assert_eq!(
+            c.tick_times.latest_sample(),
+            Some([50_000_000, 7_000_000, 0, 0])
+        );
+        c.log_remote_sample(&[1, 2, 3, 4, 5], remote_debug_sample_type::TICK_TIME);
+        assert_eq!(c.tick_times.latest_sample(), Some([1, 2, 3, 4]));
+        // An unknown sample type has no supporting logger: nothing logs.
+        c.log_remote_sample(&[9], 1);
+        assert_eq!(c.tick_times.latest_sample(), Some([1, 2, 3, 4]));
+        assert_eq!(c.tick_times.len(), 2);
+    }
+
+    #[test]
     fn labels_match_vanilla_formats() {
         assert_eq!(
             Chart::Fps { framerate_limit: 0 }.display(16_500_000.0),
@@ -626,6 +680,7 @@ mod tests {
         assert_eq!(Chart::Ping.display(12.4), "12 ms");
         assert_eq!(Chart::Bandwidth.display(3.0), "60 B/s");
         assert_eq!(Chart::Bandwidth.display(100.0), "2.0 KiB/s");
+        assert_eq!(bandwidth_display(1.25 * 1024.0), "1.3 KiB/s");
         assert_eq!(bandwidth_display(MEGABYTE), "1.0 MiB/s");
     }
 

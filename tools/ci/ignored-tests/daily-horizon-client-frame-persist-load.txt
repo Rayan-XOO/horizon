@@ -1,0 +1,3 @@
+# A persisted item frame load clamping its stack and playing the add sound: prepared resources.
+# PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::maps::live_frame_tests::persisted_frame_load_clamps_to_one_and_plays_the_add_sound lib daily resources

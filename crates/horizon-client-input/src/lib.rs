@@ -5,10 +5,12 @@
 #![forbid(unsafe_code)]
 pub mod actions;
 pub mod clipboard;
+pub mod flickstick;
 pub mod gamepad;
 pub mod gameplay_guide;
 pub mod held;
 pub mod input;
+pub mod input_queue;
 pub mod input_source;
 pub mod interaction_input;
 pub mod key_names;

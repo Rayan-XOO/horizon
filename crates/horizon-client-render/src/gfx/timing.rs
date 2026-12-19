@@ -62,7 +62,7 @@ struct Markers {
 
 /// The start's one thread; the end's triangle over the whole target (the
 /// pass's scissor keeps one pixel), shading nothing it writes.
-pub(super) const MARKER: &str =
+pub(in crate::gfx) const MARKER: &str =
     "@vertex fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
@@ -77,6 +77,12 @@ impl GpuTimer {
     }
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            return None;
+        }
+        let inside_encoders = device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        if !inside_encoders && device.limits().max_compute_invocations_per_workgroup == 0 {
             return None;
         }
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -272,7 +278,7 @@ impl GpuTimer {
 }
 
 /// The end marker's pipeline for a `format` target, every write masked.
-pub(super) fn end_pipeline(
+pub(in crate::gfx) fn end_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
@@ -309,19 +315,20 @@ mod tests {
     use super::*;
 
     fn mapped_timer() -> Option<(wgpu::Device, wgpu::Queue, GpuTimer)> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        // WGL can hang while creating a test instance on Windows (#5238).
-        descriptor.backends = wgpu::Backends::PRIMARY;
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        // `test_gpu::adapter` opens Windows instances with PRIMARY backends only,
+        // avoiding WGL hangs while creating test instances (#5238).
+        let adapter = crate::gfx::test_gpu::adapter()?;
         if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            crate::gfx::test_gpu::skip_or_fail("adapter lacks TIMESTAMP_QUERY");
             return None;
         }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: GpuTimer::features(&adapter),
-            ..Default::default()
-        }))
-        .unwrap();
+        let (device, queue) = crate::gfx::test_gpu::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                required_features: GpuTimer::features(&adapter),
+                ..Default::default()
+            },
+        )?;
         let mut timer = GpuTimer::new(&device, &queue).unwrap();
         queue.write_buffer(
             &timer.slots[0].buffer,
@@ -338,6 +345,7 @@ mod tests {
 
     #[test]
     fn successful_readback_releases_slot() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, _queue, mut timer)) = mapped_timer() else {
             eprintln!("Skipping GPU timer test: no timestamp-capable adapter");
             return;
@@ -353,6 +361,7 @@ mod tests {
 
     #[test]
     fn destroyed_readback_stops_timing_without_unmapping() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue, mut timer)) = mapped_timer() else {
             eprintln!("Skipping GPU timer test: no timestamp-capable adapter");
             return;

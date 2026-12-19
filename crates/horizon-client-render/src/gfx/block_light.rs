@@ -23,6 +23,10 @@ const MAX_SOURCES: usize = 2048;
 /// `[[lights]]` colours go up to 4; the cells keep them over 4 in 8 bits.
 const COLOR_RANGE: f32 = 4.0;
 
+/// The light-giving blocks each section mesh lists (`SectionMesh::lights`), `(block, state)`,
+/// by section: shared, so the ray light sources' worker reads them without a copy.
+pub type SectionLights = FxHashMap<SectionKey, std::sync::Arc<[([i32; 3], u32)]>>;
+
 /// The light a block state gives off: its `[[lights]]` colour and its level, 1 to 15.
 pub type LightTable = FxHashMap<u32, ([f32; 3], u8)>;
 
@@ -34,6 +38,9 @@ pub struct BlockLight {
     table: LightTable,
     /// The world corner and the sources' revision the texture was last built for.
     built: Option<([i32; 3], u64)>,
+    /// Whether any stage reads `block_light_colors` or `block_light_grid` (`NativePack::new`).
+    /// A pack that never reads them keeps the blank texture and grid untouched.
+    used: bool,
 }
 
 impl BlockLight {
@@ -51,6 +58,7 @@ impl BlockLight {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let grid = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Native shader pack block light grid"),
@@ -64,7 +72,14 @@ impl BlockLight {
             grid,
             table,
             built: None,
+            used: true,
         }
+    }
+
+    /// Sets whether any stage reads the block light grid (`NativePack::new`): when none does,
+    /// [`Self::update`] skips both the CPU rebuild and the uploads.
+    pub fn set_used(&mut self, used: bool) {
+        self.used = used;
     }
 
     /// Places the grid around `camera`, rebuilding it when it moved or `revision` (of
@@ -73,9 +88,12 @@ impl BlockLight {
         &mut self,
         queue: &wgpu::Queue,
         camera: DVec3,
-        sections: &FxHashMap<SectionKey, Vec<([i32; 3], u32)>>,
+        sections: &SectionLights,
         revision: u64,
     ) {
+        if !self.used {
+            return;
+        }
         let half = (SIZE as f32 * CELL / 2.0) as f64;
         let origin = ((camera - half) / f64::from(STEP))
             .floor()
@@ -107,12 +125,7 @@ impl BlockLight {
 }
 
 /// The cells of the grid with its corner at `origin`: RGBA8, x fastest, then y, then z.
-fn build(
-    table: &LightTable,
-    origin: [i32; 3],
-    camera: DVec3,
-    sections: &FxHashMap<SectionKey, Vec<([i32; 3], u32)>>,
-) -> Vec<u8> {
+fn build(table: &LightTable, origin: [i32; 3], camera: DVec3, sections: &SectionLights) -> Vec<u8> {
     let n = SIZE as usize;
     let mut cells = vec![0u8; n * n * n * 4];
     if table.is_empty() {
@@ -128,7 +141,7 @@ fn build(
         if (0..3).any(|i| key[i] < lo[i] || key[i] > hi[i]) {
             continue;
         }
-        for &(pos, state) in lights {
+        for &(pos, state) in lights.iter() {
             let Some(&(color, level)) = table.get(&state) else {
                 continue;
             };
@@ -196,7 +209,7 @@ mod tests {
         let mut sections = FxHashMap::default();
         // A torch at world (8, 64, 8): section y = (64 - MIN_Y) / 16.
         let sy = (64 - crate::chunk::MIN_Y) / 16;
-        sections.insert((0, sy, 0), vec![([8, 64, 8], 7)]);
+        sections.insert((0, sy, 0), vec![([8, 64, 8], 7)].into());
         let camera = DVec3::new(8.0, 64.0, 8.0);
         let origin = [-64, 0, -64];
         let cells = build(&table, origin, camera, &sections);

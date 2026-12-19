@@ -10,6 +10,12 @@ fn bits(f: f32) -> String {
 fn format(value: &Value) -> String {
     match value {
         Value::Bool(b) => b.to_string(),
+        Value::TriState(t) => match t {
+            horizon_world::environment_attributes::TriState::True => "TRUE",
+            horizon_world::environment_attributes::TriState::False => "FALSE",
+            horizon_world::environment_attributes::TriState::Default => "DEFAULT",
+        }
+        .to_string(),
         Value::Float(f) => bits(*f),
         Value::Rgb(v) => v.map(bits).join(" "),
         Value::Argb(v) => v.map(bits).join(" "),
@@ -38,6 +44,7 @@ fn registry(output: &mut String) -> std::fmt::Result {
     for a in &ATTRIBUTES {
         let kind = match a.kind {
             Kind::Boolean => "minecraft:boolean",
+            Kind::TriState => "minecraft:tri_state",
             Kind::Float => "minecraft:float",
             Kind::AngleDegrees => "minecraft:angle_degrees",
             Kind::RgbColor => "minecraft:rgb_color",
@@ -53,7 +60,17 @@ fn registry(output: &mut String) -> std::fmt::Result {
             ),
             _ => "-".into(),
         };
-        let default = default.map_or("unported".into(), |v| format(&v));
+        // `Kind::Other` types are not ported (their modifiers are not), so they
+        // read "unported" however much of a default is known -- `moon_phase`'s
+        // name, say -- matching the oracle's PORTED gate in
+        // VanillaEnvironmentAttributeModifierOracle. The one exception on both
+        // sides is `audio/ambient_sounds`, whose empty-object default is ported.
+        let ported = !matches!(a.kind, Kind::Other) || a.id == "audio/ambient_sounds";
+        let default = if ported {
+            default.map_or("unported".into(), |v| format(&v))
+        } else {
+            "unported".into()
+        };
         writeln!(output, "minecraft:{}\t{kind}\t{default}\t{range}", a.id)?;
     }
     Ok(())

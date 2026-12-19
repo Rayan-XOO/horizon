@@ -2,7 +2,7 @@
 //! chunk availability, state metadata, suffocation predicates and context dispatch.
 use crate::{collision_context::CollisionContext, registry::BlockStateId};
 use horizon_core::{
-    geometry::{Aabb, ShapeError, ShapeOp, Vec3, VoxelShape},
+    geometry::{Aabb, COLLISION_EPSILON, ShapeError, ShapeOp, Vec3, VoxelShape},
     position::{BlockPos, ChunkPos},
 };
 
@@ -154,35 +154,99 @@ struct SectionFacts {
     reaches: bool,
 }
 
-/// Entries of the per-thread cache of moved full cubes.
-const MOVED_BLOCKS: usize = 256;
-type MovedBlocks = [Option<(BlockPos, VoxelShape)>; MOVED_BLOCKS];
+/// Entries of the per-thread cache of moved multi-cell non-full shapes (stairs, slabs, walls, fences...).
+const MOVED_SHAPES: usize = 512;
+type MovedShapes = [Option<(BlockPos, VoxelShape, VoxelShape)>; MOVED_SHAPES];
 thread_local! {
-    static MOVED: std::cell::RefCell<Box<MovedBlocks>> =
+    static MOVED_NON_FULL: std::cell::RefCell<Box<MovedShapes>> =
         std::cell::RefCell::new(Box::new(std::array::from_fn(|_| None)));
 }
 
-/// `shape.moved(offset)` for the full cube `shape` at block `p`: the same shape every time the
-/// block is scanned, so a crowd standing on one floor builds it once, not once per mob per
-/// tick. Direct-mapped by position; a miss builds it and takes the slot.
-fn moved_block(p: BlockPos, offset: Vec3, shape: &VoxelShape) -> VoxelShape {
+/// `shape.moved(offset)` for a non-full `shape` at block `p`, keyed by position and exact
+/// unmoved shape identity (`VoxelShape::same_identity`), so context-dependent shapes never alias.
+/// Single-cell shapes that move inline without heap allocation bypass the cache so they do not
+/// evict multi-cell shapes.
+fn moved_shape(p: BlockPos, offset: Vec3, shape: &VoxelShape) -> VoxelShape {
+    if shape.sizes() == [1, 1, 1]
+        && shape.bounds().is_some_and(|b| {
+            let lo = b.min_position();
+            let hi = b.max_position();
+            (lo.x + offset.x >= 1.0 || hi.x + offset.x <= 0.0)
+                && (lo.y + offset.y >= 1.0 || hi.y + offset.y <= 0.0)
+                && (lo.z + offset.z >= 1.0 || hi.z + offset.z <= 0.0)
+        })
+    {
+        return shape.moved(offset);
+    }
     let slot = (p.x.wrapping_mul(73_856_093)
         ^ p.y.wrapping_mul(19_349_663)
         ^ p.z.wrapping_mul(83_492_791)) as u32 as usize
-        % MOVED_BLOCKS;
-    MOVED.with(|cache| {
+        % MOVED_SHAPES;
+    MOVED_NON_FULL.with(|cache| {
         let Ok(mut cache) = cache.try_borrow_mut() else {
             return shape.moved(offset);
         };
-        if let Some((at, moved)) = &cache[slot]
+        if let Some((at, src, moved)) = &cache[slot]
             && *at == p
+            && src.same_identity(shape)
         {
             return moved.clone();
         }
         let moved = shape.moved(offset);
-        cache[slot] = Some((p, moved.clone()));
+        cache[slot] = Some((p, shape.clone(), moved.clone()));
         moved
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FastOverlap {
+    Inside,
+    Outside,
+    Boundary,
+}
+
+/// Exact zero-allocation classification of `shape.moved(offset).join_is_not_empty(from_box(bounds), AND)`.
+/// Returns `Inside` only when some box overlaps `bounds` by strictly more than `2 * COLLISION_EPSILON`
+/// on all three axes, `Outside` only when every box is separated by at least `2 * COLLISION_EPSILON`
+/// (or `bounds` is degenerate), and `Boundary` in the microscopic `[-2e-7, +2e-7]` band so the caller
+/// falls back to the exact `VoxelShape::join_is_not_empty` path.
+#[inline]
+fn fast_box_overlap(shape: &VoxelShape, offset: Vec3, bounds: Aabb) -> FastOverlap {
+    const EPS: f64 = 2.0 * COLLISION_EPSILON;
+    let bmin = bounds.min_position();
+    let bmax = bounds.max_position();
+    if bmax.x - bmin.x < COLLISION_EPSILON
+        || bmax.y - bmin.y < COLLISION_EPSILON
+        || bmax.z - bmin.z < COLLISION_EPSILON
+    {
+        return FastOverlap::Outside;
+    }
+    let mut boundary = false;
+    for b in shape.boxes() {
+        let lo = b.min_position();
+        let hi = b.max_position();
+        let ox = (hi.x + offset.x).min(bmax.x) - (lo.x + offset.x).max(bmin.x);
+        if ox <= -EPS {
+            continue;
+        }
+        let oy = (hi.y + offset.y).min(bmax.y) - (lo.y + offset.y).max(bmin.y);
+        if oy <= -EPS {
+            continue;
+        }
+        let oz = (hi.z + offset.z).min(bmax.z) - (lo.z + offset.z).max(bmin.z);
+        if oz <= -EPS {
+            continue;
+        }
+        if ox > EPS && oy > EPS && oz > EPS {
+            return FastOverlap::Inside;
+        }
+        boundary = true;
+    }
+    if boundary {
+        FastOverlap::Boundary
+    } else {
+        FastOverlap::Outside
+    }
 }
 
 pub struct BlockCollisionScan<'w, 'c, W: BlockCollisionWorld> {
@@ -200,6 +264,16 @@ pub struct BlockCollisionScan<'w, 'c, W: BlockCollisionWorld> {
     index: usize,
     /// The cell at `index`, relative to `start` (x fastest, then y, then z).
     cursor: [usize; 3],
+    /// Block position of the `cursor` cell, advanced with it instead of
+    /// rebuilt from `start` at every cell.
+    pos: BlockPos,
+    /// Outer-layer count of the `cursor` cell's y and z coordinates: constant
+    /// along a row, so a cell's kind is this plus its x outer flag.
+    row_outer: usize,
+    /// `pos.y >> 4` and `pos.z >> 4` for the `cursor` row and plane: only a
+    /// row or plane change can move them, so they are not recomputed per cell.
+    section_y: i32,
+    chunk_z: i32,
     count: usize,
     budget: usize,
     /// The last cell's chunk and its section's facts: the cells of a row in one chunk share
@@ -244,6 +318,10 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             sizes: sizes.map(|s| s as usize),
             index: 0,
             cursor: [0; 3],
+            pos: start,
+            row_outer: 2,
+            section_y: start.y >> 4,
+            chunk_z: start.z >> 4,
             count,
             budget: candidate_budget,
             here: None,
@@ -353,54 +431,67 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
         Ok(facts)
     }
 
+    /// Move to the next row (the cursor's x wrapped): y steps, and z when y
+    /// wraps, with `pos` and the row-cached facts following.
+    #[inline]
+    fn next_row(&mut self) {
+        let [_width, height, depth] = self.sizes;
+        self.cursor[0] = 0;
+        self.pos.x = self.start.x;
+        self.cursor[1] += 1;
+        self.pos.y = self.pos.y.wrapping_add(1);
+        if self.cursor[1] == height {
+            self.cursor[1] = 0;
+            self.pos.y = self.start.y;
+            self.cursor[2] += 1;
+            self.pos.z = self.pos.z.wrapping_add(1);
+            self.row_outer = 1 + usize::from(self.cursor[2] == depth - 1);
+            self.chunk_z = self.pos.z >> 4;
+        } else {
+            self.row_outer = usize::from(self.cursor[1] == height - 1)
+                + usize::from(self.cursor[2] == 0 || self.cursor[2] == depth - 1);
+        }
+        self.section_y = self.pos.y >> 4;
+    }
+
     /// Move the cursor `n` cells further along its row; `n` must not pass
     /// the row's end.
     fn skip(&mut self, n: usize) {
         if n == 0 {
             return;
         }
-        let [width, height, _] = self.sizes;
         self.index += n;
         self.cursor[0] += n;
-        if self.cursor[0] == width {
-            self.cursor[0] = 0;
-            self.cursor[1] += 1;
-            if self.cursor[1] == height {
-                self.cursor[1] = 0;
-                self.cursor[2] += 1;
-            }
+        self.pos.x = self.pos.x.wrapping_add(n as i32);
+        if self.cursor[0] == self.sizes[0] {
+            self.next_row();
         }
     }
 
     fn find_next(&mut self) -> Result<Option<BlockCollisionHit>, CollisionScanError<W::Error>> {
-        while self.index < self.count {
-            if self.index >= self.budget {
-                return Err(CollisionScanError::VisitBudget);
-            }
-            let [width, height, depth] = self.sizes;
-            let relative = self.cursor;
+        let width = self.sizes[0];
+        // Cells are visited while the budget lasts: running out is the same
+        // VisitBudget the per-cell check returned, now without asking twice
+        // (against count and budget) at every cell.
+        let limit = self.count.min(self.budget);
+        while self.index < limit {
+            let rel_x = self.cursor[0];
+            let p = self.pos;
+            let row_outer = self.row_outer;
+            let section_y = self.section_y;
+            let chunk_position = ChunkPos::new(p.x >> 4, self.chunk_z);
             self.index += 1;
             self.cursor[0] += 1;
+            self.pos.x = self.pos.x.wrapping_add(1);
             if self.cursor[0] == width {
-                self.cursor[0] = 0;
-                self.cursor[1] += 1;
-                if self.cursor[1] == height {
-                    self.cursor[1] = 0;
-                    self.cursor[2] += 1;
-                }
+                self.next_row();
             }
-            // How many of the cell's three coordinates lie on the box's outer layer.
-            let kind = usize::from(relative[0] == 0 || relative[0] == width - 1)
-                + usize::from(relative[1] == 0 || relative[1] == height - 1)
-                + usize::from(relative[2] == 0 || relative[2] == depth - 1);
+            // How many of the cell's three coordinates lie on the box's outer layer:
+            // the row's y/z count, cached at the row change, plus this cell's x.
+            let kind = row_outer + usize::from(rel_x == 0 || rel_x == width - 1);
             if kind == 3 {
                 continue;
             }
-            let p = self
-                .start
-                .offset(relative[0] as i32, relative[1] as i32, relative[2] as i32);
-            let chunk_position = p.chunk();
-            let section_y = p.y >> 4;
             let (chunk, facts) = match self.here {
                 Some((chunk, facts))
                     if facts.at == chunk_position && facts.section_y == section_y =>
@@ -413,7 +504,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
                         // A chunk that stays missing has nothing in the rest of the row's cells
                         // in it: they are passed at once, as a section without blocks is below.
                         if self.missing_stays {
-                            let rest = self.rest_in_chunk(relative[0], p.x);
+                            let rest = self.rest_in_chunk(rel_x, p.x);
                             self.skip(rest);
                         }
                         continue;
@@ -425,7 +516,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             // budget, which still ends the scan where it would have). A far move's sweep is
             // mostly sky and chunks not loaded.
             if facts.empty {
-                let rest = self.rest_in_chunk(relative[0], p.x);
+                let rest = self.rest_in_chunk(rel_x, p.x);
                 self.skip(rest);
                 continue;
             }
@@ -438,12 +529,8 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
                 // cell is outer: the rest of it in this chunk is passed
                 // at once (never beyond the budget, which still ends the
                 // scan where it would have).
-                if relative[1] == 0
-                    || relative[1] == height - 1
-                    || relative[2] == 0
-                    || relative[2] == depth - 1
-                {
-                    let rest = self.rest_in_chunk(relative[0], p.x);
+                if row_outer != 0 {
+                    let rest = self.rest_in_chunk(rel_x, p.x);
                     self.skip(rest);
                 }
                 continue;
@@ -480,7 +567,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
                 if self.presence_only {
                     VoxelShape::block()
                 } else {
-                    moved_block(p, offset, &shape)
+                    shape.moved(offset)
                 }
             } else {
                 // Shapes whose bounds miss the box share no volume with it:
@@ -491,26 +578,42 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
                 {
                     continue;
                 }
-                let moved = shape.moved(offset);
-                let entity_shape = match &self.entity_shape {
-                    Some(shape) => shape,
-                    None => self.entity_shape.insert(
-                        VoxelShape::from_box(self.bounds).map_err(CollisionScanError::Shape)?,
-                    ),
-                };
-                if moved.is_empty()
-                    || !moved
-                        .join_is_not_empty(entity_shape, ShapeOp::AND)
-                        .map_err(CollisionScanError::Shape)?
-                {
-                    continue;
+                match fast_box_overlap(&shape, offset, self.bounds) {
+                    FastOverlap::Outside => continue,
+                    FastOverlap::Inside => {
+                        if self.presence_only {
+                            VoxelShape::block()
+                        } else {
+                            moved_shape(p, offset, &shape)
+                        }
+                    }
+                    FastOverlap::Boundary => {
+                        let moved = moved_shape(p, offset, &shape);
+                        let entity_shape = match &self.entity_shape {
+                            Some(shape) => shape,
+                            None => self.entity_shape.insert(
+                                VoxelShape::from_box(self.bounds)
+                                    .map_err(CollisionScanError::Shape)?,
+                            ),
+                        };
+                        if moved.is_empty()
+                            || !moved
+                                .join_is_not_empty(entity_shape, ShapeOp::AND)
+                                .map_err(CollisionScanError::Shape)?
+                        {
+                            continue;
+                        }
+                        moved
+                    }
                 }
-                moved
             };
             return Ok(Some(BlockCollisionHit {
                 position: p,
                 shape: moved,
             }));
+        }
+        if self.index < self.count {
+            return Err(CollisionScanError::VisitBudget);
         }
         Ok(None)
     }

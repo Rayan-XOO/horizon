@@ -3,15 +3,15 @@
 //! digging up a seed, the explored positions, laying eggs when bred, and
 //! `SnifferModel`'s keyframe animations.
 use super::{
-    Mob, MobEvent,
+    Mob, MobEvent, allay,
     anim::{Poses, State},
     keyframes::Animation,
 };
 use std::collections::HashMap;
 
 // Sniffer state: `variant` the state (below), `scratch[0]` the state the
-// animations last saw, `positions` the explored positions (newest first),
-// `ints[3]` the tick the dug seed drops. AnimState states: feeling happy,
+// animations last saw, `explored_positions` the explored positions (newest
+// first), `ints[3]` the tick the dug seed drops. AnimState states: feeling happy,
 // scenting, sniffing, digging, rising.
 pub const IDLING: u8 = 0;
 pub const FEELING_HAPPY: u8 = 1;
@@ -123,22 +123,30 @@ pub fn animate(m: &mut Mob) {
         m.extra.scratch[0] = i32::from(current);
     }
 }
+/// `Sniffer.canDig(BlockPos)`: the position was already explored in this
+/// dimension (`explored.contains(GlobalPos.of(level.dimension(), pos))`).
+pub fn is_explored(m: &Mob, dimension: &str, pos: [i32; 3]) -> bool {
+    m.extra
+        .explored_positions
+        .iter()
+        .any(|g| g.dimension == dimension && g.pos == pos)
+}
 /// The brain memory holding the explored positions
 /// (`SNIFFER_EXPLORED_POSITIONS`).
-pub fn to_nbt(m: &Mob, map: &mut horizon_world::nbt::Compound) {
-    use horizon_world::nbt::Tag;
+pub fn to_nbt(m: &Mob, map: &mut horizon_core::nbt::Compound) {
+    use horizon_core::nbt::Tag;
     let list: Vec<Tag> = m
         .extra
-        .positions
+        .explored_positions
         .iter()
-        .map(|p| {
+        .map(|g| {
             Tag::compound([
-                ("dimension", Tag::String("minecraft:overworld".into())),
-                ("pos", Tag::IntArray(p.to_vec())),
+                ("dimension", Tag::String(g.dimension.into())),
+                ("pos", Tag::IntArray(g.pos.to_vec())),
             ])
         })
         .collect();
-    let mut memories = horizon_world::nbt::Compound::new();
+    let mut memories = horizon_core::nbt::Compound::new();
     if !list.is_empty() {
         memories.insert(
             "minecraft:sniffer_explored_positions".into(),
@@ -150,8 +158,8 @@ pub fn to_nbt(m: &Mob, map: &mut horizon_world::nbt::Compound) {
         Tag::compound([("memories", Tag::Compound(memories))]),
     );
 }
-pub fn from_nbt(m: &mut Mob, tag: &horizon_world::nbt::Tag) {
-    use horizon_world::nbt::Tag;
+pub fn from_nbt(m: &mut Mob, tag: &horizon_core::nbt::Tag) {
+    use horizon_core::nbt::Tag;
     let Some(Tag::List(list)) = tag
         .get("Brain")
         .and_then(|b| b.get("memories"))
@@ -160,10 +168,16 @@ pub fn from_nbt(m: &mut Mob, tag: &horizon_world::nbt::Tag) {
     else {
         return;
     };
-    m.extra.positions = list
+    m.extra.explored_positions = list
         .iter()
         .filter_map(|e| match e.get("pos") {
-            Some(Tag::IntArray(p)) if p.len() == 3 => Some([p[0], p[1], p[2]]),
+            Some(Tag::IntArray(p)) if p.len() == 3 => Some(allay::GlobalPos {
+                dimension: allay::dimension_id(&match e.get("dimension") {
+                    Some(Tag::String(s)) => s.to_string_lossy(),
+                    _ => String::new(),
+                }),
+                pos: [p[0], p[1], p[2]],
+            }),
             _ => None,
         })
         .collect();
@@ -178,26 +192,27 @@ pub fn ambient(m: &Mob) -> Option<&'static str> {
 }
 /// `SnifferModel.setupAnim` (and `SniffletModel`'s baby transform).
 pub fn anim(m: &Mob, s: &State, p: &mut Poses, animations: &HashMap<String, Animation>) {
-    let get = |n: &str| animations.get(&format!("SnifferAnimation.{n}"));
     p.xrot("head", s.x_rot.to_radians());
     p.yrot("head", s.y_rot.to_radians());
     let walk = if state(m) == SEARCHING {
-        "SNIFFER_SNIFF_SEARCH"
+        "SnifferAnimation.SNIFFER_SNIFF_SEARCH"
     } else {
-        "SNIFFER_WALK"
+        "SnifferAnimation.SNIFFER_WALK"
     };
-    if let Some(a) = get(walk) {
+    if let Some(a) = animations.get(walk) {
         a.apply_walk(s.pos, s.speed, 9.0, 100.0, p);
     }
     let age = s.age;
     for (st, name) in [
-        (&m.anim.states[3], "SNIFFER_DIG"),
-        (&m.anim.states[2], "SNIFFER_LONGSNIFF"),
-        (&m.anim.states[4], "SNIFFER_STAND_UP"),
-        (&m.anim.states[0], "SNIFFER_HAPPY"),
-        (&m.anim.states[1], "SNIFFER_SNIFFSNIFF"),
+        (&m.anim.states[3], "SnifferAnimation.SNIFFER_DIG"),
+        (&m.anim.states[2], "SnifferAnimation.SNIFFER_LONGSNIFF"),
+        (&m.anim.states[4], "SnifferAnimation.SNIFFER_STAND_UP"),
+        (&m.anim.states[0], "SnifferAnimation.SNIFFER_HAPPY"),
+        (&m.anim.states[1], "SnifferAnimation.SNIFFER_SNIFFSNIFF"),
     ] {
-        if let (Some(ms), Some(a)) = (st.millis(age), get(name)) {
+        if let Some(ms) = st.millis(age)
+            && let Some(a) = animations.get(name)
+        {
             a.apply(ms, 1.0, p);
         }
     }
@@ -207,6 +222,52 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses, animations: &HashMap<String, Anim
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mobs::Species;
+    use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
+
+    fn sniffer_mob() -> Mob {
+        let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
+        kind.id = "minecraft:sniffer".into();
+        kind.species = Species::Sniffer;
+        Mob::new(3, Arc::new(kind), Vec3::ZERO, 0.0)
+    }
+
+    /// `Sniffer.canDig` compares `GlobalPos.of(level.dimension(), pos)`: ground
+    /// explored in the nether does not refuse the same coordinates in the
+    /// overworld, and the dimension survives the brain memory's save.
+    #[test]
+    fn explored_positions_carry_their_dimension_through_nbt() {
+        let mut m = sniffer_mob();
+        m.extra.explored_positions = vec![
+            allay::GlobalPos {
+                dimension: "minecraft:the_nether",
+                pos: [10, 64, -3],
+            },
+            allay::GlobalPos {
+                dimension: "minecraft:overworld",
+                pos: [1, 2, 3],
+            },
+            // A custom (datapack/mod) level: loading must not collapse it to
+            // the overworld, or the next save rewrites it wrongly.
+            allay::GlobalPos {
+                dimension: "example:custom",
+                pos: [7, 8, 9],
+            },
+        ];
+        assert!(is_explored(&m, "minecraft:the_nether", [10, 64, -3]));
+        assert!(!is_explored(&m, "minecraft:overworld", [10, 64, -3]));
+        assert!(is_explored(&m, "minecraft:overworld", [1, 2, 3]));
+        assert!(!is_explored(&m, "minecraft:the_nether", [1, 2, 3]));
+        assert!(is_explored(&m, "example:custom", [7, 8, 9]));
+        assert!(!is_explored(&m, "minecraft:overworld", [7, 8, 9]));
+
+        let mut map = horizon_core::nbt::Compound::new();
+        to_nbt(&m, &mut map);
+        let mut back = sniffer_mob();
+        from_nbt(&mut back, &horizon_core::nbt::Tag::Compound(map));
+        assert_eq!(back.extra.explored_positions, m.extra.explored_positions);
+    }
 
     #[test]
     fn only_calm_states_can_mate() {

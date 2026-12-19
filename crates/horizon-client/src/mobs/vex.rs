@@ -2,13 +2,14 @@
 //! bound origin, charging at their target, and wasting away after their
 //! limited life.
 use super::{
-    Damage, DamageKind, Mob, MobEvent, Species, Who,
+    Damage, DamageKind, Mob, Species, Who,
     anim::{Poses, State},
     control::Operation,
     goals::{
         Cx, Float, Goal, HurtByTarget, LookAtPlayer, MOVE, NearestTarget, goal_clone, reduced,
     },
 };
+use crate::health::DamageLevel;
 use horizon_core::geometry::trig::Mth;
 use horizon_core::{geometry::Vec3, random::RandomSource};
 use std::f32::consts::PI;
@@ -17,7 +18,9 @@ use std::f32::consts::PI;
 // `home` the bound origin, `egg_time` the life left (-1 unlimited).
 
 pub fn register(m: &mut Mob) {
-    m.no_gravity = true;
+    // `Vex`'s constructor leaves `NoGravity` false; `Vex.tick` sets it only
+    // after `super.tick()`, so a fresh vex takes one gravity step on its
+    // first tick (see `travel` and `ai::finish_tick`).
     m.ai.mov.kind = super::control::MoveKind::Custom;
     m.extra.set_main_hand(Some("minecraft:iron_sword".into()));
     if m.extra.egg_time == 0 {
@@ -78,12 +81,8 @@ impl Goal for Charge {
             set_wanted(m, [t.position.x, t.eye_y, t.position.z], 1.0);
         }
         m.extra.flag = true;
-        cx.events.push(MobEvent::Sound(
-            "entity.vex.charge",
-            [m.position.x, m.position.y, m.position.z],
-            1.0,
-            1.0,
-        ));
+        cx.events
+            .extend(m.play_sound("entity.vex.charge", 1.0, 1.0));
     }
     fn stop(&mut self, m: &mut Mob, _cx: &mut Cx) {
         m.extra.flag = false;
@@ -179,19 +178,22 @@ impl Goal for CopyOwnerTarget {
         m.target_info(cx.w).is_some_and(|t| t.alive)
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        m.ai.target = owner(m, cx.w.who_lookup).and_then(|owner| {
+        let target = owner(m, cx.w.who_lookup).and_then(|owner| {
             cx.w.others
                 .iter()
                 .find(|s| s.id == owner)
                 .and_then(|s| s.target)
         });
+        m.set_ai_target(cx.w, target);
     }
 }
 /// `TargetingConditions.test` for the owner's target: `canBeSeenByAnyone`
 /// leaves out the dead and spectators.
 fn copyable(w: &crate::mobs::MobWorld, t: Who) -> bool {
     match t {
-        Who::Player => w.player.as_ref().is_some_and(|p| p.alive && !p.spectator),
+        Who::Player => w
+            .selected_player()
+            .is_some_and(|p| p.alive && !p.spectator && !p.hidden),
         Who::Mob(id) => w.seen(id).is_some_and(|s| s.alive),
     }
 }
@@ -222,18 +224,40 @@ pub fn move_control(m: &mut Mob) {
     m.body_yaw = yaw;
 }
 /// `Vex` travel with `noPhysics`: straight through blocks, air friction.
-pub fn travel(m: &mut Mob) -> bool {
+/// `LivingEntity.travelInAir` subtracts gravity after the move (levitation
+/// lifts instead), so a vex still carrying `NoGravity=false` — a fresh one,
+/// or one loaded without the flag — gains fall velocity on that tick and
+/// only moves by it on the next, by which time `Vex.tick` has set
+/// `NoGravity`. In a fluid the straight-through move keeps its old shape.
+pub fn travel(m: &mut Mob, w: &super::MobWorld) -> bool {
+    let from = m.position;
     m.position = m.position.add_vector(m.velocity);
-    m.velocity = Vec3::new(
-        m.velocity.x * 0.91,
-        m.velocity.y * 0.98,
-        m.velocity.z * 0.91,
+    super::living::section_writes::record_with(
+        m.id,
+        m.join,
+        from,
+        m.position,
+        w.section_writer.clone(),
     );
+    let mut y = m.velocity.y;
+    if !m.fluids.in_water && !m.fluids.in_lava {
+        if let Some(effect) = m
+            .extra
+            .effects
+            .iter()
+            .find(|e| e.id == "minecraft:levitation")
+        {
+            y += (0.05 * f64::from(effect.amplifier + 1) - y) * 0.2;
+        } else {
+            y -= m.effective_gravity();
+        }
+    }
+    m.velocity = Vec3::new(m.velocity.x * 0.91, y * 0.98, m.velocity.z * 0.91);
     m.on_ground = false;
     true
 }
 /// `Vex.tick`: the limited life costs a heart a second once spent.
-pub fn ai_step(m: &mut Mob, w: &super::MobWorld) {
+pub fn ai_step(m: &mut Mob, w: &super::MobWorld, level: &mut DamageLevel<'_>) {
     m.extra.point = m
         .target_info(w)
         .map(|t| [t.position.x, t.position.y, t.position.z]);
@@ -241,7 +265,7 @@ pub fn ai_step(m: &mut Mob, w: &super::MobWorld) {
         m.extra.egg_time -= 1;
         if m.extra.egg_time == 0 {
             m.extra.egg_time = 20;
-            m.damage(1.0, Damage::of(DamageKind::Generic));
+            m.damage(level, 1.0, Damage::of(DamageKind::Starve));
         }
     }
 }
@@ -255,7 +279,10 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses) {
     if m.extra.flag {
         p.xrot("body", 0.0);
         // setArmsCharging
-        let (right, left) = (m.extra.main_hand.is_some(), m.extra.off_hand.is_some());
+        let (right, left) = (
+            m.extra.main_hand_id().is_some(),
+            m.extra.off_hand_id().is_some(),
+        );
         if !right && !left {
             p.xrot("right_arm", -1.221_730_5);
             p.yrot("right_arm", PI / 12.0);
@@ -303,15 +330,24 @@ pub fn texture(m: &Mob) -> &'static str {
 /// loaded with stands when the owner is gone.
 pub fn write_nbt(
     m: &Mob,
-    map: &mut horizon_world::nbt::Compound,
+    map: &mut horizon_core::nbt::Compound,
     uuid_of: &mut impl FnMut(u32) -> Option<[i32; 4]>,
 ) {
-    use horizon_world::nbt::Tag;
-    if let Some(h) = m.extra.home {
-        map.insert("bound_pos".into(), Tag::IntArray(h.to_vec()));
+    use horizon_core::nbt::Tag;
+    // `storeNullable`/conditional: an unbound vex and one with no limited
+    // life carry neither key, whatever the loaded compound held.
+    match m.extra.home {
+        Some(h) => {
+            map.insert("bound_pos".into(), Tag::IntArray(h.to_vec()));
+        }
+        None => {
+            map.remove(&"bound_pos".into());
+        }
     }
     if m.extra.egg_time > 0 {
         map.insert("life_ticks".into(), Tag::Int(m.extra.egg_time));
+    } else {
+        map.remove(&"life_ticks".into());
     }
     let resolved = if m.extra.counter2 != 0 {
         crate::entity_nbt::who_uuid(Who::Mob(m.extra.counter2 as u32), uuid_of)
@@ -332,8 +368,8 @@ pub fn write_nbt(
 /// absent) and the owner's UUID, kept as the UUID it is - an id would name
 /// whatever mob has it now - and resolved through the level when the vex asks
 /// for its owner (`owner`).
-pub fn read_nbt(m: &mut Mob, tag: &horizon_world::nbt::Tag) {
-    use horizon_world::nbt::Tag;
+pub fn read_nbt(m: &mut Mob, tag: &horizon_core::nbt::Tag) {
+    use horizon_core::nbt::Tag;
     if let Some(Tag::IntArray(v)) = tag.get("bound_pos")
         && v.len() == 3
     {
@@ -348,7 +384,7 @@ mod owner_save_tests {
     use super::*;
     use crate::entity_nbt::{mob_from_nbt, mob_to_nbt};
     use crate::mobs::WhoLookup;
-    use horizon_world::nbt::Tag;
+    use horizon_core::nbt::Tag;
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -445,6 +481,7 @@ mod owner_save_tests {
     /// `TargetingConditions.forNonCombat()`, whose `canBeSeenByAnyone` drops a
     /// dead target. A dead target is not copied.
     #[test]
+    #[ignore = "daily"]
     fn a_vex_does_not_copy_a_dead_owners_target() {
         use crate::mobs::world::with_test_world;
         let mut outcomes = Vec::new();
@@ -458,7 +495,10 @@ mod owner_save_tests {
                 target_kind.species = Species::Cow;
                 let mut target = Mob::new(3, Arc::new(target_kind), Vec3::new(2.5, 64.0, 0.5), 0.0);
                 target.health = if alive { target.health } else { 0.0 };
-                let seen = [owner.seen(None), target.seen(None)];
+                let seen = [
+                    owner.seen(None, &crate::items::Items::empty()),
+                    target.seen(None, &crate::items::Items::empty()),
+                ];
                 let world = crate::mobs::MobWorld {
                     others: &seen,
                     ..w.clone()
@@ -467,11 +507,11 @@ mod owner_save_tests {
                 vex.position = Vec3::new(0.5, 64.0, 0.5);
                 vex.extra.counter2 = 2;
                 vex.ai.targets.add(2, CopyOwnerTarget);
-                let mut lr = horizon_core::random::LegacyRandom::new(0);
+                let mut lr = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
                 let mut cx = Cx {
                     w: &world,
-                    lr: &mut lr,
+                    level: &mut lr.level(),
                     events: &mut events,
                 };
                 let mut goals = std::mem::take(&mut vex.ai.targets);
@@ -487,5 +527,151 @@ mod owner_save_tests {
             vec![true, false],
             "an alive target is copied; a dead one is not"
         );
+    }
+
+    /// `Vex.tick`: a spent limited life costs a heart through
+    /// `damageSources().starve()`, every twenty ticks.
+    #[test]
+    #[ignore = "daily"]
+    fn a_vex_pays_for_its_spent_limited_life_with_starve_damage() {
+        let ran = crate::mobs::world::with_test_world(&[], |w, _types| {
+            let mut m = vex();
+            m.extra.egg_time = 1;
+            let before = m.health;
+            let mut level = crate::health::TestLevel::new(0);
+            ai_step(&mut m, w, &mut level.level());
+            assert_eq!(m.health, before - 1.0);
+            assert_eq!(
+                m.last_damage.map(|(d, _)| d.kind),
+                Some(DamageKind::Starve),
+                "the spent life hurts with starve, not generic"
+            );
+            assert_eq!(m.extra.egg_time, 20, "the next heart is twenty ticks out");
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// One full tick in the test world, with no goals left to move the vex:
+    /// only travel and the end of `Vex.tick` may change its fall.
+    fn tick_vex(m: &mut Mob, w: &crate::mobs::MobWorld<'_>) {
+        m.ai.goals.clear();
+        m.ai.targets.clear();
+        let mut level = crate::health::TestLevel::new(0);
+        let mut events = Vec::new();
+        assert!(crate::mobs::ai::tick(m, w, &mut level.level(), &mut events));
+    }
+
+    /// `Vex`'s constructor leaves `NoGravity` false and `Vex.tick` sets it
+    /// after `super.tick()`: a fresh vex subtracts the 0.08 gravity attribute
+    /// once in its first `travelInAir` (after the move, so height follows on
+    /// the second tick), drifts by that velocity with no further gravity,
+    /// and saves `NoGravity: 1b` from then on.
+    #[test]
+    #[ignore = "daily"]
+    fn a_fresh_vex_takes_one_gravity_step_on_its_first_tick() {
+        let ran = crate::mobs::world::with_test_world(&[], |w, _types| {
+            let mut m = vex();
+            m.position = Vec3::new(0.5, 64.0, 0.5);
+            assert!(!m.no_gravity, "registration leaves NoGravity off");
+            assert_eq!(
+                mob_to_nbt(&m, [0; 4], None, None, |_| None).get("NoGravity"),
+                None,
+                "an unticked vex saves no NoGravity"
+            );
+            tick_vex(&mut m, w);
+            assert_eq!(m.position.y, 64.0, "gravity lands after the first move");
+            assert!(
+                (m.velocity.y - (-0.08 * 0.98)).abs() < 1e-12,
+                "one gravity step, then the 0.98 drag: {}",
+                m.velocity.y
+            );
+            assert!(m.no_gravity, "Vex.tick turned gravity off after the tick");
+            assert_eq!(
+                mob_to_nbt(&m, [0; 4], None, None, |_| None).get("NoGravity"),
+                Some(&Tag::Byte(1)),
+                "and the save carries NoGravity: 1b"
+            );
+            tick_vex(&mut m, w);
+            assert!(
+                (m.position.y - (64.0 - 0.08 * 0.98)).abs() < 1e-9,
+                "the second tick moves by the velocity the first left: {}",
+                m.position.y
+            );
+            assert!(
+                (m.velocity.y - (-0.08 * 0.98 * 0.98)).abs() < 1e-12,
+                "no second gravity step, only the drag: {}",
+                m.velocity.y
+            );
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// `Entity.load` reads `NoGravity` after the constructor: a loaded vex
+    /// with `NoGravity: 1b` never falls, one loaded without it takes the one
+    /// first-tick step a fresh vex takes and then has the flag set.
+    #[test]
+    #[ignore = "daily"]
+    fn a_loaded_vex_keeps_its_saved_no_gravity_on_its_first_tick() {
+        let mut outcomes = Vec::new();
+        if !crate::mobs::world::with_test_world(&[], |w, _types| {
+            for saved in [true, false] {
+                let mut entries = vec![
+                    ("id", Tag::String("minecraft:vex".into())),
+                    (
+                        "Pos",
+                        Tag::List(vec![
+                            Tag::Double(0.5_f64.to_bits()),
+                            Tag::Double(64.0_f64.to_bits()),
+                            Tag::Double(0.5_f64.to_bits()),
+                        ]),
+                    ),
+                ];
+                if saved {
+                    entries.push(("NoGravity", Tag::Byte(1)));
+                }
+                let types = [("minecraft:vex".into(), vex().kind.clone())].into();
+                let mut m = mob_from_nbt(&Tag::compound(entries), &types, 4, None).unwrap();
+                assert_eq!(m.no_gravity, saved, "the loaded flag stands");
+                tick_vex(&mut m, w);
+                outcomes.push((m.velocity.y, m.position.y, m.no_gravity));
+            }
+        }) {
+            return;
+        }
+        assert!(outcomes[0].2, "the saved flag stays set");
+        assert_eq!(outcomes[0].1, 64.0, "and it does not move");
+        assert_eq!(outcomes[0].0, 0.0, "or gain fall velocity");
+        assert!(outcomes[1].2, "the unflagged vex gains the flag");
+        assert_eq!(outcomes[1].1, 64.0, "after its post-move gravity step");
+        assert!(
+            (outcomes[1].0 - (-0.08 * 0.98)).abs() < 1e-12,
+            "one 0.08 step with the 0.98 drag: {}",
+            outcomes[1].0
+        );
+    }
+
+    /// `Vex.tick` sets `NoGravity` after `super.tick()` with or without AI,
+    /// but a `NoAI` vex never travels, so it gains the flag without ever
+    /// gaining fall velocity or moving.
+    #[test]
+    #[ignore = "daily"]
+    fn a_no_ai_vex_sets_no_gravity_without_falling() {
+        let ran = crate::mobs::world::with_test_world(&[], |w, _types| {
+            let mut m = vex();
+            m.position = Vec3::new(0.5, 64.0, 0.5);
+            m.no_ai = true;
+            assert!(!m.no_gravity);
+            for _ in 0..2 {
+                tick_vex(&mut m, w);
+                assert_eq!(m.position.y, 64.0, "a NoAI vex does not travel");
+                assert_eq!(m.velocity.y, 0.0, "and gains no fall velocity");
+                assert!(m.no_gravity, "Vex.tick still sets NoGravity");
+            }
+            assert_eq!(
+                mob_to_nbt(&m, [0; 4], None, None, |_| None).get("NoGravity"),
+                Some(&Tag::Byte(1))
+            );
+        });
+        assert!(ran, "vanilla data is missing");
     }
 }

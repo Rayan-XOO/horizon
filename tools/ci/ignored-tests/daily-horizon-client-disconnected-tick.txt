@@ -1,0 +1,2 @@
+# A disconnected client's tick runs no world: game time and a primed TNT's fuse stand still (the authoritative ticks are a logical server's alone).
+horizon-client game::levels::tests::a_disconnected_clients_tick_runs_no_world lib daily resources

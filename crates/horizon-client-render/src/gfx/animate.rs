@@ -61,6 +61,7 @@ enum Writer {
     Cpu {
         frames: Vec<Vec<u8>>,
         textures: Vec<wgpu::Texture>,
+        scratch: Vec<u8>,
     },
 }
 
@@ -74,6 +75,11 @@ pub(crate) struct SpriteAnimator {
     changed: Vec<u32>,
     /// Whether each sprite layer has an animation.
     is_animated: Vec<bool>,
+    /// Layers whose uploaded animation chains hold a texel with alpha > 252
+    /// (every mip level included: strategies can raise alpha).
+    opaque_alpha_layers: Vec<u32>,
+    /// Whether any animated sprite uses a Polytone mode driven by inputs other than `tick`.
+    has_modes: bool,
     /// What the sprites' Polytone animation `mode`s read.
     modes: AnimationModes,
 }
@@ -180,10 +186,20 @@ impl SpriteAnimator {
         let mut keys: Vec<(u32, usize)> = Vec::new();
         let mut counts: Vec<usize> = Vec::new();
         let mut sprites = Vec::with_capacity(animations.len());
+        let mut opaque_alpha_layers: Vec<u32> = Vec::new();
         for animation in animations {
-            let pixels: Vec<_> = (0..animation.frame_count())
-                .map(|frame| animation.pixels(frame))
-                .collect();
+            // Charged before anything is built: the frames at the chains' edge, and their mips.
+            let edge = chain_edge(settings, animation.layer, size);
+            let count = animation.frame_count();
+            if chain_budget(edge, count, limit).is_none() {
+                log::warn!(
+                    "Horizon: layer {}'s animation ({count} frames at {edge} px) does not fit in a storage buffer or the sprite budget; it stays still",
+                    animation.layer
+                );
+                continue;
+            }
+            let at_edge: Vec<Vec<u8>> = (0..count).map(|f| animation.frame_at(f, edge)).collect();
+            let pixels: Vec<&[u8]> = at_edge.iter().map(Vec::as_slice).collect();
             let (chains, edge) = source_chains(&pixels, size, settings, animation.layer);
             let bytes: u64 = chains.iter().map(|chain| chain.len() as u64).sum();
             if bytes > limit {
@@ -216,6 +232,12 @@ impl SpriteAnimator {
                 keys.len() - 1
             });
             counts[group] += 1;
+            if chains
+                .iter()
+                .any(|chain| chain.as_chunks::<4>().0.iter().any(|p| p[3] > 252))
+            {
+                opaque_alpha_layers.push(animation.layer);
+            }
             sprites.push(Sprite {
                 animation: animation.clone(),
                 shown: None,
@@ -230,6 +252,7 @@ impl SpriteAnimator {
         for a in animations {
             is_animated[a.layer as usize] = true;
         }
+        let has_modes = sprites.iter().any(|s| s.animation.mode().is_some());
         let Some((pipeline, layout)) = pipeline else {
             let groups = keys
                 .iter()
@@ -248,10 +271,13 @@ impl SpriteAnimator {
                 writer: Writer::Cpu {
                     frames,
                     textures: textures.to_vec(),
+                    scratch: Vec::new(),
                 },
                 size,
                 changed: Vec::new(),
                 is_animated,
+                opaque_alpha_layers,
+                has_modes,
                 modes: AnimationModes::new(animations),
             };
         };
@@ -333,6 +359,8 @@ impl SpriteAnimator {
             size,
             changed: Vec::new(),
             is_animated,
+            opaque_alpha_layers,
+            has_modes,
             modes: AnimationModes::new(animations),
         }
     }
@@ -343,6 +371,17 @@ impl SpriteAnimator {
             .get(layer as usize)
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Whether the layer's uploaded animation chains (all mip levels) hold
+    /// a texel with alpha > 252.
+    pub(crate) fn layer_has_opaque_alpha(&self, layer: u32) -> bool {
+        self.opaque_alpha_layers.contains(&layer)
+    }
+
+    /// Whether any animated sprite uses a Polytone mode driven by inputs other than `tick`.
+    pub fn has_modes(&self) -> bool {
+        self.has_modes
     }
 
     /// Number of words needed to mark the animated layers visible this frame.
@@ -363,9 +402,26 @@ impl SpriteAnimator {
             && limits.max_storage_buffers_per_shader_stage >= 2
     }
 
+    /// Every sprite is rewritten on the next `animate`: a frame given up (#13624) dropped the
+    /// last rewrites.
+    pub fn forget(&mut self) {
+        for sprite in &mut self.sprites {
+            sprite.shown = None;
+        }
+    }
+
     /// The layers the last `animate` rewrote (for the shader pack atlas).
     pub fn changed(&self) -> &[u32] {
         &self.changed
+    }
+
+    /// The frame selected for this layer, including animation modes.
+    pub(super) fn current_frame(&self, layer: u32) -> Option<usize> {
+        self.sprites
+            .iter()
+            .find(|s| s.animation.layer == layer)?
+            .shown
+            .map(|b| b.frame)
     }
 
     /// [`Self::animate_with`] with the Polytone animation modes' inputs the renderer was last given.
@@ -405,9 +461,13 @@ impl SpriteAnimator {
         if self.collect(tick, inputs, active) == 0 {
             return;
         }
-        let (jobs, pipeline) = match &self.writer {
+        let (jobs, pipeline) = match &mut self.writer {
             Writer::Gpu { jobs, pipeline } => (jobs, pipeline),
-            Writer::Cpu { frames, textures } => {
+            Writer::Cpu {
+                frames,
+                textures,
+                scratch,
+            } => {
                 for group in &mut self.groups {
                     let (frames, texture) = (&frames[group.buffer], &textures[group.array]);
                     for job in group.jobs.as_chunks::<JOB_BYTES>().0 {
@@ -415,6 +475,7 @@ impl SpriteAnimator {
                         let job: [u32; 5] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
                         for level in 0..texture.mip_level_count() {
                             let width = self.size >> level;
+                            mix_level(frames, job, width, scratch);
                             uploads.texture(
                                 encoder,
                                 wgpu::TexelCopyTextureInfo {
@@ -429,7 +490,7 @@ impl SpriteAnimator {
                                 },
                                 width,
                                 width,
-                                &mix_level(frames, job, width),
+                                scratch,
                             );
                         }
                     }
@@ -537,9 +598,16 @@ fn pipeline(device: &wgpu::Device) -> Option<(wgpu::ComputePipeline, wgpu::BindG
 }
 
 /// `animate.wgsl` on the CPU: one `width` wide level of a job
-/// (`[layer, current, next, millis, edge]`) from `frames`' chains.
-fn mix_level(frames: &[u8], [_, current, next, millis, edge]: [u32; 5], width: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity((width * width * 4) as usize);
+/// (`[layer, current, next, millis, edge]`) from `frames`' chains, written into `out`.
+fn mix_level(
+    frames: &[u8],
+    [_, current, next, millis, edge]: [u32; 5],
+    width: u32,
+    out: &mut Vec<u8>,
+) {
+    out.clear();
+    out.reserve((width * width * 4) as usize);
+    let inv = 1000 - millis;
     for y in 0..width {
         for x in 0..width {
             let texel = if width >= edge {
@@ -555,12 +623,35 @@ fn mix_level(frames: &[u8], [_, current, next, millis, edge]: [u32; 5], width: u
                 continue;
             }
             let b = &frames[at(next)..at(next) + 4];
-            out.extend(a.iter().zip(b).map(|(&a, &b)| {
-                ((u32::from(a) * (1000 - millis) + u32::from(b) * millis + 500) / 1000) as u8
-            }));
+            out.extend(
+                a.iter().zip(b).map(|(&a, &b)| {
+                    ((u32::from(a) * inv + u32::from(b) * millis + 500) / 1000) as u8
+                }),
+            );
         }
     }
-    out
+}
+
+/// The first level's edge of a layer's chains: its native side when that is a power of two
+/// below the layers' `size` (the array's upper levels repeat it), else `size`.
+fn chain_edge(settings: &[Settings], layer: u32, size: u32) -> u32 {
+    let s = settings.get(layer as usize).copied().unwrap_or_default();
+    if s.native_size.is_power_of_two() && s.native_size < size {
+        s.native_size
+    } else {
+        size
+    }
+}
+
+/// The bytes `count` frames' chains take at `edge` (every level down to 1x1), or `None` when
+/// they pass `limit`, or the frames at `edge` pass a full atlas (`sprites::check_frames`).
+fn chain_budget(edge: u32, count: usize, limit: u64) -> Option<u64> {
+    crate::sprites::check_frames(edge, u32::try_from(count).ok()?).ok()?;
+    let frame: u64 = (0..=edge.trailing_zeros())
+        .map(|level| u64::from(edge >> level).pow(2) * 4)
+        .sum();
+    let bytes = frame.checked_mul(count as u64)?;
+    (bytes <= limit).then_some(bytes)
 }
 
 /// The mip chain a frame's layer is made of, and its first level's edge.
@@ -587,19 +678,22 @@ fn source_chains(
     layer: u32,
 ) -> (Vec<Vec<u8>>, u32) {
     let s = settings.get(layer as usize).copied().unwrap_or_default();
-    let edge = if s.native_size.is_power_of_two() && s.native_size < size {
-        s.native_size
-    } else {
-        size
-    };
+    let edge = chain_edge(settings, layer, size);
     let mut sheet = crate::mipmap::Image {
         width: edge,
         height: edge * frames.len() as u32,
         pixels: Vec::with_capacity((edge * edge) as usize * frames.len()),
     };
     for frame in frames {
-        let frame = crate::sprites::resample(frame, size, edge);
-        sheet.pixels.extend_from_slice(frame.as_chunks::<4>().0);
+        // Square frames of any side: at the layers' size, or already at `edge`.
+        let from = (frame.len() / 4).isqrt() as u32;
+        match from == edge {
+            true => sheet.pixels.extend_from_slice(frame.as_chunks::<4>().0),
+            false => {
+                let frame = crate::sprites::resample(frame, from, edge);
+                sheet.pixels.extend_from_slice(frame.as_chunks::<4>().0);
+            }
+        }
     }
     let has_transparent = s.has_transparent || sheet.pixels.iter().any(|p| p[3] == 0);
     let levels = crate::mipmap::generate(
@@ -721,6 +815,17 @@ mod tests {
         }
     }
 
+    /// A 1024x4112 sheet of 16x16 frames (16448) beside 128 px layers is charged at its 16 px
+    /// edge: about 21.4 MiB of chains, where squared at 128 its frames were 1,028 MiB.
+    #[test]
+    fn animations_are_charged_at_their_edge() {
+        assert_eq!(chain_budget(16, 16_448, 128 << 20), Some(16_448 * 1364));
+        assert_eq!(chain_budget(16, 16_448, 16 << 20), None);
+        // 65 frames at a 2048 px edge pass a full atlas.
+        assert_eq!(chain_budget(2048, 65, u64::MAX), None);
+        assert!(chain_budget(2048, 64, u64::MAX).is_some());
+    }
+
     #[test]
     fn real_animation_chains_repeat_into_the_array_chain() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -732,7 +837,9 @@ mod tests {
         {
             return;
         }
-        let mut sprites = crate::sprites::Sprites::default();
+        let mut sprites = crate::sprites::Sprites::new(
+            crate::resource_source::ResourceSource::directory(root.clone()),
+        );
         for name in [
             "water_still",
             "water_flow",
@@ -745,16 +852,14 @@ mod tests {
             "kelp",
             "straw_bed",
         ] {
-            sprites
-                .insert(&root, &format!("minecraft:block/{name}"))
-                .unwrap();
+            sprites.insert(&format!("minecraft:block/{name}")).unwrap();
         }
         sprites.finish();
         assert_eq!(sprites.size, 64);
         assert_eq!(sprites.animations.len(), 9);
         for animation in &sprites.animations {
             for frame in 0..animation.frame_count() {
-                let pixels = animation.pixels(frame);
+                let pixels = &animation.frame_at(frame, 64);
                 let (expected, _) =
                     super::super::mip_chain(pixels, 64, &sprites.mips, animation.layer, 1);
                 let (chain, edge) = source_chain(pixels, 64, &sprites.mips, animation.layer);
@@ -775,11 +880,11 @@ mod tests {
         {
             return;
         }
-        let mut sprites = crate::sprites::Sprites::default();
+        let mut sprites = crate::sprites::Sprites::new(
+            crate::resource_source::ResourceSource::directory(root.clone()),
+        );
         for name in ["kelp", "kelp_plant", "seagrass", "tall_seagrass_top"] {
-            sprites
-                .insert(&root, &format!("minecraft:block/{name}"))
-                .unwrap();
+            sprites.insert(&format!("minecraft:block/{name}")).unwrap();
         }
         sprites.finish();
         // A level drawn nowhere: no texel passes the cutout's alpha test.
@@ -825,12 +930,18 @@ mod tests {
     fn rounding_matches_f32_mix_but_for_exact_halves() {
         // The CPU blend this replaced: f32 mix, then rounded. They differ
         // only where the exact mix is a half, which f32 rounded either way.
+        let normalized: [f32; 256] = std::array::from_fn(|channel| channel as f32 / 255.0);
         for millis in 1..1000u32 {
             let t = millis as f32 / 1000.0;
+            let inverse_t = 1.0 - t;
+            let remaining = 1000 - millis;
             for a in 0..=255u32 {
+                // Preserve the original f32 operations and their order, just reuse the a term.
+                let from_a = normalized[a as usize] * inverse_t;
+                let exact_a = a * remaining;
                 for b in (0..=255u32).step_by(3) {
-                    let f = ((a as f32 / 255.0) * (1.0 - t) + (b as f32 / 255.0) * t) * 255.0;
-                    let exact = a * (1000 - millis) + b * millis;
+                    let f = (from_a + normalized[b as usize] * t) * 255.0;
+                    let exact = exact_a + b * millis;
                     let ours = (exact + 500) / 1000;
                     if exact % 1000 != 500 {
                         assert_eq!(ours, f.round() as u32, "{a} {b} {millis}");
@@ -841,9 +952,7 @@ mod tests {
     }
 
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        pollster::block_on(adapter.request_device(&Default::default())).ok()
+        crate::gfx::test_gpu::optional_device().map(|(_, device, queue)| (device, queue))
     }
 
     /// Every layer's full mip chain, layer major.
@@ -902,12 +1011,14 @@ mod tests {
 
     #[test]
     fn gpu_layers_match_the_cpu_chains_every_tick() {
+        let _gpu = crate::gfx::test_gpu::lock();
         layers_match_the_cpu_chains_every_tick(true);
     }
 
     /// Without compute shaders (OpenGL before 4.3): the same layers.
     #[test]
     fn copied_layers_match_the_cpu_chains_every_tick() {
+        let _gpu = crate::gfx::test_gpu::lock();
         layers_match_the_cpu_chains_every_tick(false);
     }
 
@@ -956,6 +1067,7 @@ mod tests {
                         | wgpu::TextureUsages::COPY_SRC
                         | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             })
             .collect();
@@ -1006,6 +1118,7 @@ mod tests {
 
     #[test]
     fn inactive_sprites_are_skipped_by_collect() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, _)) = device() else {
             return;
         };
@@ -1054,5 +1167,47 @@ mod tests {
         let count = animator.collect(5, None, None);
         assert_eq!(count, 3);
         assert_eq!(animator.changed, vec![1, 3, 5]);
+    }
+
+    #[test]
+    fn newly_visible_sprite_on_same_tick_still_updates() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, _)) = device() else {
+            return;
+        };
+        let size = 16;
+        let clips = [
+            (1, 16, r#"{"frametime":1}"#),
+            (3, 16, r#"{"frametime":1}"#),
+            (5, 16, r#"{"frametime":1}"#),
+        ];
+        let mut mips = vec![Settings::default(); 6];
+        let animations: Vec<_> = clips
+            .iter()
+            .map(|&(layer, native, metadata)| {
+                mips[layer as usize] = settings(native, Strategy::Cutout);
+                let frames = (0..3)
+                    .map(|f| crate::sprites::resample(&frame(native, layer * 7 + f), native, size))
+                    .collect();
+                crate::sprites::test_frames(layer, frames, metadata)
+            })
+            .collect();
+        let mut animator = SpriteAnimator::new(&device, &animations, size, &mips, &[], 2, false);
+        assert!(!animator.has_modes());
+
+        // Tick 1: every sprite has been shown at least once.
+        let all = [(1_u64 << 1) | (1_u64 << 3) | (1_u64 << 5)];
+        assert_eq!(animator.collect(1, None, Some(&all)), 3);
+        assert_eq!(animator.changed, vec![1, 3, 5]);
+
+        // Tick 2, first render: only layer 1 is visible, leaving layers 3 and 5 at tick 1.
+        let only_one = [1_u64 << 1];
+        assert_eq!(animator.collect(2, None, Some(&only_one)), 1);
+        assert_eq!(animator.changed, vec![1]);
+
+        // Tick 2, second render: layer 3 enters view mid-tick and must update immediately.
+        let one_and_three = [(1_u64 << 1) | (1_u64 << 3)];
+        assert_eq!(animator.collect(2, None, Some(&one_and_three)), 1);
+        assert_eq!(animator.changed, vec![3]);
     }
 }

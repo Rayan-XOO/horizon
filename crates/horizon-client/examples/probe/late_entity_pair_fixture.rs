@@ -15,7 +15,9 @@ use std::io::Write;
 
 fn dump(out: &mut impl Write, index: usize, phase: &str, packets: &mut Vec<Body>) -> Result<()> {
     let mut encoded = Vec::new();
-    for bytes in packets.drain(..) {
+    // A body can be a run of several packets: decode each on its own.
+    let bodies = std::mem::take(packets);
+    for bytes in Body::flatten(&bodies) {
         let mut r = Reader::new(&bytes);
         let id = r.varint()?;
         let payload = r.rest();
@@ -48,12 +50,16 @@ pub fn main() -> Result<()> {
                 let chunks = [(0, 0), (-1, -1), (0, -1), (-1, 0)].into_iter().collect();
                 let mut viewers = [Viewer {
                     entity_id: 1,
+                    horizon: true,
+                    head_sync: false,
+                    general_entity: false,
                     spectator: false,
                     permission: 0,
                     moved: false,
                     position: [0.5, 64.0, 0.5],
                     view_distance: 10,
                     chunks: &chunks,
+                    sources: None,
                     tracker: &mut tracker,
                     out: &mut packets,
                     gone: None,

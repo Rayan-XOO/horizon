@@ -793,6 +793,21 @@ fn inject_standard_builtins(
                 declaration.overloads.push(module.add_builtin(args, mc))
             }
         }
+        "subgroupBallotFindLSB" | "subgroupBallotFindMSB" => {
+            let mc = match name {
+                "subgroupBallotFindLSB" => MacroCall::SubgroupBallotFindLsb,
+                "subgroupBallotFindMSB" => MacroCall::SubgroupBallotFindMsb,
+                _ => unreachable!(),
+            };
+
+            declaration.overloads.push(module.add_builtin(
+                vec![TypeInner::Vector {
+                    size: VectorSize::Quad,
+                    scalar: Scalar::U32,
+                }],
+                mc,
+            ))
+        }
         "packSnorm4x8" | "packUnorm4x8" | "packSnorm2x16" | "packUnorm2x16" | "packHalf2x16" => {
             let fun = match name {
                 "packSnorm4x8" => MathFunction::Pack4x8snorm,
@@ -1091,7 +1106,8 @@ fn inject_standard_builtins(
         | "subgroupMemoryBarrierBuffer"
         | "subgroupMemoryBarrierShared"
         | "subgroupMemoryBarrierImage" => {
-            let all = crate::Barrier::STORAGE | crate::Barrier::WORK_GROUP | crate::Barrier::TEXTURE;
+            let all =
+                crate::Barrier::STORAGE | crate::Barrier::WORK_GROUP | crate::Barrier::TEXTURE;
             let flags = match name {
                 "memoryBarrierBuffer" | "subgroupMemoryBarrierBuffer" => crate::Barrier::STORAGE,
                 "memoryBarrierShared" | "subgroupMemoryBarrierShared" => crate::Barrier::WORK_GROUP,
@@ -1115,8 +1131,14 @@ fn inject_standard_builtins(
                 declaration.overloads.push(overload);
             }
         }
-        "imageAtomicAdd" | "imageAtomicMin" | "imageAtomicMax" | "imageAtomicAnd"
-        | "imageAtomicOr" | "imageAtomicXor" | "imageAtomicExchange" | "imageAtomicCompSwap" => {
+        "imageAtomicAdd"
+        | "imageAtomicMin"
+        | "imageAtomicMax"
+        | "imageAtomicAnd"
+        | "imageAtomicOr"
+        | "imageAtomicXor"
+        | "imageAtomicExchange"
+        | "imageAtomicCompSwap" => {
             let compare = name == "imageAtomicCompSwap";
             let kind = atomic_kind(&name["image".len()..].replacen('A', "a", 1));
             for sk in [Sk::Sint, Sk::Uint] {
@@ -1147,18 +1169,19 @@ fn inject_standard_builtins(
                 }
             }
         }
-        "subgroupBarrier" => declaration.overloads.push(
-            module.add_builtin(Vec::new(), MacroCall::ControlBarrier(crate::Barrier::SUB_GROUP)),
-        ),
+        "subgroupBarrier" => declaration.overloads.push(module.add_builtin(
+            Vec::new(),
+            MacroCall::ControlBarrier(crate::Barrier::SUB_GROUP),
+        )),
         "subgroupAll" | "subgroupAny" => {
             let op = match name {
                 "subgroupAll" => crate::SubgroupOperation::All,
                 _ => crate::SubgroupOperation::Any,
             };
             let builtin = MacroCall::SubgroupCollective(op, crate::CollectiveOperation::Reduce);
-            declaration.overloads.push(
-                module.add_builtin(vec![TypeInner::Scalar(Scalar::BOOL)], builtin),
-            )
+            declaration
+                .overloads
+                .push(module.add_builtin(vec![TypeInner::Scalar(Scalar::BOOL)], builtin))
         }
         "subgroupBallot" => declaration.overloads.push(module.add_builtin(
             vec![TypeInner::Scalar(Scalar::BOOL)],
@@ -1173,7 +1196,12 @@ fn inject_standard_builtins(
                 _ => &[Scalar::F32, Scalar::I32, Scalar::U32],
             };
             for &scalar in kinds {
-                for size in [None, Some(VectorSize::Bi), Some(VectorSize::Tri), Some(VectorSize::Quad)] {
+                for size in [
+                    None,
+                    Some(VectorSize::Bi),
+                    Some(VectorSize::Tri),
+                    Some(VectorSize::Quad),
+                ] {
                     let ty = match size {
                         Some(size) => TypeInner::Vector { size, scalar },
                         None => TypeInner::Scalar(scalar),
@@ -1199,7 +1227,12 @@ fn inject_standard_builtins(
                 GatherKind::BroadcastFirst | GatherKind::QuadSwap(_)
             );
             for scalar in [Scalar::F32, Scalar::I32, Scalar::U32, Scalar::BOOL] {
-                for size in [None, Some(VectorSize::Bi), Some(VectorSize::Tri), Some(VectorSize::Quad)] {
+                for size in [
+                    None,
+                    Some(VectorSize::Bi),
+                    Some(VectorSize::Tri),
+                    Some(VectorSize::Quad),
+                ] {
                     let ty = match size {
                         Some(size) => TypeInner::Vector { size, scalar },
                         None => TypeInner::Scalar(scalar),
@@ -1208,9 +1241,9 @@ fn inject_standard_builtins(
                     if indexed {
                         args.push(TypeInner::Scalar(Scalar::U32));
                     }
-                    declaration
-                        .overloads
-                        .push(module.add_builtin(args, MacroCall::SubgroupGather(gather_kind(name))));
+                    declaration.overloads.push(
+                        module.add_builtin(args, MacroCall::SubgroupGather(gather_kind(name))),
+                    );
                 }
             }
         }
@@ -1839,6 +1872,8 @@ pub enum MacroCall {
     MathFunction(MathFunction),
     FindLsbUint,
     FindMsbUint,
+    SubgroupBallotFindLsb,
+    SubgroupBallotFindMsb,
     BitfieldExtract,
     BitfieldInsert,
     Relational(RelationalFunction),
@@ -2136,8 +2171,7 @@ impl MacroCall {
                 ctx.add_expression(
                     Expression::As {
                         expr,
-                        kind: Sk::Sint,
-                        convert: Some(4),
+                        target: Scalar::I32,
                     },
                     Span::default(),
                 )?
@@ -2154,8 +2188,7 @@ impl MacroCall {
                 ctx.add_expression(
                     Expression::As {
                         expr,
-                        kind: Sk::Sint,
-                        convert: Some(4),
+                        target: Scalar::I32,
                     },
                     Span::default(),
                 )?
@@ -2221,26 +2254,53 @@ impl MacroCall {
                 ctx.add_expression(
                     Expression::As {
                         expr: res,
-                        kind: Sk::Sint,
-                        convert: Some(4),
+                        target: Scalar::I32,
                     },
                     Span::default(),
                 )?
+            }
+            mc @ (MacroCall::SubgroupBallotFindLsb | MacroCall::SubgroupBallotFindMsb) => {
+                let order = match mc {
+                    MacroCall::SubgroupBallotFindLsb => crate::BallotFindBitOrder::Lsb,
+                    MacroCall::SubgroupBallotFindMsb => crate::BallotFindBitOrder::Msb,
+                    _ => unreachable!(),
+                };
+                // `SubgroupOperationResult` must not be part of an `Emit` range, so
+                // the pending range has to be flushed before creating it and
+                // restarted afterwards.
+                ctx.emit_end();
+                let ty = ctx.module.types.insert(
+                    Type {
+                        name: None,
+                        inner: TypeInner::Scalar(Scalar::U32),
+                    },
+                    Span::default(),
+                );
+                let result =
+                    ctx.add_expression(Expression::SubgroupOperationResult { ty }, meta)?;
+                ctx.body.push(
+                    crate::Statement::SubgroupBallotFindBit {
+                        order,
+                        argument: args[0],
+                        result,
+                    },
+                    meta,
+                );
+                ctx.emit_start();
+                result
             }
             MacroCall::BitfieldInsert => {
                 let conv_arg_2 = ctx.add_expression(
                     Expression::As {
                         expr: args[2],
-                        kind: Sk::Uint,
-                        convert: Some(4),
+                        target: Scalar::U32,
                     },
                     Span::default(),
                 )?;
                 let conv_arg_3 = ctx.add_expression(
                     Expression::As {
                         expr: args[3],
-                        kind: Sk::Uint,
-                        convert: Some(4),
+                        target: Scalar::U32,
                     },
                     Span::default(),
                 )?;
@@ -2259,16 +2319,14 @@ impl MacroCall {
                 let conv_arg_1 = ctx.add_expression(
                     Expression::As {
                         expr: args[1],
-                        kind: Sk::Uint,
-                        convert: Some(4),
+                        target: Scalar::U32,
                     },
                     Span::default(),
                 )?;
                 let conv_arg_2 = ctx.add_expression(
                     Expression::As {
                         expr: args[2],
-                        kind: Sk::Uint,
-                        convert: Some(4),
+                        target: Scalar::U32,
                     },
                     Span::default(),
                 )?;
@@ -2378,14 +2436,21 @@ impl MacroCall {
                     Span::default(),
                 )?
             }
-            MacroCall::BitCast(kind) => ctx.add_expression(
-                Expression::As {
-                    expr: args[0],
-                    kind,
-                    convert: None,
-                },
-                Span::default(),
-            )?,
+            MacroCall::BitCast(kind) => {
+                let inner = match *ctx.resolve_type(args[0], meta)? {
+                    TypeInner::Scalar(_) => TypeInner::Scalar(Scalar { kind, width: 4 }),
+                    TypeInner::Vector { size, .. } => TypeInner::Vector {
+                        size,
+                        scalar: Scalar { kind, width: 4 },
+                    },
+                    _ => unreachable!(),
+                };
+                let ty = ctx
+                    .module
+                    .types
+                    .insert(Type { name: None, inner }, Span::default());
+                ctx.add_expression(Expression::Bitcast { expr: args[0], ty }, meta)?
+            }
             MacroCall::Derivate(axis, ctrl) => ctx.add_expression(
                 Expression::Derivative {
                     axis,
@@ -2407,8 +2472,7 @@ impl MacroCall {
             }
             MacroCall::ControlBarrier(flags) => {
                 ctx.emit_restart();
-                ctx.body
-                    .push(crate::Statement::ControlBarrier(flags), meta);
+                ctx.body.push(crate::Statement::ControlBarrier(flags), meta);
                 return Ok(None);
             }
             MacroCall::MemoryBarrier(flags) => {
@@ -2418,9 +2482,13 @@ impl MacroCall {
             }
             MacroCall::SubgroupCollective(op, collective_op) => {
                 let inner = ctx.resolve_type(args[0], meta)?.clone();
-                let ty = ctx.module.types.insert(Type { name: None, inner }, Span::default());
+                let ty = ctx
+                    .module
+                    .types
+                    .insert(Type { name: None, inner }, Span::default());
                 ctx.emit_end();
-                let result = ctx.add_expression(Expression::SubgroupOperationResult { ty }, meta)?;
+                let result =
+                    ctx.add_expression(Expression::SubgroupOperationResult { ty }, meta)?;
                 ctx.body.push(
                     crate::Statement::SubgroupCollectiveOperation {
                         op,
@@ -2436,7 +2504,10 @@ impl MacroCall {
             MacroCall::SubgroupGather(kind) => {
                 use crate::GatherMode as G;
                 let inner = ctx.resolve_type(args[0], meta)?.clone();
-                let ty = ctx.module.types.insert(Type { name: None, inner }, Span::default());
+                let ty = ctx
+                    .module
+                    .types
+                    .insert(Type { name: None, inner }, Span::default());
                 let mode = match kind {
                     GatherKind::BroadcastFirst => G::BroadcastFirst,
                     GatherKind::Broadcast => G::Broadcast(args[1]),
@@ -2447,7 +2518,8 @@ impl MacroCall {
                     GatherKind::QuadSwap(direction) => G::QuadSwap(direction),
                 };
                 ctx.emit_end();
-                let result = ctx.add_expression(Expression::SubgroupOperationResult { ty }, meta)?;
+                let result =
+                    ctx.add_expression(Expression::SubgroupOperationResult { ty }, meta)?;
                 ctx.body.push(
                     crate::Statement::SubgroupGather {
                         mode,
@@ -2533,7 +2605,13 @@ impl MacroCall {
                     },
                     meta,
                 )?;
-                let old = ctx.add_expression(Expression::AccessIndex { base: old, index: 0 }, meta)?;
+                let old = ctx.add_expression(
+                    Expression::AccessIndex {
+                        base: old,
+                        index: 0,
+                    },
+                    meta,
+                )?;
                 ctx.emit_restart();
                 ctx.body.push(
                     crate::Statement::ImageAtomic {
@@ -2610,16 +2688,14 @@ fn texture_call(
             let size = ctx.add_expression(
                 Expression::As {
                     expr: size,
-                    kind: Sk::Float,
-                    convert: Some(4),
+                    target: Scalar::F32,
                 },
                 meta,
             )?;
             let by = ctx.add_expression(
                 Expression::As {
                     expr: by,
-                    kind: Sk::Float,
-                    convert: Some(4),
+                    target: Scalar::F32,
                 },
                 meta,
             )?;
@@ -2673,12 +2749,13 @@ fn gather_component(
     let value = match ctx[comp] {
         Expression::Literal(crate::Literal::I32(v)) => Some(v as i64),
         Expression::Literal(crate::Literal::U32(v)) => Some(v as i64),
-        Expression::Constant(c) => match ctx.module.global_expressions[ctx.module.constants[c].init]
-        {
-            Expression::Literal(crate::Literal::I32(v)) => Some(v as i64),
-            Expression::Literal(crate::Literal::U32(v)) => Some(v as i64),
-            _ => None,
-        },
+        Expression::Constant(c) => {
+            match ctx.module.global_expressions[ctx.module.constants[c].init] {
+                Expression::Literal(crate::Literal::I32(v)) => Some(v as i64),
+                Expression::Literal(crate::Literal::U32(v)) => Some(v as i64),
+                _ => None,
+            }
+        }
         _ => None,
     };
     match value {

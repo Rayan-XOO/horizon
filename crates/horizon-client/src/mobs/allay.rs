@@ -5,9 +5,10 @@ use super::{
     Mob, MobEvent, MobWorld,
     anim::{Poses, State as AnimState},
     control::MoveKind,
-    goals::{Cx, Goal, LookAtPlayer, MOVE, Panic, RandomLookAround, Stroll, goal_clone},
+    goals::{AnimalPanic, Cx, Goal, LookAtPlayer, MOVE, RandomLookAround, Stroll, goal_clone},
     nav::NavKind,
 };
+use crate::health::DamageLevel;
 use crate::items::ItemStack;
 use crate::sculk::{self, Context, Info};
 use horizon_core::geometry::trig::Mth;
@@ -17,6 +18,9 @@ use horizon_protocol::entity_data::PositionSource;
 #[cfg(test)]
 #[path = "allay_liked_player_tests.rs"]
 mod allay_liked_player_tests;
+#[cfg(test)]
+#[path = "allay_stroll_tests.rs"]
+mod allay_stroll_tests;
 pub mod interaction;
 
 // Allay state: `main_hand` the held filter; `State::inventory` the fetched stack,
@@ -33,7 +37,7 @@ pub fn pickup_cooldown(m: &Mob) -> Option<i32> {
 }
 /// `Allay.canPickUpLoot`: a held item and no pickup-cooldown memory.
 pub fn can_pick_up_loot(m: &Mob) -> bool {
-    m.extra.main_hand.is_some() && pickup_cooldown(m).is_none()
+    m.extra.main_hand_stack().is_some() && pickup_cooldown(m).is_none()
 }
 /// Set or erase `ITEM_PICKUP_COOLDOWN_TICKS` (see [`pickup_cooldown`]).
 pub fn set_pickup_cooldown(m: &mut Mob, ticks: Option<i32>) {
@@ -74,8 +78,14 @@ impl GlobalPos {
     }
 }
 /// The identifier of a dimension as a `'static` string, for loading saves.
+/// A valid identifier keeps its own namespace (a custom level stays custom);
+/// a missing or invalid one is the overworld, as old saves assumed.
 pub fn dimension_id(id: &str) -> &'static str {
-    horizon_core::LevelKey::builtin_or_overworld(id).id()
+    horizon_core::LevelKey::parse(id)
+        .ok()
+        .filter(|key| !key.path().is_empty())
+        .unwrap_or(horizon_core::LevelKey::OVERWORLD)
+        .id()
 }
 /// `Level.dimension` of the level the mob ticks in.
 pub fn dimension(w: &MobWorld) -> &'static str {
@@ -237,11 +247,12 @@ pub fn register(m: &mut Mob) {
     // FlyingPathNavigation.setRequiredPathLength(48).
     m.set_required_path_length(48.0);
     let g = &mut m.ai.goals;
-    g.add(0, Panic::new(2.5));
+    g.add(0, AnimalPanic::new(2.5));
     g.add(1, Fetch);
     g.add(2, Deliver);
     g.add(3, StayClose);
-    g.add(4, Stroll::flying(1.0));
+    // AllayAi's RandomStroll.fly(1.0F): getTargetFlyPos, 10 by 7.
+    g.add(4, Stroll::fly(1.0));
     g.add(5, LookAtPlayer::new(6.0));
     g.add(6, RandomLookAround::default());
 }
@@ -328,7 +339,7 @@ fn deposit(m: &mut Mob, cx: &Cx) -> Option<[f64; 3]> {
     if !m.extra.tame {
         return None;
     }
-    let p = cx.w.player.as_ref().filter(|p| p.alive && !p.spectator)?;
+    let p = cx.w.selected_player().filter(|p| p.alive && !p.spectator)?;
     (p.position.distance_squared(m.position) <= 64.0 * 64.0).then_some([
         p.position.x,
         p.position.y,
@@ -498,16 +509,21 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
 /// `Allay.travel`: `travelFlying(input, getSpeed())` — the airborne speed is
 /// the one the move control set this tick, and no gravity applies, so an
 /// allay never falls under its own travel.
-pub fn travel(m: &mut Mob, w: &MobWorld, input: Vec3, events: &mut Vec<MobEvent>) -> bool {
+pub fn travel(
+    m: &mut Mob,
+    w: &MobWorld,
+    level: &mut DamageLevel<'_>,
+    input: Vec3,
+    events: &mut Vec<MobEvent>,
+) -> bool {
     let speed = m.ai.speed;
-    m.travel_flying_speeds(w, input, events, 0.02, 0.02, speed);
+    m.travel_flying_speeds(w, level, input, events, 0.02, 0.02, speed);
     true
 }
-/// `Allay.aiStep` / `tick`: healing, the dance's jukebox check, cooldowns, the
-/// hold and spin clocks.
+/// `Allay.aiStep` / `tick`: healing, cooldowns, the hold and spin clocks.
 pub fn ai_step(m: &mut Mob, w: &MobWorld) {
     tick_liked_player(m);
-    passive_heal(m);
+    passive_heal(m, w.loop_context);
     stop_dancing_away(m, w);
     if m.extra.ints[2] > 0 {
         m.extra.ints[2] -= 1;
@@ -555,9 +571,9 @@ pub fn forget_liked_player(m: &mut Mob) {
     }
 }
 /// `Allay.aiStep`: server-side healing runs independently of the AI gate.
-pub fn passive_heal(m: &mut Mob) {
+pub fn passive_heal(m: &mut Mob, context: &horizon_world::native_load_context::LoopContext) {
     if m.alive() && m.age.is_multiple_of(10) {
-        m.heal(1.0);
+        m.heal(context, 1.0);
     }
 }
 /// `Allay.updateDuplicationCooldown`: the server decrements positive counters,
@@ -570,7 +586,7 @@ pub fn update_duplication_cooldown(m: &mut Mob) {
 /// `Allay.tick`'s client half: the hold and spin clocks (the server's and a
 /// client's).
 pub fn animate(m: &mut Mob) {
-    let holding = m.extra.main_hand.is_some();
+    let holding = m.extra.main_hand_id().is_some();
     let v = &mut m.anim.v;
     v[HOLD] = (v[HOLD] + if holding { 1.0 } else { -1.0 }).clamp(0.0, 5.0);
     if m.extra.flag {
@@ -708,11 +724,19 @@ mod allay_parity_tests {
         mob.no_ai = false;
         set_jukebox_playing(&mut mob, [0, 64, 0], true);
         assert!(mob.extra.flag, "AI");
-        // A burning allay panics: it does not start dancing.
+        // A panicking allay does not start dancing. Burning is not a panic:
+        // `isOnFire` only picks the water a panicking mob runs to.
         let mut burning = test_allay();
         burning.fire_ticks = 20;
         set_jukebox_playing(&mut burning, [0, 64, 0], true);
-        assert!(!burning.extra.flag);
+        assert!(burning.extra.flag, "burning is not panicking");
+        let mut panicking = test_allay();
+        panicking.last_damage = Some((
+            crate::mobs::Damage::of(crate::mobs::DamageKind::MobAttack),
+            i64::from(panicking.age),
+        ));
+        set_jukebox_playing(&mut panicking, [0, 64, 0], true);
+        assert!(!panicking.extra.flag, "panicking");
     }
 
     fn test_allay() -> Mob {

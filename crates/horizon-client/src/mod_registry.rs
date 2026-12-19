@@ -1,5 +1,6 @@
 //! Horizon's mod registry from inside the game (Options > Mods > Browse mods,
-//! docs/design/mod-hotload.md): the same `index.json` the launcher reads, the
+//! docs/design/mod-hotload.md): the same `index.json` the launcher reads (the
+//! one its verified registry list pins, `index::record`), the
 //! projects this game can install, and installing one exactly as the launcher
 //! does (`launcher/src/browser/horizon.rs`, `install_version`): downloaded into
 //! `mod-browser/downloads/`, checked against the index (size, SHA-256, the
@@ -9,27 +10,22 @@
 //!
 //! The launcher is a separate workspace, so this is the small part of it the
 //! game needs. Everything here blocks: the game runs it on a worker
-//! (`game/mod_browser.rs`).
+//! (`game/interface/mod_browser.rs`).
 use crate::mod_browser::Listing;
-use horizon_mods::index::{self, Index, Kind, Project, Trust, Version};
+use horizon_mod_package::index::{self, Index, Kind, Project, Trust, Version};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Where the registry publishes its index (the launcher's `INDEX_URL`).
-pub const INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
 /// The Minecraft version this game is: the registry's `game`.
 pub const GAME: &str = horizon_core::version::VERSION_ID;
 /// The registry's pages on the website, `<SITE>/<id>`.
 pub const SITE: &str = "https://playhorizon.dev/mods";
-/// The last index fetched, beside `options.txt`: the launcher keeps its own copy there too.
-pub const CACHE: &str = "mod-browser/horizon-index.json";
 /// What the launcher's browser installed (`installed::MANIFEST`).
 pub const MANIFEST: &str = "mod-browser.json";
 /// Where a download waits for its checks.
 const DOWNLOADS: &str = "mod-browser/downloads";
-/// Larger than any index should be.
-const MAX_INDEX: u64 = 16 << 20;
 /// The game asks the registry by this name.
 const AGENT: &str = concat!(
     "horizon-rust/horizon/",
@@ -37,13 +33,12 @@ const AGENT: &str = concat!(
     " (in-game mod browser)"
 );
 
-/// Where the index comes from: `HORIZON_MOD_INDEX` (a file or an `https://`
-/// address, for a test registry), else [`INDEX_URL`]; as the launcher reads it.
-pub fn location() -> String {
+/// `HORIZON_MOD_INDEX` (a file or an `https://` address, for a test registry),
+/// as the launcher reads it; None for Horizon's registry.
+pub fn location() -> Option<String> {
     std::env::var("HORIZON_MOD_INDEX")
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| INDEX_URL.to_owned())
 }
 
 /// A local test registry: its files may be `file://` paths.
@@ -51,28 +46,13 @@ fn is_local(at: &str) -> bool {
     !at.starts_with("https://")
 }
 
-/// The index from `at`, kept in `home`'s [`CACHE`]; the kept copy when the
-/// registry can't be reached.
-pub fn load_index(home: &Path, at: &str) -> Result<Index, String> {
-    let local = is_local(at);
-    let parse = |text: &str| match local {
-        true => Index::parse_local(text),
-        false => Index::parse(text),
-    };
-    let fetched = fetch_text(at).and_then(|text| parse(&text).map(|index| (index, text)));
-    let cache = home.join(CACHE);
-    match fetched {
-        Ok((index, text)) => {
-            if let Some(dir) = cache.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = fs::write(&cache, text);
-            Ok(index)
-        }
-        Err(e) => {
-            let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
-            parse(&kept).map_err(|_| e)
-        }
+/// The test registry at `at`, else the index the launcher last verified for
+/// `home`: the game never fetches Horizon's registry itself.
+pub fn load_index(home: &Path, at: Option<&str>) -> Result<Index, String> {
+    match at {
+        Some(at) if is_local(at) => Index::parse_local(&fetch_text(at)?),
+        Some(at) => Index::parse(&fetch_text(at)?),
+        None => Index::parse(&index::record::read(home, None)?),
     }
 }
 
@@ -90,19 +70,10 @@ fn fetch_text(at: &str) -> Result<String, String> {
     let mut text = String::new();
     response
         .into_reader()
-        .take(MAX_INDEX)
+        .take(index::record::MAX_INDEX)
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
     Ok(text)
-}
-
-/// Whether version `v` is a `.hmod` with code: the game doesn't run those any
-/// more, and the launcher neither lists nor installs them (`needs_port`).
-fn needs_port(v: &Version) -> bool {
-    v.file.name.ends_with(".hmod")
-        && v.capabilities
-            .iter()
-            .any(|c| *c != horizon_mods::Capability::Registries)
 }
 
 /// The version of content mod `p` this game installs: the newest for this
@@ -112,15 +83,15 @@ pub fn installable<'a>(index: &Index, p: &'a Project) -> Option<&'a Version> {
         return None;
     }
     index
-        .installable(p, GAME, horizon_mods::api_level::LEVEL)
-        .filter(|v| !needs_port(v))
+        .installable(p, GAME)
+        .filter(|v| v.capabilities.known() == [horizon_mod_package::Capability::Registries])
 }
 
 /// The registry's projects the browser offers, most downloaded first: content
 /// mods this game installs, with the version installed in `home` when there is
 /// one.
 pub fn listings(index: &Index, home: &Path) -> Vec<Listing> {
-    let installed = Installed::load(home);
+    let installed = Installed::load(home).unwrap_or_default();
     let mut out: Vec<Listing> = index
         .projects
         .iter()
@@ -158,6 +129,33 @@ pub struct Done {
     pub verified: bool,
 }
 
+/// [`install`] by the index the launcher verified for `home` as it is now,
+/// read again under the folder's install lock: the launcher may have moved on,
+/// or cleared it, since the page was read. A test registry's `index` is used
+/// as given. Also returns the index it went by: None when there is none now.
+pub fn install_current(
+    index: Arc<Index>,
+    home: &Path,
+    id: &str,
+    get: &dyn Fn(&str, u64) -> Result<Vec<u8>, String>,
+) -> (Result<Done, String>, Option<Arc<Index>>) {
+    let _lock = match horizon_mod_package::install_lock::lock_home(home) {
+        Ok(lock) => lock,
+        Err(e) => {
+            let e = format!("cannot lock mod browser in {}: {e}", home.display());
+            return (Err(e), Some(index));
+        }
+    };
+    let index = match location() {
+        Some(_) => index,
+        None => match load_index(home, None) {
+            Ok(index) => Arc::new(index),
+            Err(e) => return (Err(e), None),
+        },
+    };
+    (install(&index, home, id, get), Some(index))
+}
+
 /// Installs the newest installable version of the registry's content mod `id`
 /// into the game folder `home`, as the launcher does: `horizon-mods/<id>.hmod`,
 /// recorded in `mod-browser.json`. Turning it on is the caller's
@@ -176,9 +174,27 @@ pub fn install(
         .ok_or_else(|| format!("{} has no version this game can install", p.name))?;
     let relative = format!("{}/{id}.hmod", crate::mod_list::DIR);
     let target = home.join(&relative);
-    let mut list = Installed::load(home);
+    // Share the entire read/modify/write transaction with the launcher's installers.
+    let _lock = horizon_mod_package::install_lock::lock_home(home)
+        .map_err(|e| format!("cannot lock mod browser in {}: {e}", home.display()))?;
+    let mut list = Installed::load(home)?;
     let ours = list.position(id);
     let old_file = ours.and_then(|i| list.entries[i]["file"].as_str().map(str::to_owned));
+    // A missing file does not relinquish the launcher's native pin or change its kind.
+    if (ours.is_some() && old_file.as_deref() != Some(relative.as_str()))
+        || home
+            .join(crate::mod_list::NATIVE_DIR)
+            .join(format!("{id}.hmod"))
+            .exists()
+    {
+        return Err("code mods are installed and updated in the launcher".into());
+    }
+    if target.exists() && old_file.as_deref() == Some(relative.as_str()) {
+        let package = horizon_mod_package::Package::read(&target)?;
+        if package.manifest.native.is_some() || package.manifest.wasm.is_some() {
+            return Err("code mods are installed and updated in the launcher".into());
+        }
+    }
     if let Some(i) = ours
         && list.entries[i]["version"].as_str() == Some(v.version.as_str())
         && target.exists()
@@ -205,7 +221,15 @@ pub fn install(
     fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let download = staging.join(format!("{id}.hmod.part"));
     fs::write(&download, &bytes).map_err(|e| format!("{}: {e}", download.display()))?;
-    let trust = index::check_file(index, p, v, &download).inspect_err(|_| {
+    let checked = || -> Result<_, String> {
+        let trust = index::check_file(index, p, v, &download)?;
+        let package = horizon_mod_package::Package::read(&download)?;
+        if package.manifest.native.is_some() || package.manifest.wasm.is_some() {
+            return Err("code mods are installed and updated in the launcher".into());
+        }
+        Ok(trust)
+    };
+    let trust = checked().inspect_err(|_| {
         let _ = fs::remove_file(&download);
     })?;
     if let Some(dir) = target.parent() {
@@ -239,7 +263,7 @@ pub fn install(
 /// when the index itself is a local test registry.
 pub fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
     if let Some(path) = url.strip_prefix("file://") {
-        if !is_local(&location()) {
+        if !location().is_some_and(|at| is_local(&at)) {
             return Err(format!("{url} is not an https address"));
         }
         return fs::read(path).map_err(|e| format!("{path}: {e}"));
@@ -272,13 +296,22 @@ struct Installed {
 }
 
 impl Installed {
-    fn load(home: &Path) -> Self {
-        let entries = fs::read_to_string(home.join(MANIFEST))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("entries")?.as_array().cloned())
-            .unwrap_or_default();
-        Self { entries }
+    fn load(home: &Path) -> Result<Self, String> {
+        let path = home.join(MANIFEST);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        let entries = value["entries"]
+            .as_array()
+            .ok_or_else(|| format!("{}: entries must be an array", path.display()))?
+            .clone();
+        Ok(Self { entries })
     }
 
     fn save(&self, home: &Path) -> Result<(), String> {
@@ -323,7 +356,7 @@ impl Installed {
             return Some(version.to_owned());
         }
         let path: PathBuf = home.join(crate::mod_list::DIR).join(format!("{id}.hmod"));
-        horizon_mods::Package::read(&path)
+        horizon_mod_package::Package::read(&path)
             .ok()
             .filter(|p| p.manifest.id == id)
             .map(|p| p.manifest.version)

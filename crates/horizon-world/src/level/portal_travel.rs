@@ -3,15 +3,15 @@
 //! and `NetherPortalBlock.createDimensionTransition`.
 use super::{Behaviours, LevelAccess, Sim, Ticks};
 use crate::fluid::FluidKind;
-use crate::{
-    java_hash_map::{JavaHashMap, JavaKey},
-    registry::BlockStateId,
-};
 use horizon_core::{
     geometry::{Aabb, Axis, Direction, ShapeOp, Vec3, VoxelShape},
     position::BlockPos,
 };
 use std::cmp::Ordering;
+use {
+    crate::registry::BlockStateId,
+    horizon_core::java_hash_map::{JavaHashMap, JavaKey},
+};
 
 /// `BlockUtil.FoundRectangle`: the low corner and the sizes along the two axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -595,6 +595,17 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     portal,
                     18,
                 );
+            }
+        }
+        // A rejected write and an already matching block both return false. Check
+        // the resulting frame and interior before reporting a usable exit.
+        for width in -1..3 {
+            for height in -1..4 {
+                let frame = width == -1 || width == 2 || height == -1 || height == 3;
+                let at = step(spot, direction, width).offset(0, height, 0);
+                if self.state(at) != if frame { obsidian } else { portal } {
+                    return None;
+                }
             }
         }
         Some(FoundRectangle {

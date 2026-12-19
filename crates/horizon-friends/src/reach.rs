@@ -53,6 +53,17 @@ fn shared(ip: IpAddr) -> bool {
     }
 }
 
+/// Native global-unicast IPv6 (2000::/3), excluding special-use and documentation ranges.
+fn public_ipv6(ip: IpAddr) -> bool {
+    let IpAddr::V6(ip) = ip else {
+        return false;
+    };
+    let [first, second, ..] = ip.segments();
+    first & 0xe000 == 0x2000
+        && !(first == 0x2001 && (second < 0x0200 || second == 0x0db8))
+        && !(first == 0x3fff && second & 0xf000 == 0)
+}
+
 /// Interface names of containers and VMs, whose addresses nobody else reaches.
 fn virtual_interface(name: &str) -> bool {
     [
@@ -66,12 +77,27 @@ fn virtual_interface(name: &str) -> bool {
 /// LAN), shared IPv4 (Tailscale's 100.64/10, CGNAT), other IPv4, one global
 /// IPv6. No link-local or unique-local; loopback on request.
 pub fn interface_addresses(loopback: bool) -> Vec<IpAddr> {
+    select_interface_addresses(
+        if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|i| {
+                let ip = i.ip();
+                (i.name, ip)
+            }),
+        loopback,
+    )
+}
+
+fn select_interface_addresses<I: IntoIterator<Item = (String, IpAddr)>>(
+    addrs: I,
+    loopback: bool,
+) -> Vec<IpAddr> {
     let mut found: Vec<(u8, IpAddr)> = Vec::new();
-    for i in if_addrs::get_if_addrs().unwrap_or_default() {
-        if virtual_interface(&i.name) {
+    for (name, ip) in addrs {
+        if virtual_interface(&name) {
             continue;
         }
-        let ip = i.ip();
         let rank = match ip {
             IpAddr::V4(v4) if v4.is_loopback() => {
                 if loopback {
@@ -94,6 +120,15 @@ pub fn interface_addresses(loopback: bool) -> Vec<IpAddr> {
         if !found.iter().any(|(_, a)| *a == ip) {
             found.push((rank, ip));
         }
+    }
+    // Loopback was asked for but enumeration found none (e.g. sandboxed
+    // without AF_NETLINK): 127.0.0.1 exists regardless, at lo's rank.
+    if loopback
+        && !found
+            .iter()
+            .any(|(_, a)| matches!(a, IpAddr::V4(v4) if v4.is_loopback()))
+    {
+        found.push((6, IpAddr::V4(Ipv4Addr::LOCALHOST)));
     }
     found.sort_by_key(|(r, _)| *r);
     // One global IPv6 address is enough (temporary addresses multiply
@@ -163,6 +198,7 @@ impl Reach {
     }
 
     pub fn verdict(&self) -> Verdict {
+        let direct_ipv6 = self.local.iter().copied().any(public_ipv6);
         if let Some(m) = &self.mapping {
             let wan = m.external.ip();
             // The router's own WAN side is shared or private, or STUN sees
@@ -174,11 +210,13 @@ impl Reach {
             if !behind {
                 return Verdict::Mapped(m.method.name());
             }
-            return Verdict::LocalOnly { cgnat: true };
+            return if direct_ipv6 {
+                Verdict::Public
+            } else {
+                Verdict::LocalOnly { cgnat: true }
+            };
         }
-        if let Some(p) = self.public_ip
-            && self.local.contains(&p)
-        {
+        if direct_ipv6 || self.public_ip.is_some_and(|p| self.local.contains(&p)) {
             return Verdict::Public;
         }
         Verdict::LocalOnly { cgnat: false }
@@ -302,6 +340,47 @@ mod tests {
     }
 
     #[test]
+    fn public_ipv6_does_not_need_an_ipv4_mapping_or_stun() {
+        use crate::portmap::{Mapping, Method};
+        for public in [None, Some("203.0.113.5")] {
+            let mut r = reach(public, &["192.168.1.20", "2001:4860:4860::8888"]);
+            assert_eq!(r.verdict(), Verdict::Public);
+            assert!(r.summary().contains("firewall"));
+            assert!(
+                r.endpoints()
+                    .contains(&"[2001:4860:4860::8888]:25580".parse().unwrap())
+            );
+
+            r.mapping = Some(Mapping::granted(
+                Method::Pcp,
+                "100.80.1.2:40123".parse().unwrap(),
+            ));
+            assert_eq!(
+                r.verdict(),
+                Verdict::Public,
+                "IPv4 CGNAT does not hide IPv6"
+            );
+        }
+        for address in [
+            "::",
+            "::1",
+            "::ffff:192.168.1.20",
+            "fe80::1",
+            "fd00::1",
+            "ff02::1",
+            "2001:2::1",
+            "2001:db8::1",
+            "3fff::1",
+        ] {
+            assert_eq!(
+                reach(None, &[address]).verdict(),
+                Verdict::LocalOnly { cgnat: false },
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
     fn a_router_mapping_and_what_is_behind_it() {
         use crate::portmap::{Mapping, Method};
         let mut r = reach(Some("203.0.113.5"), &["192.168.1.20"]);
@@ -356,5 +435,59 @@ mod tests {
     fn interface_addresses_skip_loopback_unless_asked() {
         assert!(interface_addresses(false).iter().all(|a| !a.is_loopback()));
         assert!(interface_addresses(true).contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn select_interface_addresses_guarantees_loopback_when_asked() {
+        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            select_interface_addresses(std::iter::empty(), true),
+            [localhost]
+        );
+        assert!(select_interface_addresses(std::iter::empty(), false).is_empty());
+
+        let addrs = |list: &[(&str, &str)]| {
+            list.iter()
+                .map(|(n, a)| ((*n).to_string(), a.parse().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        // Rank order (private, shared, IPv6, loopback), one per /24 and one
+        // IPv6, virtual interfaces skipped--with or without loopback.
+        let real = addrs(&[
+            ("lo", "127.0.0.1"),
+            ("en0", "192.168.1.20"),
+            ("docker0", "192.168.2.5"),
+            ("en0", "192.168.1.21"),
+            ("tailscale0", "100.72.51.8"),
+            ("en0", "2001:4860:4860::8888"),
+            ("en0", "2001:4860:4860::8844"),
+            ("lo", "127.0.0.1"),
+        ]);
+        let lan: Vec<IpAddr> = ["192.168.1.20", "100.72.51.8", "2001:4860:4860::8888"]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect();
+        assert_eq!(
+            select_interface_addresses(real.clone(), true),
+            [lan.clone(), vec![localhost]].concat()
+        );
+        assert_eq!(select_interface_addresses(real, false), lan);
+        // No lo enumerated: loopback is still offered, last, when asked.
+        let no_lo = addrs(&[("en0", "192.168.1.20"), ("tailscale0", "100.72.51.8")]);
+        assert_eq!(
+            select_interface_addresses(no_lo.clone(), true),
+            [
+                "192.168.1.20".parse().unwrap(),
+                "100.72.51.8".parse().unwrap(),
+                localhost
+            ]
+        );
+        assert_eq!(
+            select_interface_addresses(no_lo, false),
+            [
+                "192.168.1.20".parse::<IpAddr>().unwrap(),
+                "100.72.51.8".parse::<IpAddr>().unwrap()
+            ]
+        );
     }
 }

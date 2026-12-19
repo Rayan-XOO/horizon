@@ -1,0 +1,2 @@
+# A player is planned through a Nether portal with the box of its current pose (crouching 1.5 high, standing 1.8), not always the standing box.
+horizon-client game::server_travel::pose_tests::a_crouching_player_is_planned_with_its_crouching_box_not_the_standing_one lib daily resources

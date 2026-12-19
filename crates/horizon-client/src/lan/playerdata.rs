@@ -1,18 +1,23 @@
 //! Guests' saved state: `players/data/<uuid>.dat` in the vanilla player
 //! compound, through the same code that saves the host.
 use super::guest::{Guest, SavedBody};
+use super::provenance::maybe_disk_codec;
+use super::waypoints::Icon;
 use crate::{
     items::ItemStack,
-    save::{Level, put, read_dat, uuid_from_tag, uuid_tag, write_dat},
+    save::{
+        Level, put, read_dat, read_player_dat, upgrade_player_tag, uuid_from_tag, uuid_tag,
+        write_dat,
+    },
 };
 use horizon_protocol::crypto::uuid_string;
-use horizon_world::{
-    attachments::{ATTACHMENTS_KEY, attachment_compound},
-    nbt::Tag,
-};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+};
+use {
+    horizon_core::nbt::Tag,
+    horizon_mod_runtime::attachments::{ATTACHMENTS_KEY, attachment_compound},
 };
 
 /// `PlayerDataStorage`'s player directory (`players/data`), created on first use
@@ -55,16 +60,20 @@ pub fn exists(world: &Path, uuid: u128) -> bool {
 
 /// The key `ServerPlayer.addAdditionalSaveData` stores the `WardenSpawnTracker` under.
 pub const WARDEN_TRACKER_KEY: &str = "warden_spawn_tracker";
+const RETAINED_CURSOR: &str = "horizon:retained_cursor";
+const RETAINED_INPUTS: &str = "horizon:retained_inputs";
 
 /// Put a player's `warden_spawn_tracker` into the compound `store` writes from
 /// (`guest.saved`), so a save keeps it rather than the older one loaded with
 /// the file (the LAN owner's tracker lives in `Game`, `save_warden_tracker`).
 /// Other saved keys are left as they are; no tracker (not loaded yet) changes
-/// nothing.
+/// nothing. The guest's own tracker (`Guest::warden`, which `store` writes)
+/// is set to the same, so the two agree.
 pub fn with_warden(guest: &mut Guest, tracker: Option<Tag>) -> &mut Guest {
     let Some(tracker) = tracker else {
         return guest;
     };
+    guest.warden = crate::sculk::WardenSpawnTracker::from_nbt(&tracker);
     let saved = guest
         .saved
         .get_or_insert_with(|| Tag::Compound(Default::default()));
@@ -76,10 +85,33 @@ pub fn with_warden(guest: &mut Guest, tracker: Option<Tag>) -> &mut Guest {
 
 /// `PlayerDataStorage.load`: a guest's saved state, if they have been here
 /// before. The player's file, else its `.dat_old` (what a save cut off
-/// between its two renames leaves, `write_dat`).
-pub fn load(guest: &mut Guest, world: &Path) -> bool {
+/// between its two renames leaves, `write_dat`). Its stacks are built against
+/// `prototypes`, the item prototypes of the game that owns the world.
+pub fn load(
+    guest: &mut Guest,
+    world: &Path,
+    prototypes: &crate::item_data::ItemPrototypes,
+) -> bool {
+    load_disk(guest, world, prototypes, false)
+}
+
+pub fn load_disk(
+    guest: &mut Guest,
+    world: &Path,
+    prototypes: &crate::item_data::ItemPrototypes,
+    provenance: bool,
+) -> bool {
     let file = path(world, guest.uuid);
-    let Some(tag) = read_dat(&file).or_else(|| read_dat(&file.with_extension("dat_old"))) else {
+    // `PlayerDataStorage.load`: a `.dat` that does not read is copied aside
+    // (`<uuid>_corrupted_<time>.dat`) before the `.dat_old` is tried, so the
+    // guest's next save does not bury the only copy of it. The owner's load
+    // from level.dat (`Level::read_with_registry`) makes the same copy at its
+    // load; probe reads (`Level::read`/`read_summary`) make none.
+    let main = read_player_dat(&file);
+    if main.is_none() {
+        crate::save::back_up_unreadable_player(&file);
+    }
+    let Some(tag) = main.or_else(|| read_player_dat(&file.with_extension("dat_old"))) else {
         return false;
     };
     let mut level = Level {
@@ -88,9 +120,11 @@ pub fn load(guest: &mut Guest, world: &Path) -> bool {
         saturation: 5.0,
         ..Level::default()
     };
-    level.read_player(&tag);
-    level.player_extra = Some(tag);
-    apply(guest, &level);
+    maybe_disk_codec(provenance, || {
+        level.read_player(&tag);
+        level.player_extra = Some(tag);
+        apply(guest, &level, prototypes);
+    });
     true
 }
 
@@ -102,36 +136,59 @@ pub fn load(guest: &mut Guest, world: &Path) -> bool {
 /// world opening found instead (the newest player file, the legacy
 /// `Data.Player`, or nothing in a new world). Returns whether the player has
 /// been in this world before.
-pub fn load_owner(guest: &mut Guest, world: &Path, saved: Option<&Level>) -> bool {
+pub fn load_owner(
+    guest: &mut Guest,
+    world: &Path,
+    saved: Option<&Level>,
+    prototypes: &crate::item_data::ItemPrototypes,
+) -> bool {
     if let Some(level) = saved.filter(|l| l.singleplayer_file) {
-        apply(guest, level);
+        // The named file loaded, but the owner's own file — the one their
+        // saves write — may be a different file (`read_with_registry` backed
+        // that one up, not this). Copy an unreadable own file aside at load
+        // too, so a later save cannot bury the only copy of it. When the
+        // named file is their own, `read_with_registry` already made the copy
+        // (and the same bytes would not be copied again here in any case).
+        if level.player_uuid != Some(uuid_ints(guest.uuid)) {
+            crate::save::back_up_unreadable_player(&path(world, guest.uuid));
+        }
+        apply(guest, level, prototypes);
         return level.position.is_some();
     }
-    if load(guest, world) {
+    if load(guest, world, prototypes) {
         return true;
     }
     saved.is_some_and(|level| {
-        apply(guest, level);
+        apply(guest, level, prototypes);
         level.position.is_some()
     })
 }
 
-/// Save the world's single-player owner: its state into `level` (`store`),
-/// then to the file level.dat names, which it loads ([`load_owner`]), and to
-/// its own file, so that the one it loads is never the older of the two.
-pub fn save_owner(guest: &Guest, level: &mut Level, world: &Path) {
+/// Save the world's single-player owner: its state into `level` (`store`), their file, written
+/// once (its `.dat_old` is the file as it was before this save), then level.dat naming it,
+/// which they load ([`load_owner`]). True if the file was written; if it was not, level.dat is
+/// left as it was, with the legacy `Data.Player` of an older world still in it.
+pub fn save_owner(guest: &Guest, level: &mut Level, world: &Path) -> bool {
     // `MinecraftServer.saveAllChunks`: `saveDataTag(worldData, getSingleplayerProfile().id())`
     // — the server's own profile on every save, never the stale `singleplayer_uuid` a
     // world arrived with (a Realms download, a server world). The player file written is
     // then the owner's own, not another player's the world happened to name.
     level.player_uuid = Some(uuid_ints(guest.uuid));
     store(guest, level, None);
+    // Safety net (see `Level::write_player`): the owner's load copies an
+    // unreadable own file aside already, and the same bytes are not copied
+    // again; this covers a destination no load reached.
+    crate::save::back_up_unreadable_player(&path(world, guest.uuid));
+    if !save(guest, world) {
+        return false;
+    }
     // `saveDataTag`: level.dat carries the profile the player file is named after, so the
-    // file the owner loads next is the one just written.
-    if let Err(e) = level.write(world) {
+    // file the owner loads next is the one just written. Rewriting it drops a legacy
+    // `Data.Player`, which the file now replaces.
+    if let Err(e) = level.write_without_player(world) {
         log::warn!("Horizon: the owner's playerdata is not saved: {e}");
     }
-    save(guest, world);
+    true
 }
 
 /// Move a world that older Horizon builds named by the offline profile to the account's
@@ -185,6 +242,10 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
         return false;
     }
     if let Some(mut tag) = source {
+        // `PlayerDataStorage.load` (#20903): an older file is upgraded as it is
+        // read, here on the file that won, before it is written under the
+        // account's name and loaded into `level`.
+        upgrade_player_tag(&mut tag);
         // The player file is named after its `UUID` (`PlayerDataStorage.save`).
         put(&mut tag, "UUID", uuid_tag(new_ints));
         if let Err(e) = write_dat(&new_file, tag.clone()) {
@@ -195,7 +256,7 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
             return false;
         }
         // The player this open gives the account is the file that won, not the older one
-        // `Level::read` loaded from `singleplayer_uuid`.
+        // `read_with_registry` loaded from `singleplayer_uuid`.
         level.read_player(&tag);
         level.player_extra = Some(tag);
         level.singleplayer_file = true;
@@ -227,11 +288,16 @@ pub fn face_world_spawn(guest: &mut Guest, known: bool, [yaw, pitch]: [f32; 2]) 
     guest.head_yaw = yaw;
 }
 
-/// Give a guest the player state read into `level`.
-pub fn apply(guest: &mut Guest, level: &Level) {
+/// Give a guest the player state read into `level`. Its stacks are taken in as
+/// `ItemStack.CODEC` builds them against `prototypes`, the item prototypes of the
+/// game the guest joins (`clean_stack`): `level`'s read had no item table.
+pub fn apply(guest: &mut Guest, level: &Level, prototypes: &crate::item_data::ItemPrototypes) {
+    let clean = |mut stack: ItemStack| {
+        crate::item_data::clean_stack(&mut stack, prototypes);
+        stack
+    };
     if let Some(p) = level.position {
-        guest.position = p;
-        guest.previous_position = p;
+        guest.place(p);
     }
     guest.yaw = level.rotation[0];
     guest.pitch = level.rotation[1];
@@ -241,6 +307,11 @@ pub fn apply(guest: &mut Guest, level: &Level) {
     // flag 7, so a player saved mid-glide (#11193) lands gliding; its next
     // `updateFallFlying` ends the glide if it can't go on.
     guest.fall_flying = level.fall_flying;
+    // LivingEntity.readAdditionalSaveData: a saved `sleeping_pos` puts the
+    // player back asleep in its bed; the sleep tick wakes it if the bed
+    // is gone, as on its first tick after any load.
+    guest.bed = level.sleeping_pos;
+    guest.sleeping = level.sleeping_pos.is_some();
     guest.health = level.health;
     guest.saved_absorption = Some(level.absorption);
     guest.food = level.food;
@@ -248,12 +319,22 @@ pub fn apply(guest: &mut Guest, level: &Level) {
     guest.xp_level = level.xp_level;
     guest.xp_progress = level.xp_progress;
     guest.xp_total = level.xp_total;
+    guest.score = level.score;
     guest.xp_seed = level.xp_seed;
     guest.effects = crate::effects::PlayerEffects::from_saved(&level.active_effects);
     guest.game_mode = level.mode();
     guest.previous_game_mode = level.previous_game_mode;
-    guest.flying = level.flying;
-    guest.flying_speed = level.fly_speed.filter(|s| s.is_finite()).unwrap_or(0.05);
+    // `Player.readAdditionalSaveData`, then `ServerPlayerGameMode.setGameModeForPlayer`
+    // (`GameType.updatePlayerAbilities`) as the player is placed: the mode's flags
+    // win, flying (creative) and the speeds stay as saved.
+    guest.abilities = level
+        .abilities
+        .unwrap_or_else(|| crate::lan::abilities::PlayerAbilities {
+            flying: level.flying,
+            flying_speed: level.fly_speed.filter(|s| s.is_finite()).unwrap_or(0.05),
+            ..Default::default()
+        });
+    guest.abilities.update_for_mode(guest.game_mode);
     guest.selected = (level.selected_slot.max(0) as usize).min(8);
     // A point that is the world spawn is none of the player's own: it
     // respawns wherever the world spawn is then (`setworldspawn`).
@@ -263,15 +344,47 @@ pub fn apply(guest: &mut Guest, level: &Level) {
         .map(|s| [s[0] + 0.5, s[1], s[2] + 0.5]);
     guest.respawn_elsewhere = level.respawn_elsewhere.clone();
     guest.saved = level.player_extra.clone();
-    guest.attachments = match attachment_compound(
+    guest.waypoint_icon = guest
+        .saved
+        .as_ref()
+        .and_then(|tag| tag.get(Icon::SAVE_KEY))
+        .and_then(Icon::from_nbt)
+        .unwrap_or_default();
+    // ServerPlayer.readAdditionalSaveData: the saved tracker, else a new one.
+    guest.warden = guest
+        .saved
+        .as_ref()
+        .and_then(|tag| tag.get(WARDEN_TRACKER_KEY))
+        .map_or_else(Default::default, crate::sculk::WardenSpawnTracker::from_nbt);
+    guest.carried = level
+        .player_extra
+        .as_ref()
+        .and_then(|tag| tag.get(RETAINED_CURSOR))
+        .and_then(crate::save::item_from_nbt)
+        .map(clean);
+    guest.retained_cursor = guest.carried.is_some();
+    guest.retained_inputs = match level
+        .player_extra
+        .as_ref()
+        .and_then(|tag| tag.get(RETAINED_INPUTS))
+    {
+        Some(Tag::List(items)) => items
+            .iter()
+            .filter_map(crate::save::item_from_nbt)
+            .map(clean)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let attachments = match attachment_compound(
         guest
             .saved
             .as_ref()
             .and_then(|tag| tag.get(ATTACHMENTS_KEY)),
     ) {
-        Ok(Some(data)) => horizon_world::attachments::Attachments::from_nbt(data.clone()),
+        Ok(Some(data)) => horizon_mod_runtime::attachments::Attachments::from_nbt(data.clone()),
         _ => Default::default(),
     };
+    guest.attachments.replace_contents(attachments);
     guest.seen_credits = level.seen_credits;
     guest.post_effects.clone_from(&level.post_effects);
     guest.last_death = level.last_death.clone();
@@ -292,18 +405,38 @@ pub fn apply(guest: &mut Guest, level: &Level) {
         food_exhaustion: level.food_exhaustion,
         food_tick_timer: level.food_tick_timer,
         ticks_frozen: short("TicksFrozen", 0),
+        tick_count: 0,
+        // The `Invulnerable` flag and its window, as the host's own load
+        // reads them (arismoko/horizon#916).
+        invulnerable: extra
+            .and_then(|t| crate::save::number(t.get("Invulnerable")))
+            .is_some_and(|v| v != 0),
+        invulnerable_time: short("invulnerable_time", 0),
+        impulse: crate::save::saved_impulse(extra),
+        // ServerPlayer.readAdditionalSaveData:
+        // `getBooleanOr("spawn_extra_particles_on_fall", false)` (byte value).
+        spawn_extra_particles_on_fall: level.player_fall_particles.unwrap_or_else(|| {
+            extra.is_some_and(|t| crate::entity_nbt::flag(t, "spawn_extra_particles_on_fall"))
+        }),
     });
     guest.saved_vehicle = level.root_vehicle;
     guest.recipe_book = level.recipe_book.clone();
-    guest.dimension = match level.dimension.as_str() {
-        d @ ("minecraft:the_nether" | "minecraft:the_end") => d.to_owned(),
-        _ => "minecraft:overworld".to_owned(),
-    };
+    guest.dimension = level.dimension.as_str().into();
     if level.ender_items.len() == 27 {
-        guest.ender_items = level.ender_items.clone();
+        guest.ender_items = level
+            .ender_items
+            .iter()
+            .map(|slot| slot.clone().map(clean))
+            .collect();
     }
     for (slot, item, count, damage) in &level.inventory {
         let mut stack = ItemStack {
+            stack_id: level
+                .inventory_provenance
+                .as_ref()
+                .and_then(|ids| ids.get(slot))
+                .copied()
+                .unwrap_or_default(),
             item: Arc::from(item.as_str()),
             count: *count,
             damage: *damage,
@@ -312,6 +445,7 @@ pub fn apply(guest: &mut Guest, level: &Level) {
         if stack.count == 0 {
             stack.count = 1;
         }
+        let stack = clean(stack);
         match *slot {
             0..=35 => guest.inventory[usize::from(*slot)] = Some(stack),
             100 => guest.armor[3] = Some(stack),
@@ -319,14 +453,21 @@ pub fn apply(guest: &mut Guest, level: &Level) {
             102 => guest.armor[1] = Some(stack),
             103 => guest.armor[0] = Some(stack),
             150 => guest.offhand = Some(stack),
-            _ => {}
+            _ => {
+                if let Some(slot) = crate::save::equipment_slot(*slot) {
+                    guest.equipment.set(slot, Some(stack));
+                }
+            }
         }
     }
 }
 
-/// The shared player compound for logout and autosave snapshots, and for
-/// `player-export`'s record (`arrivals::export_record`).
+/// The cross-server export's player compound (`arrivals::export_record`).
 pub fn player_tag(guest: &Guest) -> Tag {
+    encode_player_tag(guest)
+}
+
+fn encode_player_tag(guest: &Guest) -> Tag {
     let mut level = Level {
         player_uuid: Some(uuid_ints(guest.uuid)),
         ..Level::default()
@@ -335,20 +476,41 @@ pub fn player_tag(guest: &Guest) -> Tag {
     level.player_tag()
 }
 
-/// Save a leaving guest, including its saved vehicle tree.
-pub fn save(guest: &Guest, world: &Path) {
+/// Save a leaving guest, including its saved vehicle tree. True if its file was written.
+pub fn save(guest: &Guest, world: &Path) -> bool {
+    save_disk(guest, world, false)
+}
+
+pub fn save_disk(guest: &Guest, world: &Path, provenance: bool) -> bool {
     let file = path(world, guest.uuid);
-    if let Err(e) = write_dat(&file, player_tag(guest)) {
-        log::warn!("Horizon: {} is not saved: {e}", file.display());
+    let tag = maybe_disk_codec(provenance, || encode_player_tag(guest));
+    let write = if provenance {
+        crate::save::write_dat_durable
+    } else {
+        write_dat
+    };
+    match write(&file, tag) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("Horizon: {} is not saved: {e}", file.display());
+            false
+        }
     }
 }
 
 /// [`save`], synced to the disk and saying whether the file was written: a hand-over's commit
 /// point (`player-confirm`) answers only once it is.
 pub fn save_now(guest: &Guest, world: &Path) -> Result<(), String> {
+    save_now_disk(guest, world, false)
+}
+
+pub fn save_now_disk(guest: &Guest, world: &Path, provenance: bool) -> Result<(), String> {
     let file = path(world, guest.uuid);
-    crate::save::write_dat_durable(&file, player_tag(guest))
-        .map_err(|e| format!("{} is not saved: {e}", file.display()))
+    crate::save::write_dat_durable(
+        &file,
+        maybe_disk_codec(provenance, || encode_player_tag(guest)),
+    )
+    .map_err(|e| format!("{} is not saved: {e}", file.display()))
 }
 
 /// An immutable player snapshot. Compression and all filesystem work belong to
@@ -358,6 +520,7 @@ struct Snapshot {
     name: String,
     file: PathBuf,
     tag: Tag,
+    durable: bool,
 }
 
 pub struct SavedPlayer {
@@ -366,7 +529,12 @@ pub struct SavedPlayer {
 }
 
 fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
-    write_dat(&snapshot.file, snapshot.tag)
+    let write = if snapshot.durable {
+        crate::save::write_dat_durable
+    } else {
+        write_dat
+    };
+    write(&snapshot.file, snapshot.tag)
         .map(|()| SavedPlayer {
             uuid: snapshot.uuid,
             name: snapshot.name,
@@ -376,7 +544,7 @@ fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
 
 struct PlayerWriter {
     send: std::sync::mpsc::Sender<Snapshot>,
-    done: std::sync::mpsc::Receiver<Result<SavedPlayer, String>>,
+    done: std::sync::mpsc::Receiver<(u128, Result<SavedPlayer, String>)>,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -388,16 +556,29 @@ pub struct Autosaves {
     pending: usize,
     error: Option<String>,
     ready: Vec<SavedPlayer>,
+    /// The players whose latest write failed, until one of theirs lands; `lost` once the writer
+    /// stopped with writes queued, whose players aren't known.
+    unsaved: std::collections::HashSet<u128>,
+    lost: bool,
 }
 
 impl Autosaves {
     pub fn enqueue(&mut self, guest: &Guest, world: &Path) {
+        self.enqueue_disk(guest, world, false);
+    }
+
+    /// Observe a seal only after an active provenance save has written the same view.
+    pub fn enqueue_disk(&mut self, guest: &Guest, world: &Path, provenance: bool) -> bool {
         let snapshot = Snapshot {
             uuid: guest.uuid,
             name: guest.name.clone(),
             file: path(world, guest.uuid),
-            tag: player_tag(guest),
+            tag: maybe_disk_codec(provenance, || encode_player_tag(guest)),
+            durable: provenance,
         };
+        if provenance {
+            return self.write_inline(snapshot);
+        }
         if self.writer.is_none() {
             let (send, receive) = std::sync::mpsc::channel::<Snapshot>();
             let (complete, done) = std::sync::mpsc::channel();
@@ -405,7 +586,8 @@ impl Autosaves {
                 .name("horizon-player-writer".into())
                 .spawn(move || {
                     for snapshot in receive {
-                        let _ = complete.send(write_snapshot(snapshot));
+                        let uuid = snapshot.uuid;
+                        let _ = complete.send((uuid, write_snapshot(snapshot)));
                     }
                 }) {
                 Ok(thread) => self.writer = Some(PlayerWriter { send, done, thread }),
@@ -418,7 +600,7 @@ impl Autosaves {
             match writer.send.send(snapshot) {
                 Ok(()) => {
                     self.pending += 1;
-                    return;
+                    return true;
                 }
                 Err(error) => {
                     let completed = self.completed(true);
@@ -433,20 +615,81 @@ impl Autosaves {
         } else {
             snapshot
         };
+        self.write_inline(snapshot)
+    }
+
+    /// Writes `snapshot` on this thread.
+    fn write_inline(&mut self, snapshot: Snapshot) -> bool {
+        let uuid = snapshot.uuid;
         match write_snapshot(snapshot) {
-            Ok(player) => self.ready.push(player),
+            Ok(player) => {
+                self.ready.push(player);
+                self.landed(uuid, true);
+                true
+            }
             Err(error) => {
                 log::warn!("Horizon: {error}");
                 self.error = Some(error);
+                self.landed(uuid, false);
+                false
+            }
+        }
+    }
+
+    /// The autosave of many players with their stack IDs: every file written to the disk at once
+    /// ([`crate::save::write_dats_durable`]), after the autosaves queued before. `seal` hears each
+    /// player whose file is on the disk, in order, with what came with it; a player whose file
+    /// isn't gets no seal and the error is kept.
+    pub fn save_disk_sealed<T>(
+        &mut self,
+        players: Vec<(&Guest, T)>,
+        world: &Path,
+        mut seal: impl FnMut(&Guest, T),
+    ) {
+        let ready = self.completed(true);
+        self.ready.extend(ready);
+        let files = (players.iter())
+            .map(|(guest, _)| {
+                let tag = maybe_disk_codec(true, || encode_player_tag(guest));
+                (path(world, guest.uuid), tag)
+            })
+            .collect();
+        let results = crate::save::write_dats_durable(files);
+        for ((guest, with), result) in players.into_iter().zip(results) {
+            self.landed(guest.uuid, result.is_ok());
+            match result {
+                Ok(()) => {
+                    self.ready.push(SavedPlayer {
+                        uuid: guest.uuid,
+                        name: guest.name.clone(),
+                    });
+                    seal(guest, with);
+                }
+                Err(error) => {
+                    let error = format!("{error} (player {} is not saved)", guest.name);
+                    log::warn!("Horizon: {error}");
+                    self.error = Some(error);
+                }
             }
         }
     }
 
     /// Serialize a newer logout snapshot after every queued autosave.
-    pub fn save_after(&mut self, guest: &Guest, world: &Path) -> Vec<SavedPlayer> {
+    /// Returns the completed autosaves and whether the logout snapshot was written.
+    pub fn save_after(&mut self, guest: &Guest, world: &Path) -> (Vec<SavedPlayer>, bool) {
+        self.save_after_disk(guest, world, false)
+    }
+
+    pub fn save_after_disk(
+        &mut self,
+        guest: &Guest,
+        world: &Path,
+        provenance: bool,
+    ) -> (Vec<SavedPlayer>, bool) {
         let saved = self.completed(true);
-        save(guest, world);
-        saved
+        let written = save_disk(guest, world, provenance);
+        self.landed(guest.uuid, written);
+        (saved, written)
     }
 
     /// Drain completions on the tick thread; `wait` is the durability barrier
@@ -462,8 +705,9 @@ impl Autosaves {
                 done.try_recv()
             };
             match result {
-                Ok(result) => {
+                Ok((uuid, result)) => {
                     self.pending -= 1;
+                    self.landed(uuid, result.is_ok());
                     match result {
                         Ok(player) => saved.push(player),
                         Err(error) => {
@@ -474,6 +718,7 @@ impl Autosaves {
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.lost = true;
                     self.error = Some("the player writer stopped".into());
                     log::warn!("Horizon: the player writer stopped");
                     self.pending = 0;
@@ -485,6 +730,22 @@ impl Autosaves {
             }
         }
         saved
+    }
+
+    fn landed(&mut self, uuid: u128, written: bool) {
+        if written {
+            self.unsaved.remove(&uuid);
+        } else {
+            self.unsaved.insert(uuid);
+        }
+    }
+
+    /// Whether a player's file on the disk can be older than what the server last wrote for
+    /// them: a write failed and none of theirs landed since (an autosave, a logout, the stop),
+    /// writes are still queued, or the writer stopped with some queued. The anti-dupe ledger is
+    /// marked clean only without any.
+    pub fn unsaved_players(&self) -> bool {
+        !self.unsaved.is_empty() || self.lost || self.pending > 0
     }
 
     pub fn writes_finished(&mut self) -> crate::Result<bool> {
@@ -507,13 +768,12 @@ impl Drop for Autosaves {
 /// Put a guest's state in `level`'s player fields; `vehicle` is the
 /// RootVehicle compound of the ride (`ServerPlayer.saveParentVehicle`).
 pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
-    level.player_impulse_grace = guest.motion.as_ref().map(|p| p.impulse.reset_grace_time);
     level.player_fall_particles = guest
         .motion
         .as_ref()
         .map(|p| p.spawn_extra_particles_on_fall);
     level.position = Some(guest.position);
-    level.dimension = guest.dimension.clone();
+    level.dimension = guest.dimension.to_string();
     level.rotation = [guest.yaw, guest.pitch];
     level.health = guest.health;
     level.absorption = guest
@@ -527,6 +787,7 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     level.xp_level = guest.xp_level;
     level.xp_progress = guest.xp_progress;
     level.xp_total = guest.xp_total;
+    level.score = guest.score;
     level.xp_seed = guest.xp_seed;
     level.active_effects = guest.effects.saved();
     level.game_mode = guest.game_mode;
@@ -534,14 +795,17 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     // is one (storeNullable).
     level.previous_game_mode = guest.previous_game_mode;
     level.creative = guest.game_mode == 1;
-    level.flying = guest.flying;
-    level.fly_speed = Some(guest.flying_speed);
+    level.flying = guest.abilities.flying;
+    level.fly_speed = Some(guest.abilities.flying_speed);
+    level.abilities = Some(guest.abilities);
     level.selected_slot = guest.selected as i32;
     level.spawn = guest.spawn.map(|s| [s[0] - 0.5, s[1], s[2] - 0.5]);
     level.respawn_elsewhere = guest.respawn_elsewhere.clone();
     level.on_ground = guest.on_ground;
     // LivingEntity.addAdditionalSaveData: FallFlying is isFallFlying().
     level.fall_flying = guest.fall_flying;
+    // LivingEntity.addAdditionalSaveData: `sleeping_pos` while the bed stands.
+    level.sleeping_pos = guest.bed;
     level.seen_credits = guest.seen_credits;
     level.post_effects.clone_from(&guest.post_effects);
     level.last_death = guest.last_death.clone();
@@ -549,6 +813,36 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     let extra = level
         .player_extra
         .get_or_insert_with(|| Tag::Compound(Default::default()));
+    // ServerPlayer.addAdditionalSaveData: the player's own tracker, always.
+    put(extra, WARDEN_TRACKER_KEY, guest.warden.to_nbt());
+    if let Tag::Compound(map) = extra {
+        if let Some(icon) = guest.waypoint_icon.to_nbt() {
+            map.insert(Icon::SAVE_KEY.into(), icon);
+        } else {
+            map.remove(&Icon::SAVE_KEY.into());
+        }
+        if guest.retained_cursor
+            && let Some(stack) = &guest.carried
+        {
+            map.insert(RETAINED_CURSOR.into(), crate::save::item_to_nbt(stack));
+        } else {
+            map.remove(&RETAINED_CURSOR.into());
+        }
+        if guest.retained_inputs.is_empty() {
+            map.remove(&RETAINED_INPUTS.into());
+        } else {
+            map.insert(
+                RETAINED_INPUTS.into(),
+                Tag::List(
+                    guest
+                        .retained_inputs
+                        .iter()
+                        .map(crate::save::item_to_nbt)
+                        .collect(),
+                ),
+            );
+        }
+    }
     if let Tag::Compound(map) = extra
         && attachment_compound(map.get(&ATTACHMENTS_KEY.into())).is_ok()
     {
@@ -577,6 +871,9 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
         .as_deref()
         .map(SavedBody::of)
         .or(guest.loaded_body);
+    // LivingEntity.addAdditionalSaveData's impulse context, the live body's or the file's.
+    level.player_impulse = body.map(|b| b.impulse);
+    level.player_fall_particles = body.map(|b| b.spawn_extra_particles_on_fall);
     if let Some(body) = body {
         level.fall_distance = body.fall_distance;
         level.motion = body.velocity;
@@ -586,9 +883,9 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
         level.food_tick_timer = body.food_tick_timer;
         let extra = level
             .player_extra
-            .get_or_insert_with(|| horizon_world::nbt::Tag::Compound(Default::default()));
-        if let horizon_world::nbt::Tag::Compound(map) = extra {
-            let short = |v: i32| horizon_world::nbt::Tag::Short(v.clamp(-32768, 32767) as i16);
+            .get_or_insert_with(|| horizon_core::nbt::Tag::Compound(Default::default()));
+        if let horizon_core::nbt::Tag::Compound(map) = extra {
+            let short = |v: i32| horizon_core::nbt::Tag::Short(v.clamp(-32768, 32767) as i16);
             map.insert("Fire".into(), short(body.fire_ticks));
             map.insert("Air".into(), short(body.air));
             // Entity.saveWithoutId writes TicksFrozen only above 0, so a
@@ -596,10 +893,24 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
             if body.ticks_frozen > 0 {
                 map.insert(
                     "TicksFrozen".into(),
-                    horizon_world::nbt::Tag::Int(body.ticks_frozen),
+                    horizon_core::nbt::Tag::Int(body.ticks_frozen),
                 );
             } else {
                 map.remove(&"TicksFrozen".into());
+            }
+            // The `Invulnerable` flag always, its `invulnerable_time` window
+            // only while open, as the host's own save keeps them (arismoko/horizon#916).
+            map.insert(
+                "Invulnerable".into(),
+                horizon_core::nbt::Tag::Byte(i8::from(body.invulnerable)),
+            );
+            if body.invulnerable_time > 0 {
+                map.insert(
+                    "invulnerable_time".into(),
+                    horizon_core::nbt::Tag::Int(body.invulnerable_time),
+                );
+            } else {
+                map.remove(&"invulnerable_time".into());
             }
         }
     }
@@ -615,8 +926,8 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     if let Some(attributes) = attributes {
         let extra = level
             .player_extra
-            .get_or_insert_with(|| horizon_world::nbt::Tag::Compound(Default::default()));
-        if let horizon_world::nbt::Tag::Compound(map) = extra {
+            .get_or_insert_with(|| horizon_core::nbt::Tag::Compound(Default::default()));
+        if let horizon_core::nbt::Tag::Compound(map) = extra {
             map.insert("attributes".into(), attributes);
         }
     }
@@ -624,11 +935,16 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     level.ender_items = guest.ender_items.clone();
     level.inventory.clear();
     level.inventory_components.clear();
+    level.inventory_provenance = horizon_core::provenance::in_disk_codec().then(Default::default);
+    let ids = &mut level.inventory_provenance;
     let mut put = |slot: u8, stack: &Option<ItemStack>| {
         if let Some(s) = stack {
             level
                 .inventory
                 .push((slot, s.item.to_string(), s.count, s.damage));
+            if let Some(ids) = ids {
+                ids.insert(slot, s.stack_id);
+            }
             if let Some(extra) = &s.extra {
                 level.inventory_components.insert(slot, extra.clone());
             }
@@ -642,944 +958,15 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     put(101, &guest.armor[2]);
     put(100, &guest.armor[3]);
     put(150, &guest.offhand);
+    for slot in [
+        horizon_items::equipment::BODY,
+        horizon_items::equipment::SADDLE,
+    ] {
+        if let Some(saved) = crate::save::saved_slot(slot) {
+            put(saved, &guest.equipment[slot]);
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lan::{Joined, PlayerSender};
-    use horizon_protocol::packets::configuration::ClientInformation;
-    use std::sync::{Arc, atomic::AtomicI32, mpsc};
-
-    fn guest() -> Guest {
-        let (tx, _rx) = mpsc::channel();
-        Guest::new(
-            Joined {
-                conn: 2,
-                uuid: 2,
-                name: "Alex".into(),
-                properties: Vec::new(),
-                info: ClientInformation::new(8),
-                brand: "test".into(),
-                sender: PlayerSender::new(tx, Arc::default()),
-                latency: Arc::new(AtomicI32::new(0)),
-                address: "127.0.0.1:25565".parse().unwrap(),
-                expected: false,
-                configured: Default::default(),
-            },
-            2,
-            [0.0, 64.0, 0.0],
-            8,
-        )
-    }
-
-    /// #9965: the owner's warden warning level and cooldown reach the file on
-    /// a save, instead of the ones the file was loaded with.
-    #[test]
-    fn a_stored_warden_tracker_replaces_the_loaded_one() {
-        let mut g = guest();
-        g.saved = Some(Tag::compound(vec![
-            (
-                "warden_spawn_tracker",
-                Tag::compound(vec![
-                    ("warning_level", Tag::Int(2)),
-                    ("cooldown_ticks", Tag::Int(77)),
-                    ("ticks_since_last_warning", Tag::Int(5)),
-                ]),
-            ),
-            ("unrelated_key", Tag::Int(9)),
-        ]));
-        let tracker = crate::sculk::WardenSpawnTracker {
-            ticks_since_last_warning: 0,
-            warning_level: 3,
-            cooldown_ticks: 200,
-        };
-        with_warden(&mut g, Some(tracker.to_nbt()));
-        let (tag, _) = round_trip(&g);
-        let mut back = guest();
-        let mut level = Level::default();
-        level.read_player(&tag);
-        level.player_extra = Some(tag);
-        apply(&mut back, &level);
-        let saved = back.saved.as_ref().unwrap();
-        let read =
-            crate::sculk::WardenSpawnTracker::from_nbt(saved.get("warden_spawn_tracker").unwrap());
-        assert_eq!((read.warning_level, read.cooldown_ticks), (3, 200));
-        assert_eq!(read.ticks_since_last_warning, 0);
-        assert!(matches!(saved.get("unrelated_key"), Some(Tag::Int(9))));
-    }
-
-    #[test]
-    fn a_new_player_faces_the_world_spawn_angle() {
-        let mut g = guest();
-        face_world_spawn(&mut g, false, [90.0, -15.0]);
-        assert_eq!((g.yaw, g.pitch, g.head_yaw), (90.0, -15.0, 90.0));
-    }
-
-    #[test]
-    fn a_saved_rotation_beats_the_world_spawn_angle() {
-        let mut g = guest();
-        let level = Level {
-            rotation: [-135.0, 30.0],
-            ..Level::default()
-        };
-        apply(&mut g, &level);
-        face_world_spawn(&mut g, true, [90.0, -15.0]);
-        assert_eq!((g.yaw, g.pitch, g.head_yaw), (-135.0, 30.0, -135.0));
-    }
-
-    fn holding(uuid: u128, item: &str, count: u32) -> Guest {
-        let mut g = guest();
-        g.uuid = uuid;
-        g.position = [10.5, 70.0, -3.5];
-        g.inventory[0] = Some(ItemStack {
-            item: Arc::from(item),
-            count,
-            damage: 0,
-            extra: None,
-        });
-        g
-    }
-
-    fn world(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("horizon-owner-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
-    #[test]
-    fn autosaves_keep_snapshots_and_order_before_logout() {
-        let dir = world("async-batch");
-        let mut saves = Autosaves::default();
-        for uuid in 1..=150 {
-            let mut g = holding(uuid, "minecraft:diamond", 5);
-            saves.enqueue(&g, &dir);
-            // Subsequent live changes cannot alter the queued snapshot.
-            g.inventory[0] = None;
-        }
-        let completed = saves.completed(true);
-        assert!(saves.writes_finished().unwrap());
-        assert!(completed.iter().map(|p| p.uuid).eq(1..=150));
-        for uuid in 1..=150 {
-            let mut loaded = guest();
-            loaded.uuid = uuid;
-            assert!(load(&mut loaded, &dir));
-            assert_eq!(first_item(&loaded), Some(("minecraft:diamond", 5)));
-        }
-        saves.enqueue(&holding(1, "minecraft:gold_ingot", 7), &dir);
-        saves.enqueue(&holding(1, "minecraft:emerald", 9), &dir);
-        assert_eq!(saves.completed(true).len(), 2);
-        assert!(saves.writes_finished().unwrap());
-        let mut loaded = guest();
-        loaded.uuid = 1;
-        assert!(load(&mut loaded, &dir));
-        assert_eq!(first_item(&loaded), Some(("minecraft:emerald", 9)));
-        // The barrier protects the synchronous, newer logout snapshot.
-        for uuid in 1..=150 {
-            saves.enqueue(&holding(uuid, "minecraft:diamond", 5), &dir);
-        }
-        saves.save_after(&holding(1, "minecraft:iron_ingot", 11), &dir);
-        drop(saves);
-        assert!(load(&mut loaded, &dir));
-        assert_eq!(first_item(&loaded), Some(("minecraft:iron_ingot", 11)));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn autosave_failures_recover_and_drop_drains_writes() {
-        let dir = world("async-error");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("players"), b"not a directory").unwrap();
-        let mut saves = Autosaves::default();
-        saves.enqueue(&holding(1, "minecraft:diamond", 5), &dir);
-        assert!(saves.completed(true).is_empty());
-        assert!(saves.writes_finished().is_err());
-        assert!(saves.completed(false).is_empty());
-        assert!(saves.writes_finished().unwrap());
-        drop(saves);
-        std::fs::remove_file(dir.join("players")).unwrap();
-        let mut saves = Autosaves::default();
-        saves.enqueue(&holding(1, "minecraft:diamond", 5), &dir);
-        for uuid in 2..=150 {
-            saves.enqueue(&holding(uuid, "minecraft:diamond", 5), &dir);
-        }
-        drop(saves);
-        for uuid in 1..=150 {
-            let mut g = guest();
-            g.uuid = uuid;
-            assert!(load(&mut g, &dir));
-            assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
-        }
-        let mut loaded = guest();
-        loaded.uuid = 1;
-        assert!(load(&mut loaded, &dir));
-        assert_eq!(first_item(&loaded), Some(("minecraft:diamond", 5)));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn mixed_autosaves_keep_successes_and_match_logout_files() {
-        let bad = world("mixed-bad");
-        let good = world("mixed-good");
-        let reference = world("mixed-reference");
-        std::fs::create_dir_all(&bad).unwrap();
-        std::fs::write(bad.join("players"), b"not a directory").unwrap();
-        let mut saves = Autosaves::default();
-        let g = holding(2, "minecraft:emerald", 9);
-        saves.enqueue(&holding(1, "minecraft:diamond", 5), &bad);
-        saves.enqueue(&g, &good);
-        saves.enqueue(&holding(3, "minecraft:diamond", 5), &bad);
-        let saved = saves.completed(true);
-        assert_eq!(saved.iter().map(|p| p.uuid).collect::<Vec<_>>(), vec![2]);
-        assert!(saves.writes_finished().is_err());
-        assert!(saves.writes_finished().unwrap());
-        save(&g, &reference);
-        assert_eq!(
-            read_dat(&path(&good, 2)).unwrap(),
-            read_dat(&path(&reference, 2)).unwrap()
-        );
-        std::fs::remove_file(bad.join("players")).unwrap();
-        saves.enqueue(&g, &bad);
-        assert_eq!(saves.completed(true).len(), 1);
-        assert!(saves.writes_finished().unwrap());
-        for dir in [bad, good, reference] {
-            std::fs::remove_dir_all(dir).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_disconnected_writer_is_restarted() {
-        let dir = world("restart");
-        let (send, receive) = std::sync::mpsc::channel();
-        drop(receive);
-        let (complete, done) = std::sync::mpsc::channel();
-        drop(complete);
-        let mut saves = Autosaves::default();
-        saves.writer = Some(PlayerWriter {
-            send,
-            done,
-            thread: std::thread::spawn(|| {}),
-        });
-        saves.pending = 1;
-        saves.enqueue(&holding(1, "minecraft:diamond", 5), &dir);
-        assert_eq!(saves.completed(true).len(), 1);
-        assert!(saves.writes_finished().is_err());
-        saves.enqueue(&holding(2, "minecraft:emerald", 9), &dir);
-        assert!(saves.writer.is_some());
-        assert_eq!(saves.completed(true).len(), 1);
-        assert!(saves.writes_finished().unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    fn first_item(g: &Guest) -> Option<(&str, u32)> {
-        g.inventory[0].as_ref().map(|s| (&*s.item, s.count))
-    }
-
-    #[test]
-    fn the_owner_loads_the_file_level_dat_names_over_an_older_own_file() {
-        // #5351: a newer build saved the owner to both files, then 0.2.93 saved
-        // it again to the file level.dat names alone. The owner's own file is
-        // older; vanilla's loadPlayerData reads the named one for the owner.
-        let owner = horizon_protocol::crypto::offline_uuid("Player46606");
-        let dir = world("named");
-        save(&holding(owner, "minecraft:diamond", 5), &dir);
-        let mut level = Level::default();
-        store(&holding(owner, "minecraft:gold_ingot", 7), &mut level, None);
-        level.write(&dir).unwrap();
-        let named = ints_uuid(level.player_uuid.unwrap());
-        assert_ne!(
-            named, owner,
-            "level.dat names offline `Player`, not the owner"
-        );
-        let saved = Level::read(&dir).unwrap();
-        let mut g = guest();
-        g.uuid = owner;
-        assert!(load_owner(&mut g, &dir, Some(&saved)));
-        assert_eq!(first_item(&g), Some(("minecraft:gold_ingot", 7)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_owner_loads_its_own_file_when_the_named_one_is_missing() {
-        let owner = horizon_protocol::crypto::offline_uuid("Player46606");
-        let dir = world("own");
-        let mut level = Level::default();
-        level.write_without_player(&dir).unwrap();
-        save(&holding(owner, "minecraft:diamond", 5), &dir);
-        let saved = Level::read(&dir).unwrap();
-        let mut g = guest();
-        g.uuid = owner;
-        assert!(load_owner(&mut g, &dir, Some(&saved)));
-        assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn player_attachments_survive_playerdata_and_respawn() {
-        use horizon_world::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
-        let keep = AttachmentType {
-            namespace: "test",
-            name: "keep",
-            default: || 0,
-            codec: Some(AttachmentCodec {
-                encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-                decode: |c| match c.get(&"count".into()) {
-                    Some(Tag::Int(n)) => Ok(*n),
-                    _ => Err(AttachmentError::Decode),
-                },
-            }),
-            copy_on_death: true,
-            sync: false,
-        };
-        let dir = world("attachments");
-        let mut original = guest();
-        original.attachments.set(&keep, 31).unwrap();
-        save(&original, &dir);
-        let mut loaded = guest();
-        loaded.uuid = original.uuid;
-        assert!(load(&mut loaded, &dir));
-        loaded.attachments = loaded.attachments.copy_on_death().unwrap();
-        assert_eq!(loaded.attachments.get(&keep), Ok(31));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_save_cut_off_between_its_renames_loads_the_dat_old() {
-        // PlayerDataStorage.load: a file `write_dat` moved to `.dat_old` and
-        // did not replace (the game stopped between the two renames) is read
-        // instead, for the owner's named file and for anyone's own file.
-        let owner = horizon_protocol::crypto::offline_uuid("Player46606");
-        let dir = world("dat-old");
-        let mut level = Level::default();
-        for (item, count) in [("minecraft:diamond", 5), ("minecraft:gold_ingot", 7)] {
-            store(&holding(owner, item, count), &mut level, None);
-            level.write(&dir).unwrap();
-            save(&holding(owner, item, count), &dir);
-        }
-        let named = path(&dir, ints_uuid(level.player_uuid.unwrap()));
-        for file in [&named, &path(&dir, owner)] {
-            std::fs::remove_file(file).unwrap();
-            assert!(file.with_extension("dat_old").is_file());
-        }
-        let saved = Level::read(&dir).unwrap();
-        assert!(saved.singleplayer_file, "the named file's .dat_old counts");
-        let mut g = guest();
-        g.uuid = owner;
-        assert!(load_owner(&mut g, &dir, Some(&saved)));
-        assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
-        let mut g = guest();
-        g.uuid = owner;
-        assert!(load(&mut g, &dir), "a guest's own file falls back too");
-        assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_owner_leaving_saves_the_file_it_loads() {
-        // The last autosave wrote both files with a diamond; the owner leaves
-        // with gold and the game stops before the world's own save. The file
-        // the owner loads holds the gold, as its own file does.
-        let owner = horizon_protocol::crypto::offline_uuid("Player46606");
-        let dir = world("leave");
-        let mut level = Level::default();
-        store(&holding(owner, "minecraft:diamond", 5), &mut level, None);
-        level.write(&dir).unwrap();
-        save(&holding(owner, "minecraft:diamond", 5), &dir);
-        save_owner(&holding(owner, "minecraft:gold_ingot", 7), &mut level, &dir);
-        let saved = Level::read(&dir).unwrap();
-        let mut g = guest();
-        g.uuid = owner;
-        assert!(load_owner(&mut g, &dir, Some(&saved)));
-        assert_eq!(first_item(&g), Some(("minecraft:gold_ingot", 7)));
-        let mut g = guest();
-        g.uuid = owner;
-        assert!(load(&mut g, &dir));
-        assert_eq!(first_item(&g), Some(("minecraft:gold_ingot", 7)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn opening_under_the_account_moves_an_offline_owners_files() {
-        // A world older builds made names its player by the offline UUID: level.dat's
-        // `singleplayer_uuid` and `players/data/<offline>.dat`. The first open under
-        // the account moves the file, its `UUID` and level.dat's name.
-        let old = horizon_protocol::crypto::offline_uuid("Player46606");
-        let new = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
-        let dir = world("migrate");
-        let mut level = Level {
-            player_uuid: Some(uuid_ints(old)),
-            ..Level::default()
-        };
-        store(&holding(old, "minecraft:diamond", 5), &mut level, None);
-        level.write(&dir).unwrap();
-
-        let mut read = Level::read(&dir).unwrap();
-        assert!(migrate_owner(&dir, &mut read, old, new));
-        let moved = read_dat(&path(&dir, new)).expect("the account's player file");
-        assert_eq!(
-            uuid_from_tag(moved.get("UUID")),
-            Some(uuid_ints(new)),
-            "the file is named after its UUID"
-        );
-        assert!(!path(&dir, old).exists(), "the offline file is gone");
-        assert!(
-            path(&dir, old).with_extension("dat_offline").exists(),
-            "the offline file is kept as a backup"
-        );
-        let named = read_dat(&dir.join("level.dat")).unwrap();
-        assert_eq!(
-            uuid_from_tag(named.get("Data").and_then(|d| d.get("singleplayer_uuid"))),
-            Some(uuid_ints(new))
-        );
-        // The owner finds the data as its own; the world opening's copy has it too.
-        let saved = Level::read(&dir).unwrap();
-        assert!(saved.singleplayer_file);
-        let mut g = guest();
-        g.uuid = new;
-        assert!(load_owner(&mut g, &dir, Some(&saved)));
-        assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_migration_keeps_the_newer_of_the_two_player_files() {
-        // The account already played this world (its own file is newer than the
-        // offline one level.dat still names): the newer file is the player's data.
-        let old = horizon_protocol::crypto::offline_uuid("Player46606");
-        let new = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
-        let dir = world("migrate-newer");
-        let mut level = Level {
-            player_uuid: Some(uuid_ints(old)),
-            ..Level::default()
-        };
-        store(&holding(old, "minecraft:diamond", 5), &mut level, None);
-        level.write(&dir).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        save(&holding(new, "minecraft:emerald", 9), &dir);
-
-        let mut read = Level::read(&dir).unwrap();
-        assert!(migrate_owner(&dir, &mut read, old, new));
-        let moved = read_dat(&path(&dir, new)).unwrap();
-        assert_eq!(uuid_from_tag(moved.get("UUID")), Some(uuid_ints(new)));
-        assert!(!path(&dir, old).exists());
-        let mut g = guest();
-        g.uuid = new;
-        assert!(load_owner(&mut g, &dir, Some(&read)));
-        assert_eq!(first_item(&g), Some(("minecraft:emerald", 9)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_world_without_an_owner_still_moves_the_offline_file() {
-        // A server world or a Realms download has no `singleplayer_uuid`; its owner's
-        // player file is still named by the offline UUID and is the owner's.
-        let old = horizon_protocol::crypto::offline_uuid("Player46606");
-        let new = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
-        let dir = world("migrate-ownerless");
-        let mut level = Level {
-            player_uuid: Some(uuid_ints(old)),
-            ..Level::default()
-        };
-        store(&holding(old, "minecraft:diamond", 5), &mut level, None);
-        level.write(&dir).unwrap();
-        let mut root = read_dat(&dir.join("level.dat")).unwrap();
-        if let Tag::Compound(root) = &mut root
-            && let Some(Tag::Compound(data)) = root.get_mut(&"Data".into())
-        {
-            data.remove(&"singleplayer_uuid".into());
-        }
-        write_dat(&dir.join("level.dat"), root).unwrap();
-
-        let mut read = Level::read(&dir).unwrap();
-        assert_eq!(read.player_uuid, None);
-        assert!(migrate_owner(&dir, &mut read, old, new));
-        assert!(path(&dir, new).is_file());
-        assert!(!path(&dir, old).exists());
-        assert_eq!(read.player_uuid, Some(uuid_ints(new)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_migration_leaves_another_accounts_world_alone() {
-        let other = horizon_protocol::crypto::offline_uuid("Player46606");
-        let old = horizon_protocol::crypto::offline_uuid("Alex");
-        let new = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
-        let dir = world("migrate-foreign");
-        let mut level = Level {
-            player_uuid: Some(uuid_ints(other)),
-            ..Level::default()
-        };
-        store(&holding(other, "minecraft:diamond", 5), &mut level, None);
-        level.write(&dir).unwrap();
-        let before = read_dat(&dir.join("level.dat")).unwrap();
-
-        let mut read = Level::read(&dir).unwrap();
-        assert!(!migrate_owner(&dir, &mut read, old, new));
-        assert_eq!(read_dat(&dir.join("level.dat")).unwrap(), before);
-        assert!(!path(&dir, new).exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_saved_burn_and_fall_come_back() {
-        // A player saved burning in mid-fall (#1323, #1327): Entity.saveWithoutId's
-        // Fire, Air and fall_distance, read back for the next body.
-        let mut g = guest();
-        g.loaded_body = Some(SavedBody {
-            fire_ticks: 96,
-            air: 250,
-            fall_distance: 9.5,
-            velocity: [0.0; 3],
-            food_exhaustion: 0.0,
-            food_tick_timer: 0,
-            ticks_frozen: 0,
-        });
-        let mut level = Level::default();
-        store(&g, &mut level, None);
-        let tag = level.player_tag();
-        let mut read = Level::default();
-        read.read_player(&tag);
-        read.player_extra = Some(tag);
-        let mut back = guest();
-        apply(&mut back, &read);
-        assert_eq!(back.loaded_body, g.loaded_body);
-    }
-
-    /// Store, write, read and apply a guest's file, as a server does between a
-    /// leave and the next join.
-    fn round_trip(g: &Guest) -> (Tag, Guest) {
-        let mut level = Level::default();
-        store(g, &mut level, None);
-        let tag = level.player_tag();
-        let mut read = Level::default();
-        read.read_player(&tag);
-        read.player_extra = Some(tag.clone());
-        let mut back = guest();
-        apply(&mut back, &read);
-        (tag, back)
-    }
-
-    /// #11193: a player who saved while gliding comes back gliding, as
-    /// LivingEntity.addAdditionalSaveData's FallFlying and the flag
-    /// readAdditionalSaveData sets from it have it.
-    #[test]
-    fn a_saved_glide_comes_back() {
-        let mut g = guest();
-        g.fall_flying = true;
-        let (tag, back) = round_trip(&g);
-        assert_eq!(tag.get("FallFlying"), Some(&Tag::Byte(1)));
-        assert!(back.fall_flying);
-        let (tag, back) = round_trip(&guest());
-        assert_eq!(tag.get("FallFlying"), Some(&Tag::Byte(0)));
-        assert!(!back.fall_flying);
-    }
-
-    /// `getBooleanOr` takes any numeric tag: an int `FallFlying` from
-    /// another writer still starts the glide.
-    #[test]
-    fn a_numeric_fall_flying_reads_as_a_glide() {
-        let mut level = Level::default();
-        store(&guest(), &mut level, None);
-        let mut tag = level.player_tag();
-        put(&mut tag, "FallFlying", Tag::Int(1));
-        let mut read = Level::default();
-        read.read_player(&tag);
-        assert!(read.fall_flying);
-    }
-
-    #[test]
-    fn a_saved_motion_comes_back() {
-        // Entity.saveWithoutId writes Motion, the delta movement, as it is;
-        // Entity.load reads each component back, as 0 when it is over 10.
-        let mut g = guest();
-        g.loaded_body = Some(SavedBody {
-            fire_ticks: -20,
-            air: 300,
-            fall_distance: 0.0,
-            velocity: [0.25, -0.0784, 12.5],
-            food_exhaustion: 0.0,
-            food_tick_timer: 0,
-            ticks_frozen: 0,
-        });
-        let (tag, back) = round_trip(&g);
-        let mut read = Level::default();
-        read.read_player(&tag);
-        assert_eq!(read.motion, [0.25, -0.0784, 12.5]);
-        assert_eq!(
-            back.loaded_body.expect("a body").velocity,
-            [0.25, -0.0784, 0.0]
-        );
-    }
-
-    /// `Entity.load` reads a player's `Fire` with `getShortOr` too: an int
-    /// 40000 in the player file is -25536, not half an hour of burning.
-    #[test]
-    fn a_players_saved_fire_is_narrowed_to_a_short() {
-        for (saved, expected) in [(Tag::Int(40000), -25536), (Tag::Short(60), 60)] {
-            let level = Level {
-                player_extra: Some(Tag::compound([("Fire", saved)])),
-                ..Level::default()
-            };
-            let mut g = guest();
-            apply(&mut g, &level);
-            assert_eq!(g.loaded_body.expect("a body").fire_ticks, expected);
-        }
-    }
-
-    #[test]
-    fn a_saved_exhaustion_and_food_timer_come_back() {
-        // FoodData.addAdditionalSaveData writes foodExhaustionLevel (a float)
-        // and foodTickTimer (an int) with the food level and saturation.
-        let mut g = guest();
-        g.loaded_body = Some(SavedBody {
-            fire_ticks: -20,
-            air: 300,
-            fall_distance: 0.0,
-            velocity: [0.0; 3],
-            food_exhaustion: 2.75,
-            food_tick_timer: 37,
-            ticks_frozen: 0,
-        });
-        let (tag, back) = round_trip(&g);
-        assert_eq!(
-            tag.get("foodExhaustionLevel"),
-            Some(&Tag::Float(2.75f32.to_bits()))
-        );
-        assert_eq!(tag.get("foodTickTimer"), Some(&Tag::Int(37)));
-        let body = back.loaded_body.expect("a body");
-        assert_eq!((body.food_exhaustion, body.food_tick_timer), (2.75, 37));
-    }
-
-    #[test]
-    fn the_previous_game_mode_is_kept_and_saved() {
-        // ServerPlayerGameMode.changeGameModeForPlayer: the mode left becomes
-        // the previous one, and the mode in use changes nothing.
-        // ServerPlayer.addAdditionalSaveData writes previousPlayerGameType (an
-        // int) only when there is one.
-        let mut g = guest();
-        assert_eq!(g.previous_game_mode, None);
-        let (tag, _) = round_trip(&g);
-        assert_eq!(tag.get("previousPlayerGameType"), None);
-        g.change_game_mode(1);
-        assert_eq!((g.game_mode, g.previous_game_mode), (1, Some(0)));
-        g.change_game_mode(1);
-        assert_eq!((g.game_mode, g.previous_game_mode), (1, Some(0)));
-        g.change_game_mode(3);
-        assert_eq!((g.game_mode, g.previous_game_mode), (3, Some(1)));
-        let (tag, back) = round_trip(&g);
-        assert_eq!(tag.get("previousPlayerGameType"), Some(&Tag::Int(1)));
-        assert_eq!((back.game_mode, back.previous_game_mode), (3, Some(1)));
-    }
-
-    #[test]
-    fn a_saved_freeze_comes_back_and_a_thaw_clears_it() {
-        // Entity.saveWithoutId writes TicksFrozen (an int) only when it is
-        // above 0; Entity.load reads it with 0 for a missing key.
-        let frozen = |ticks| SavedBody {
-            fire_ticks: -20,
-            air: 300,
-            fall_distance: 0.0,
-            velocity: [0.0; 3],
-            food_exhaustion: 0.0,
-            food_tick_timer: 0,
-            ticks_frozen: ticks,
-        };
-        let mut g = guest();
-        g.loaded_body = Some(frozen(120));
-        let (tag, back) = round_trip(&g);
-        assert_eq!(tag.get("TicksFrozen"), Some(&Tag::Int(120)));
-        assert_eq!(back.loaded_body.expect("a body").ticks_frozen, 120);
-        // Thawed since: the file the guest came from still says 120, and the
-        // key goes.
-        let mut g = back;
-        g.loaded_body = Some(frozen(0));
-        let (tag, back) = round_trip(&g);
-        assert_eq!(tag.get("TicksFrozen"), None);
-        assert_eq!(back.loaded_body.expect("a body").ticks_frozen, 0);
-    }
-
-    #[test]
-    fn post_effects_are_saved_with_the_player() {
-        // ServerPlayer.addAdditionalSaveData's `post_effects`, in order; none
-        // is an empty list, and a cleared list does not come back from an
-        // older file's copy.
-        let mut g = guest();
-        g.post_effects = vec!["minecraft:invert".into(), "pack:glow".into()];
-        let mut level = Level::default();
-        store(&g, &mut level, None);
-        let tag = level.player_tag();
-        let mut read = Level::default();
-        read.read_player(&tag);
-        read.player_extra = Some(tag);
-        let mut back = guest();
-        apply(&mut back, &read);
-        assert_eq!(back.post_effects, g.post_effects);
-        // The cleared list is written over the loaded file.
-        g.post_effects.clear();
-        store(&g, &mut read, None);
-        let tag = read.player_tag();
-        assert!(matches!(
-            tag.get("post_effects"),
-            Some(horizon_world::nbt::Tag::List(l)) if l.is_empty()
-        ));
-    }
-
-    /// The resources the prepared game data holds, for a body to breathe with.
-    fn resources() -> Option<(crate::assets::Assets, crate::motion::MotionResources)> {
-        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../.local/horizon-client")
-                    .join(horizon_core::VANILLA_VERSION)
-            });
-        if !root.join("movement-properties.nbt").exists() {
-            return None;
-        }
-        let assets = crate::assets::Assets::load(&root).ok()?;
-        let resources = crate::motion::MotionResources::load(&root, &assets).ok()?;
-        Some((assets, resources))
-    }
-
-    /// A body at scale 0.1 with a permanent +0.4 on its step height, such as
-    /// a command or a datapack gives.
-    fn small_body(resources: &crate::motion::MotionResources) -> crate::motion::PlayerMotion {
-        use horizon_world::attributes::{Modifier, Operation};
-        let mut m = crate::motion::PlayerMotion::new(resources, horizon_core::geometry::Vec3::ZERO)
-            .expect("a body");
-        let key = m.attributes.key("minecraft:scale").unwrap();
-        let handle = m.attributes.get_instance(Some(key)).unwrap().unwrap();
-        m.attributes
-            .edit(&handle, |a, o| a.set_base_value(0.1, o))
-            .unwrap();
-        let key = m.attributes.key("minecraft:step_height").unwrap();
-        let handle = m.attributes.get_instance(Some(key)).unwrap().unwrap();
-        let step = Modifier::new("test:step", 0.4, Operation::AddValue).unwrap();
-        m.attributes
-            .edit(&handle, |a, o| a.add_permanent(step, o))
-            .unwrap();
-        m
-    }
-
-    #[test]
-    fn a_new_body_takes_the_scale_of_the_old_one() {
-        // #3684: ServerPlayer.restoreFrom copies the base values to the body
-        // that follows a death (assignBaseValues) and, for the same player in
-        // another level, the permanent modifiers too (assignPermanentModifiers).
-        // The body Horizon made on a respawn or a level change started from
-        // the defaults: a player at /attribute scale 0.1 was 1.0 again.
-        let Some((_assets, resources)) = resources() else {
-            eprintln!("skipped: prepared resources unavailable");
-            return;
-        };
-        let next = |g: &Guest| {
-            let mut m =
-                crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO)
-                    .expect("a body");
-            m.apply_saved_attributes(g.carried_attributes.as_ref())
-                .unwrap();
-            m
-        };
-        for (restore_all, step) in [(false, 0.6), (true, 1.0)] {
-            let mut g = guest();
-            g.motion = Some(Box::new(small_body(&resources)));
-            g.new_body(restore_all);
-            assert!(g.motion.is_none());
-            let mut m = next(&g);
-            assert_eq!(m.attribute("minecraft:scale").unwrap(), 0.1);
-            assert!((m.attribute("minecraft:step_height").unwrap() - step).abs() < 1e-9);
-            // The tick that follows rebuilds the box at that scale.
-            m.refresh_attributes().unwrap();
-            assert_eq!(m.dimensions.width, 0.6 * 0.1);
-            assert_eq!(m.dimensions.height, 1.8 * 0.1);
-        }
-        // No body before: nothing to hand over.
-        let mut g = guest();
-        g.new_body(true);
-        assert!(g.carried_attributes.is_none());
-    }
-
-    #[test]
-    fn a_player_between_two_bodies_saves_the_attributes_the_next_one_takes() {
-        // #3684: logging out after a respawn, before the new body has ticked,
-        // must not write the file's older list over the scale.
-        let Some((_assets, resources)) = resources() else {
-            eprintln!("skipped: prepared resources unavailable");
-            return;
-        };
-        let mut g = guest();
-        g.motion = Some(Box::new(small_body(&resources)));
-        g.new_body(false);
-        let mut level = Level::default();
-        store(&g, &mut level, None);
-        let tag = level.player_tag();
-        let mut read = Level::default();
-        read.read_player(&tag);
-        read.player_extra = Some(tag);
-        let mut back =
-            crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO)
-                .expect("a body");
-        back.apply_saved_attributes(read.player_extra.as_ref().and_then(|t| t.get("attributes")))
-            .unwrap();
-        assert_eq!(back.attribute("minecraft:scale").unwrap(), 0.1);
-    }
-
-    #[test]
-    fn a_saved_air_comes_back() {
-        // A player saved underwater (#1321): the file keeps the remaining air
-        // (Entity.saveWithoutId's Air), and the body that comes back breathes
-        // on it instead of starting with a full supply.
-        let Some((_assets, resources)) = resources() else {
-            eprintln!("skipped the air round trip: prepared resources unavailable");
-            return;
-        };
-        let mut g = guest();
-        let mut motion =
-            crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO)
-                .expect("a body");
-        motion.air = 99;
-        g.motion = Some(Box::new(motion));
-        let mut level = Level::default();
-        store(&g, &mut level, None);
-        let tag = level.player_tag();
-        let mut read = Level::default();
-        read.read_player(&tag);
-        read.player_extra = Some(tag);
-        let mut back = guest();
-        apply(&mut back, &read);
-        assert_eq!(back.loaded_body.expect("a body").air, 99);
-    }
-
-    #[test]
-    fn a_saved_root_vehicle_comes_back() {
-        // A player saved riding a horse (#1474): the file holds the vehicle
-        // (ServerPlayer.saveParentVehicle's RootVehicle {Attach, Entity}),
-        // and the next login spawns it and rides it again.
-        let vehicle = [1, 2, 3, 4];
-        let horse = Tag::compound([
-            ("id", Tag::String("minecraft:horse".into())),
-            ("UUID", Tag::IntArray(vehicle.to_vec())),
-        ]);
-        let root = Tag::compound([
-            ("Attach", Tag::IntArray(vehicle.to_vec())),
-            ("Entity", horse),
-        ]);
-        let g = guest();
-        let mut level = Level::default();
-        store(&g, &mut level, Some(root.clone()));
-        let tag = level.player_tag();
-        assert_eq!(tag.get("RootVehicle"), Some(&root));
-        let mut read = Level::default();
-        read.read_player(&tag);
-        read.player_extra = Some(tag);
-        let mut back = guest();
-        apply(&mut back, &read);
-        assert_eq!(back.saved_vehicle, Some(vehicle));
-        // Saved again before the horse is back, the file keeps it whole.
-        let mut again = Level::default();
-        store(&back, &mut again, None);
-        assert_eq!(again.player_tag().get("RootVehicle"), Some(&root));
-    }
-
-    fn abilities(g: &Guest) -> (i8, f32) {
-        match g.abilities() {
-            horizon_protocol::packets::play::Clientbound::PlayerAbilities(p) => {
-                (p.flags, p.flying_speed)
-            }
-            other => panic!("not the abilities: {other:?}"),
-        }
-    }
-
-    /// A flying speed a mod set goes out in every abilities packet (a game
-    /// mode change's, a respawn's), is saved as vanilla's `abilities.flySpeed`
-    /// and comes back when the player does; a file without one is vanilla's 0.05.
-    #[test]
-    fn a_set_flying_speed_is_sent_kept_and_saved() {
-        let dir = world("fly-speed");
-        let mut g = guest();
-        assert_eq!(abilities(&g).1, 0.05);
-        g.flying_speed = 2.5;
-        g.game_mode = 1;
-        assert_eq!(abilities(&g), (1 | 4 | 8, 2.5));
-        g.game_mode = 0;
-        assert_eq!(abilities(&g), (0, 2.5));
-        save(&g, &dir);
-        let tag = read_dat(&path(&dir, g.uuid)).unwrap();
-        let saved = tag.get("abilities").and_then(|a| a.get("flySpeed"));
-        assert_eq!(saved, Some(&Tag::Float(2.5f32.to_bits())));
-        let mut back = guest();
-        assert!(load(&mut back, &dir));
-        assert_eq!(back.flying_speed, 2.5);
-        // A vanilla file's own speed is read, and one without is 0.05.
-        let mut level = Level::default();
-        level.read_player(&Tag::compound([(
-            "abilities",
-            Tag::compound([("flySpeed", Tag::Float(0.1f32.to_bits()))]),
-        )]));
-        let mut other = guest();
-        apply(&mut other, &level);
-        assert_eq!(other.flying_speed, 0.1);
-        level.read_player(&Tag::compound([(
-            "abilities",
-            Tag::Compound(Default::default()),
-        )]));
-        apply(&mut other, &level);
-        assert_eq!(other.flying_speed, 0.05);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_world_without_singleplayer_uuid_gives_the_owner_a_new_player_not_anothers() {
-        // A world from a vanilla server: no `singleplayer_uuid`, and the players' files are other
-        // people's. The owner has none: vanilla starts them new (PlayerList.loadPlayerData).
-        let owner = horizon_protocol::crypto::offline_uuid("Owner");
-        let friend = horizon_protocol::crypto::offline_uuid("Friend");
-        let dir = world("server-world");
-        save(&holding(friend, "minecraft:netherite_ingot", 9), &dir);
-        let mut level = Level::default();
-        level.write(&dir).unwrap();
-        let _ = std::fs::remove_file(dir.join("level.dat_old"));
-        let mut tag = read_dat(&dir.join("level.dat")).unwrap();
-        if let Some(Tag::Compound(data)) = tag.get_mut("Data") {
-            data.remove(&"singleplayer_uuid".into());
-        }
-        write_dat(&dir.join("level.dat"), tag).unwrap();
-        let read = Level::read(&dir).unwrap();
-        let mut g = holding(owner, "minecraft:dirt", 1);
-        g.inventory[0] = None;
-        let known = load_owner(&mut g, &dir, Some(&read));
-        assert!(!known, "the owner has not been here before");
-        assert_eq!(first_item(&g), None, "no inventory of the friend's");
-        // The owner's save names the owner, and leaves the friend's file alone.
-        let before = std::fs::read(path(&dir, friend)).unwrap();
-        let mut level = read;
-        save_owner(&g, &mut level, &dir);
-        assert_eq!(level.player_uuid, Some(uuid_ints(owner)));
-        assert_eq!(std::fs::read(path(&dir, friend)).unwrap(), before);
-        assert!(exists(&dir, owner));
-    }
-
-    #[test]
-    fn a_downloaded_realms_world_finds_the_accounts_player_file() {
-        // `FileDownload.untarGzipArchive` drops `singleplayer_uuid`; the Realm's player
-        // file is named by the account's UUID (the Realm authenticated them). The owner
-        // loads it instead of starting a new player.
-        let account = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
-        let dir = world("download");
-        save(&holding(account, "minecraft:diamond", 5), &dir);
-        let mut level = Level::default();
-        level.write_without_player(&dir).unwrap();
-        let mut tag = read_dat(&dir.join("level.dat")).unwrap();
-        if let Some(Tag::Compound(data)) = tag.get_mut("Data") {
-            data.remove(&"singleplayer_uuid".into());
-        }
-        write_dat(&dir.join("level.dat"), tag).unwrap();
-        let read = Level::read(&dir).unwrap();
-        assert_eq!(read.player_uuid, None);
-        let mut g = guest();
-        g.uuid = account;
-        assert!(load_owner(&mut g, &dir, Some(&read)));
-        assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

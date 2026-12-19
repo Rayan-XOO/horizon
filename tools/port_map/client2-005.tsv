@@ -4,13 +4,13 @@ TrimMaterialProperty.get	port	crates/horizon-assets/src/item_model.rs::Resolve::
 OitPipelineSet.getPipeline	port	crates/horizon-client-render/src/gfx/oit.rs::Oit::terrain	the terrain's pipeline for a stage; flat draws take Oit::flat and each feature kind its stage entry in oit_features::Features
 OitPipelineSet.Builder.composeModifiers	inline	crates/horizon-client-render/src/gfx/oit_features.rs::Features::new	a kind's modifier is a field of its Kind (cull face, depth bias) applied when its three stage pipelines are made, not a chain of consumers
 OitPipelineSet.Builder.build	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::new	the three stage pipelines for the terrain, the flat draws and the clouds, plus the cull and composite and the feature kinds
-OitRenderPassProvider.createRenderPass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run	one pass per stage, over the world's depth read only, with that stage's targets and bind group
-OitRenderPassProvider.createDepthBoundsPass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run	DepthBounds arm: the bounds target cleared to -MAX as the colour, the world depth read only
-OitRenderPassProvider.createTransmittancePass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run	Transmittance arm: the two coefficient targets cleared, the bounds texture bound as the sampler
-OitRenderPassProvider.createAccumulatePass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run	Accumulate arm: the accumulation target cleared to transparent, the world depth read only
+OitRenderPassProvider.createRenderPass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run_stages	one pass per stage, over the world's depth read only, with that stage's targets and bind group
+OitRenderPassProvider.createDepthBoundsPass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run_stages	DepthBounds arm: the bounds target cleared to -MAX as the colour, the world depth read only
+OitRenderPassProvider.createTransmittancePass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run_stages	Transmittance arm: the two coefficient targets cleared, the bounds texture bound as the sampler
+OitRenderPassProvider.createAccumulatePass	inline	crates/horizon-client-render/src/gfx/oit.rs::Oit::run_stages	Accumulate arm: the accumulation target cleared to transparent, the world depth read only
 PreparedRenderType.drawFromBufferOit	inline	crates/horizon-client-render/src/gfx.rs::Renderer::draw_frame	the draw closure runs once per stage: flat draws take oit.flat, the rest oit.terrain
 PreparedRenderType.draw	inline	crates/horizon-client-render/src/gfx.rs::Renderer::draw_frame	gap: minor: the indexed draw runs in the gfx/ pass modules that draw_frame calls; RenderSetup scissor not seen
-RenderSetup.toString	skip:debug		
+RenderSetup.toString	skip:debug
 RenderSetup.prepareTextures	inline	crates/horizon-client-render/src/gfx.rs::Renderer::draw_frame	overlay and lightmap samplers are bound per pass in gfx/
 RenderSetup.RenderSetupBuilder.withTexture	skip:java		builder
 RenderSetup.RenderSetupBuilder.setOutline	skip:java		builder setter; outline behaviour is in gfx/entity_outline.rs
@@ -18,7 +18,7 @@ RenderSetup.RenderSetupBuilder.createRenderSetup	skip:java		builder
 RenderType.calculateHasBlending	skip:other		blend flag from the pipeline colour targets; Horizon picks blend per pipeline in gfx.rs
 RenderType.prepare	inline	crates/horizon-client-render/src/gfx.rs::Renderer::draw_frame	gap: minor: texture and overlay/lightmap binding folded into the frame passes
 RenderType.writeDynamicTransforms	inline	crates/horizon-client-render/src/gfx.rs::Renderer::draw_frame	gap: minor: no per-render-type layering offset found (only perspective layering scale)
-RenderTypes.createMovingBlockSetup	inline	crates/horizon-client/src/game/moving_pistons.rs::Game::moving_piston_geometry	block atlas and lightmap for moving blocks; gap: minor: crumbling and outline flags not checked here
+RenderTypes.createMovingBlockSetup	inline	crates/horizon-client/src/game/blocks/moving_pistons.rs::Game::moving_piston_geometry	block atlas and lightmap for moving blocks; gap: minor: crumbling and outline flags not checked here
 RenderTypes.breezeWind	inline	crates/horizon-client/src/mobs/render.rs::layers	the breeze's wind layer scrolls by 0.02 of the texture a tick (scroll_offset, scroll_u)
 BannerSpecialRenderer.submit	port	crates/horizon-client/src/item_render/special.rs::submit	Banner arm: flag, base and up to 16 pattern layers
 BannerSpecialRenderer.Unbaked.bake	inline	crates/horizon-client/src/item_render/special.rs::load_parts	models are baked once from entity-models.json
@@ -62,7 +62,7 @@ GlyphRenderState.buildVertices	skip:ui		GUI draw-queue geometry; Horizon draws i
 GuiItemRenderState.calculateOversizedItemBounds	skip:ui		GUI draw-queue geometry; Horizon draws its own HUD
 GuiItemRenderState.calculateBounds	skip:ui		GUI draw-queue geometry; Horizon draws its own HUD
 GuiRenderState.nextStratum	skip:ui		GUI draw-queue ordering
-GuiRenderState.blurBeforeThisStratum	port	crates/horizon-client/src/game.rs::Game::hud_layers	blur_at marks the vertices drawn before the blur (game.rs hud batch)
+GuiRenderState.blurBeforeThisStratum	port	crates/horizon-client/src/game/interface/hud.rs::Game::hud_layers	blur_at marks the vertices drawn before the blur (game.rs hud batch)
 GuiRenderState.up	skip:ui		GUI draw-queue ordering
 GuiRenderState.addItem	skip:ui		GUI draw-queue ordering
 GuiRenderState.addText	skip:ui		GUI draw-queue ordering
@@ -103,7 +103,7 @@ AbstractTexture.getTexture	skip:java		accessor
 AbstractTexture.getTextureView	skip:java		accessor
 CubeMapTexture.loadContents	port	crates/horizon-client-render/src/gfx/panorama.rs::Faces::try_load	six faces read, flipped and stacked
 CubeMapTexture.doLoad	port	crates/horizon-client-render/src/gfx/panorama.rs::Panorama::new	cube texture creation and upload
-DynamicAtlasTree.insertInner	skip:other		dynamic atlas packing; Horizon uses texture-array layers, not a rectangle packer
+DynamicAtlasTree.insertInner	port	crates/horizon-client-render/src/font/pages.rs::DynamicAtlasTree::insert_inner	first-fit splits and the one-pixel separator on shader-visible font pages
 DynamicTexture.createTexture	skip:other		GPU texture creation for CPU pixels; Horizon has no DynamicTexture class
 DynamicTexture.upload	port	crates/horizon-client-render/src/gfx.rs::Renderer::update_lightmap	gap: minor: only the lightmap upload goes through here
 DynamicTexture.dumpContents	skip:debug		dump debug action
@@ -124,7 +124,7 @@ SpriteContents.createAnimatedTexture	port	crates/horizon-client-render/src/sprit
 SpriteContents.createAnimationState	inline	crates/horizon-client-render/src/sprites.rs::Sprites::finish	animation frames laid out per layer
 SpriteContents.getAdditionalMetadata	skip:java		generic metadata lookup
 SpriteContents.close	skip:java		image release; Rust drop
-SpriteContents.toString	skip:debug		
+SpriteContents.toString	skip:debug
 SpriteContents.isTransparent	inline	crates/horizon-client-render/src/sprites.rs::Sprites::region_opaque	gap: minor: single-texel alpha query is not kept; region_opaque tests alpha 255 over a UV box
 SpriteContents.uploadFirstFrame	inline	crates/horizon-client-render/src/sprites.rs::Sprites::finish	first frame copied into the layer pixels
 SpriteContents.AnimatedTexture.createAnimationState	inline	crates/horizon-client-render/src/sprites.rs::Sprites::finish	animation frames laid out per layer
@@ -142,4 +142,4 @@ Stitcher.addToStorage	inline	crates/horizon-client/src/item_render/glint_atlas.r
 Stitcher.expand	inline	crates/horizon-client/src/item_render/glint_atlas.rs::stitch	power-of-two GUI item-atlas expansion
 Stitcher.Region.add	port	crates/horizon-client/src/item_render/glint_atlas.rs::Region::add	first-fit region splitting, no rotation
 Stitcher.Region.walk	inline	crates/horizon-client/src/item_render/glint_atlas.rs::Region::gather	gathers GUI glint atlas rectangles
-Stitcher.Region.toString	skip:debug		
+Stitcher.Region.toString	skip:debug

@@ -57,6 +57,13 @@ def scenarios():
         add(f'{species}_alone', 200, [
             f'mob minecraft:{species} 0.5 -60 0.5 90 {seed * 7 + 1} persistent',
         ])
+    # Spider.registerGoals avoids an armadillo only while it isn't scared (Armadillo.isScared: any state
+    # but idle). The armadillo, without AI, keeps its state.
+    for i, state in enumerate(['idle', 'rolling', 'scared', 'unrolling']):
+        add(f'spider_armadillo_{state}', 100, [
+            'mob minecraft:spider 0.5 -60 0.5 0 371 persistent',
+            f'mob minecraft:armadillo 3.5 -60 0.5 270 {372 + i} persistent noai state={state}',
+        ])
     # A zombie holding a spear (Mob.isWithinMeleeAttackRange): the spear's attack_range times its
     # mob_factor, 0.5 to 2.25, instead of the default reach; a player too close is out of range.
     add('zombie_spear_player', 200, ['player 6.5 -60 0.5',
@@ -73,6 +80,15 @@ def scenarios():
     add('vindicator_spear_close', 120, ['player 1.0 -60 0.5',
                                         'mob minecraft:vindicator 0.5 -60 0.5 270 364 persistent hand=stone_spear*1'],
         'time=18000')
+    # A pillager's crossbow may sit in either hand (`ProjectileUtil.getWeaponHoldingHand`):
+    # the off hand is the weapon hand when the main hand holds something else, and the
+    # main hand wins when both hold crossbows.
+    add('pillager_offhand_crossbow_player', 300, ['player 6.5 -60 0.5',
+                                                  'mob minecraft:pillager 0.5 -60 0.5 0 391 persistent hand=iron_sword*1 offhand=crossbow*1'])
+    add('pillager_both_hands_crossbow_player', 300, ['player 6.5 -60 0.5',
+                                                     'mob minecraft:pillager 0.5 -60 0.5 0 392 persistent hand=crossbow*1 offhand=crossbow*1'])
+    add('pillager_main_crossbow_player', 300, ['player 6.5 -60 0.5',
+                                               'mob minecraft:pillager 0.5 -60 0.5 0 393 persistent hand=crossbow*1'])
     # Drowned in a pool with the player on the shore and in the water.
     add('drowned_pool', 200, ['fill -6 -64 -6 6 -61 6 minecraft:water',
                               'player 9.5 -60 0.5',
@@ -80,6 +96,32 @@ def scenarios():
     add('drowned_pool_swimmer', 200, ['fill -6 -64 -6 6 -61 6 minecraft:water',
                                       'player 3.5 -62 0.5',
                                       'mob minecraft:drowned -3.5 -63 0.5 0 22 persistent'])
+    # Drowned.okTarget by day reads the target's box touching water, not its feet block: a drowned
+    # already swimming in the pool targets a shore player whose feet block is dry grass but whose
+    # box reaches the neighbouring water column (filled to feet level); a player whose box stays
+    # clear of that column is refused, and a player hovering
+    # over a shallow layer (water[level=7]) whose top never reaches its deflated box bottom is
+    # refused too. (A drowned on land would first roll DrownedGoToWaterGoal's random water search,
+    # whose per-tick hit or miss desynchronises the streams before okTarget is ever read.)
+    # Fixed-time dimensions (isBrightOutside) have no harness option: both oracles build one flat
+    # overworld level per run. The touch and surface scenarios stop early: past them the probe's
+    # shore-climb movement (tick 70) and its empty-scan draw count (tick 32) diverge for reasons
+    # outside these predicates, while the refusal itself is decided by the first scans. A glass
+    # block fills the player's feet cell in the shore pair: without it the oracle's water, filled
+    # to feet level, flows west into that cell during setup (the probe does not tick fluids) and
+    # the supposedly dry player is in water on the vanilla side only.
+    add('drowned_shore_touch', 60, ['fill 1 -64 -6 6 -60 6 minecraft:water',
+                                    'block 0 -60 0 minecraft:glass',
+                                    'player 0.9 -60 0.5',
+                                    'mob minecraft:drowned 3.5 -62 0.5 0 501 persistent'])
+    add('drowned_shore_miss', 200, ['fill 1 -64 -6 6 -60 6 minecraft:water',
+                                    'block 0 -60 0 minecraft:glass',
+                                    'player 0.69 -60 0.5',
+                                    'mob minecraft:drowned 3.5 -62 0.5 0 502 persistent'])
+    add('drowned_surface_miss', 30, ['fill 1 -64 -6 6 -62 6 minecraft:water',
+                                     'fill 1 -61 -6 6 -61 6 minecraft:water[level=7]',
+                                     'player 0.9 -59.5 0.5',
+                                     'mob minecraft:drowned 3.5 -63 0.5 0 503 persistent'])
     # Night: undead do not burn, monsters seek darkness.
     add('zombie_night', 200, ['player 10.5 -60 0.5', 'mob minecraft:zombie 0.5 -60 0.5 0 31 persistent'], 'time=18000')
     add('skeleton_day_burn', 120, ['mob minecraft:skeleton 0.5 -60 0.5 0 32 persistent'])
@@ -127,7 +169,7 @@ def scenarios():
     # An enderman in the rain teleports away again and again (LivingEntity.randomTeleport): it lands
     # on the first #entities_can_teleport_to block below the spot, at the spot's own height less the
     # blocks it went down, never into a liquid, and not onto or into #enderman_does_not_teleport_to.
-    # The open field stops before a teleport lands past the probe's loaded 9x9 chunks.
+    # The open field stops before a teleport lands past the probe's loaded 13x13 chunks.
     add('enderman_rain_teleports', 46, ['mob minecraft:enderman 0.5 -60 0.5 0 351 persistent'], 'rain')
     add('enderman_rain_dangers', 300, [
         'fill -32 -61 -32 -1 -61 32 minecraft:magma_block',
@@ -137,6 +179,8 @@ def scenarios():
         'mob minecraft:enderman 0.5 -60 0.5 0 352 persistent',
     ], 'rain')
     # Not onto ground that holds water (Enderman.canRandomlyTeleportTo): a floor of waterlogged slabs.
+    # LandRandomPos still accepts the walkable space above those slabs: their
+    # own path type is BLOCKED, not WATER, so they do not contribute WATER_BORDER.
     add('enderman_rain_waterlogged', 190, [
         'fill -32 -61 -32 32 -61 32 minecraft:oak_slab[type=top,waterlogged=true]',
         'fill -3 -61 -3 3 -61 3 minecraft:stone',
@@ -181,6 +225,11 @@ def scenarios():
     add('warden_alone', 400, ['mob minecraft:warden 0.5 -60 0.5 0 61 digcooldown'])
     add('warden_player', 565, ['player 5.5 -60 0.5', 'mob minecraft:warden 0.5 -60 0.5 0 62 digcooldown'])
     add('warden_player_far', 600, ['player 14.5 -60 3.5', 'mob minecraft:warden 0.5 -60 0.5 90 63 digcooldown'])
+    # Warden.createNavigation: its PathFinder costs a step by distanceToXZ. Between the warden and the
+    # player a one-block-wide staircase (up two steps, then a two-block drop): over it costs 5 for the
+    # warden and 7.06 with the 3D cost, while going round it costs 6.41: only the warden goes over.
+    add('warden_player_staircase', 400, ['block 1 -60 0 minecraft:stone', 'fill 2 -60 0 2 -59 0 minecraft:stone',
+                                         'player 5.5 -60 0.5', 'mob minecraft:warden 0.5 -60 0.5 0 69 digcooldown'])
     add('warden_creative', 300, ['player 4.5 -60 0.5 creative', 'mob minecraft:warden 0.5 -60 0.5 0 64 digcooldown'])
     add('warden_persistent', 400, ['player 7.5 -60 0.5', 'mob minecraft:warden 0.5 -60 0.5 0 65 persistent digcooldown'])
     add('warden_emerging', 300, ['player 6.5 -60 0.5', 'mob minecraft:warden 0.5 -60 0.5 0 66 emerge'])
@@ -245,6 +294,14 @@ def scenarios():
     add('heart_hurt', 260, TRUNK + ['heart 3 -59 3 minecraft:creaking_heart[axis=y,creaking_heart_state=awake,natural=true]', 'player 0.5 -60 -6.5',
                             'hurt 60 0', 'hurt 64 0', 'hurt 200 0'], 'time=18000 spawning')
     add('heart_far', 120, TRUNK + ['heart 3 -59 3 minecraft:creaking_heart[axis=y,creaking_heart_state=awake,natural=true]', 'player 40.5 -60 0.5'], 'time=18000 spawning')
+    # Creaking.HomeNodeEvaluator: nodes more than 32 blocks from the heart are blocked. The player stands in
+    # a fenced pen whose only way in (z = 35) is past that line, its back to the heart: the creaking's path
+    # ends behind the pen instead of going round to the mouth.
+    add('heart_pen_beyond_home', 400, TRUNK + ['heart 3 -59 3 minecraft:creaking_heart[axis=y,creaking_heart_state=awake,natural=true]',
+                                               'fill 1 -60 26 5 -60 26 minecraft:oak_fence',
+                                               'fill 1 -60 27 1 -60 35 minecraft:oak_fence',
+                                               'fill 5 -60 27 5 -60 35 minecraft:oak_fence',
+                                               'player 3.5 -60 28.5'], 'time=18000 spawning')
     # Llamas and trader llamas: strolling, looking at the player, a baby following its parent and a
     # llama hunting a wolf (LlamaAttackWolfGoal) and spitting at it.
     for species, seed in [('llama', 61), ('trader_llama', 62)]:
@@ -296,6 +353,11 @@ def scenarios():
                                'mob minecraft:wandering_trader 0.5 -60 0.5 0 104 persistent',
                                'mob minecraft:trader_llama 3.5 -60 1.5 0 105 persistent leashto=0 strength=2',
                                'mob minecraft:trader_llama 3.5 -60 -1.5 0 106 persistent leashto=0 strength=4'])
+    # The wandering trader's UseItemGoal: by night it drinks a potion of invisibility, by day an invisible one
+    # drinks milk; seven gulps of WanderingTrader.getConsumeSound at half volume as the drink is used
+    # (Consumable.emitParticlesAndSounds), then the finish sound.
+    add('wandering_trader_night_potion', 80, ['mob minecraft:wandering_trader 0.5 -60 0.5 0 107 persistent'], 'time=18000')
+    add('wandering_trader_day_milk', 80, ['mob minecraft:wandering_trader 0.5 -60 0.5 0 108 persistent effect=invisibility:0'])
     # Death must detach immediately and drop exactly one lead throughout the corpse animation.
     add('leash_death_trader_llama', 10, [
         'player 14.5 -60 0.5',
@@ -536,6 +598,25 @@ def scenarios():
     add('villager_golem_panic', 100, ['fill -2 -60 -3 4 -60 4 minecraft:oak_fence', 'fill -1 -60 -2 3 -60 3 minecraft:air',
                                       'player 14.5 -60 0.5'] + golem_callers[:3]
         + ['mob minecraft:zombie 6.5 -60 0.5 90 86 persistent noai'], 'time=18000')
+    # Resting bats hanging over every column the gossip summon can draw
+    # (each caller's start plus/minus 8, plus their wandering room): a
+    # candidate's 1.4-wide box strictly overlaps a bat's 0.5-wide box only
+    # in the bat's
+    # own column, and a bat is there for every candidate, so vanilla
+    # discards all ten attempts and no golem appears
+    # (IronGolem.checkSpawnObstruction's isUnobstructed; a bat is a
+    # LivingEntity, so it blocks building). The bats sit at y=-57.9, pinned
+    # there by Bat.tick while resting: their boxes meet the candidate's top
+    # (feet -60, height 2.7) but clear a villager's head (height 1.95) by
+    # 0.15, and a resting NoAI bat never wakes (customServerAiStep is
+    # AI-only), moves, pushes or is pushed (Bat.isPushable is false and its
+    # pushEntities is empty), so the callers never contact a blocker. Ground
+    # blockers instead put the callers in push contact with the pen, whose
+    # last-ulp float divergence (dense cows, then sparse cows) failed the
+    # scenario before the summon under test.
+    bats = [f'mob minecraft:bat {x + 0.5} -57.9 {z + 0.5} 0 {1000 + i} persistent noai'
+            for i, (x, z) in enumerate((x, z) for x in range(-11, 14) for z in range(-13, 14))]
+    add('villager_golem_blocked', 200, ['player 14.5 -60 0.5'] + golem_callers + bats, 'time=100')
     # Mob.checkDespawn removes disallowed types before persistence/NoAI checks.
     # Keep the non-Peaceful controls and the allowed hostile/neutral exceptions.
     for difficulty in range(4):
@@ -552,6 +633,40 @@ def scenarios():
             'player 6.5 -60 0.5',
             f'mob minecraft:{species} 0.5 -60 0.5 0 1 persistent noai',
         ], 'difficulty=0 time=18000')
+    # A hurt polar bear chases the player onto a step of sand (#22120, #22173). PolarBearMeleeAttackGoal
+    # rears it up close to the player, but only the client runs the stand animation (PolarBear.tick), so
+    # the server's bear keeps its resting eye height and looks at the player from there. One snow layer
+    # on the step has no collision (SnowLayerBlock.getCollisionShape: layers - 1). With snow layers on
+    # the ground beside a one-block pillar, the bear stays below: PathNavigation.getGroundY reads the
+    # floor of the column at the corner its 1.4-wide body aims at, the snow, so MoveControl never jumps.
+    BEAR = ['player 5.5 -59 0.5', 'hurt 10 0']
+    add('polar_bear_step', 200, ['fill 3 -60 -2 7 -60 2 minecraft:sand',
+                                 'mob minecraft:polar_bear 0.5 -60 0.5 270 187 persistent'] + BEAR)
+    add('polar_bear_step_snow', 200, ['fill 3 -60 -2 7 -60 2 minecraft:sand', 'fill 3 -59 -2 7 -59 2 minecraft:snow',
+                                      'mob minecraft:polar_bear 0.5 -60 0.5 270 188 persistent'] + BEAR)
+    add('polar_bear_pillar_snow_ground', 200, ['fill -8 -60 -8 12 -60 8 minecraft:snow', 'block 5 -60 0 minecraft:sand',
+                                               'block 5 -59 0 minecraft:snow',
+                                               'mob minecraft:polar_bear 0.5 -60 0.5 270 321 persistent'] + BEAR)
+
+    # Warden.hurtServer: a direct player hit beyond five blocks bypasses the
+    # roar. A second hit during the damage cooldown still increases anger.
+    add('warden_hurt_far', 15, ['player 14.5 -60 3.5', 'mob minecraft:warden 0.5 -60 0.5 90 63 digcooldown',
+                                'hurt 3 0', 'hurt 4 0'])
+
+    # SwellGoal stops the chase on tick 46. A nearby block change before
+    # that tick can re-path immediately, or wait behind a previous update.
+    for name, earlier in [
+        ('immediate', []),
+        ('cooldown', ['at 40 block 4 -60 -1 minecraft:stone']),
+        ('boundary', ['at 26 block 4 -60 -1 minecraft:stone']),
+        ('same_tick', ['at 46 block 4 -60 -1 minecraft:stone']),
+    ]:
+        add(f'creeper_repath_{name}', 65, [
+            'player 6.5 -60 0.5',
+            'mob minecraft:creeper 0.5 -60 0.5 0 3 persistent',
+            *earlier,
+            'at 46 block 5 -60 1 minecraft:stone',
+        ])
 
     return s
 
@@ -595,6 +710,10 @@ def parse(path):
         head, *fields = line.split('\t')
         parts = head.split(' ', 2)
         t = int(parts[0])
+        if cur is result.get('heart_hurt') and parts[1] in ('entity', 'sound'):
+            cur.setdefault('ordered', {}).setdefault(t, []).append((parts[1], parts[2]))
+        if parts[1] == 'entity':
+            continue
         if parts[1] == 'sound':
             cur['sounds'].setdefault(t, []).append(parts[2])
             continue
@@ -819,7 +938,11 @@ def compare(vanilla, rust, fields=None, blame=None):
                 clean = False
                 break
         # Sounds, watched block changes, chest contents and hives: first differing tick.
-        for kind in ('sounds', 'blocks', 'chests', 'hives', 'leads'):
+        if name == 'heart_hurt' and not any(
+                ('entity', '66') in row for row in v.get('ordered', {}).values()):
+            report.append('heart_hurt: vanilla recorded no hurt event 66')
+            clean = False
+        for kind in ('ordered' if name == 'heart_hurt' else 'sounds', 'blocks', 'chests', 'hives', 'leads'):
             va, ra = v.get(kind, {}), r.get(kind, {})
             for t in sorted(set(va) | set(ra)):
                 if va.get(t, []) != ra.get(t, []):

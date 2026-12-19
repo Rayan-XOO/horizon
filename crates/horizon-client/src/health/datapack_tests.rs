@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-#[ignore = "requires prepared vanilla resources"]
+#[ignore = "daily"]
 fn datapack_damage_new_world_drops_a_removed_resource_root_definition() {
     use horizon_world::loot::PackOverlay;
     let prepared = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -44,7 +44,7 @@ fn datapack_damage_new_world_drops_a_removed_resource_root_definition() {
 }
 
 #[test]
-#[ignore = "requires prepared vanilla resources"]
+#[ignore = "daily"]
 fn datapack_damage_initial_snapshot_uses_the_prepared_worlds_features() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../.local/horizon-client")
@@ -56,7 +56,7 @@ fn datapack_damage_initial_snapshot_uses_the_prepared_worlds_features() {
     fs::create_dir_all(pack.join("data/demo/damage_type")).unwrap();
     fs::write(
         pack.join("pack.mcmeta"),
-        r#"{"pack":{"description":""},"features":{"enabled":["minecraft:trade_rebalance"]}}"#,
+        r#"{"pack":{"description":"test","pack_format":121},"features":{"enabled":["minecraft:trade_rebalance"]}}"#,
     )
     .unwrap();
     fs::write(
@@ -71,7 +71,11 @@ fn datapack_damage_initial_snapshot_uses_the_prepared_worlds_features() {
     .unwrap();
     let packs = crate::datapack::discover_with_features(&world, &root);
     let snapshot = |features: &[String]| {
-        let enabled = crate::datapack::enabled_ids(&world, &packs, features);
+        let enabled = crate::datapack::enabled_ids(
+            crate::save::data_pack_selection(&world).as_ref(),
+            &packs,
+            features,
+        );
         let selected: Vec<_> = enabled
             .iter()
             .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -80,7 +84,7 @@ fn datapack_damage_initial_snapshot_uses_the_prepared_worlds_features() {
         let files: Vec<_> = store.files.into_iter().collect();
         horizon_world::damage_source::Catalog::load(
             &root,
-            &horizon_world::loot::PackOverlay { files: &files },
+            &horizon_world::loot::PackOverlay::new(&files),
         )
         .unwrap()
     };
@@ -96,7 +100,7 @@ fn datapack_damage_initial_snapshot_uses_the_prepared_worlds_features() {
 
 /// Ordinary player hurt, using a custom source and a frozen-registry tag reload.
 #[test]
-#[ignore = "requires prepared vanilla resources"]
+#[ignore = "daily"]
 fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
     use horizon_world::loot::PackOverlay;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -111,7 +115,7 @@ fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
     ];
     let open = resources
         .health
-        .with_packs(&root, &PackOverlay { files: &files }, false)
+        .with_packs(&root, &PackOverlay::new(&files), false)
         .unwrap();
     let id = open.damage.id("demo:heated_air").unwrap();
     let player = || {
@@ -125,14 +129,23 @@ fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
         p
     };
     let rules = HealthRules::default();
+    let mut test_level = TestLevel::new(0);
     let mut armored = player();
-    assert!(armored.hurt(&open, rules, id, 4.0).unwrap());
+    assert!(
+        armored
+            .hurt(&mut test_level.level(), &open, rules, id, 4.0)
+            .unwrap()
+    );
     assert_eq!(armored.health.health(), 16.0);
     assert_eq!(armored.health.food.exhaustion, 0.25);
     assert_eq!(armored.hurt_log.last().unwrap().source, "demo:heated_air");
     let mut resistant = player();
     resistant.status.fire_resistance = true;
-    assert!(!resistant.hurt(&open, rules, id, 4.0).unwrap());
+    assert!(
+        !resistant
+            .hurt(&mut test_level.level(), &open, rules, id, 4.0)
+            .unwrap()
+    );
     assert_eq!(resistant.health.health(), 20.0);
     let mut item_rules = crate::enchant::Enchantments::default();
     item_rules.bind_damage_catalog(&open.damage);
@@ -142,7 +155,11 @@ fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
     assert_eq!(reload.damage.id("demo:heated_air"), Some(id));
     let mut after = player();
     after.status.fire_resistance = true;
-    assert!(after.hurt(&reload, rules, id, 4.0).unwrap());
+    assert!(
+        after
+            .hurt(&mut test_level.level(), &reload, rules, id, 4.0)
+            .unwrap()
+    );
     assert!(
         after.health.health() > 16.0 && after.health.health() < 20.0,
         "the same source now encounters armor and ignores fire resistance"
@@ -152,5 +169,77 @@ fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
     assert!(
         open.damage.in_tag(id, "minecraft:is_fire"),
         "another snapshot remains unchanged"
+    );
+}
+
+/// A hit that borrows the victim's `StatusFlags` (its armor
+/// protection table, its effects) for the steps of the hit lands exactly as one that owns a copy: the same health,
+/// the same recorded hurt and the same flags afterwards, for a table that thins the damage, an empty one, a hit by a
+/// type the table does not name, and a victim with Resistance.
+#[test]
+#[ignore = "daily"]
+fn a_hit_borrowing_the_status_flags_lands_as_one_owning_them() {
+    use crate::health::OWN_STATUS;
+    use horizon_world::loot::PackOverlay;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client")
+        .join(horizon_core::VANILLA_VERSION);
+    let assets = crate::assets::Assets::load(&root).unwrap();
+    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
+    let health = resources
+        .health
+        .with_packs(&root, &PackOverlay::NONE, false)
+        .unwrap();
+    let generic = health.damage.id("minecraft:generic").unwrap();
+    let fall = health.damage.id("minecraft:fall").unwrap();
+    let rules = HealthRules::default();
+    // One fresh victim for each hit, so the invulnerability window of the one before cannot refuse the next.
+    let run = |own: bool, protection: &[(&str, f32)], resistance: Option<i32>, id| {
+        OWN_STATUS.set(own);
+        let result = {
+            [6.0, 3.0, 11.0].map(|amount| {
+                let mut p =
+                    PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+                p.entity_id = 9702;
+                p.status.protection = protection.iter().map(|&(t, v)| (t.to_owned(), v)).collect();
+                p.status.resistance = resistance;
+                let mut level = TestLevel::new(0);
+                let hurt = p
+                    .hurt(&mut level.level(), &health, rules, id, amount)
+                    .unwrap();
+                (
+                    hurt,
+                    p.health.health().to_bits(),
+                    p.hurt_log.last().map(|entry| entry.source.clone()),
+                    p.status.protection.clone(),
+                    p.status.resistance,
+                )
+            })
+        };
+        OWN_STATUS.set(false);
+        result
+    };
+    let table: &[(&str, f32)] = &[("minecraft:generic", 8.0), ("minecraft:fall", 4.0)];
+    for (protection, resistance, id) in [
+        (table, None, generic),
+        (table, Some(1), generic),
+        (&[][..], None, generic),
+        (table, Some(0), fall),
+        (&[("minecraft:fall", 4.0)][..], None, generic),
+    ] {
+        assert_eq!(
+            run(false, protection, resistance, id),
+            run(true, protection, resistance, id),
+            "protection {protection:?}, resistance {resistance:?}"
+        );
+    }
+    // The table does thin the damage (the test would pass for a table nothing reads otherwise).
+    let (thin, bare) = (
+        run(false, table, None, generic),
+        run(false, &[], None, generic),
+    );
+    assert!(
+        f32::from_bits(thin[0].1) > f32::from_bits(bare[0].1),
+        "a protection of 8 takes less than none"
     );
 }

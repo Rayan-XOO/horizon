@@ -6,7 +6,10 @@ use crate::{
     buf::{Codec, Reader, Writer},
     item::{Stack, Template},
 };
-use horizon_world::nbt::Tag;
+use horizon_core::nbt::Tag;
+
+mod update;
+pub use update::UpdateRecipes;
 
 /// `HolderSet<Item>` on the network: a tag by name, or item ids.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,11 +19,14 @@ pub enum HolderSet {
 }
 impl HolderSet {
     pub fn read(r: &mut Reader) -> Result<Self> {
-        let n = r.varint()? - 1;
-        if n == -1 {
+        let n = r.varint()?;
+        if n == 0 {
             return Ok(Self::Tag(r.string(32767)?));
         }
-        let n = usize::try_from(n).map_err(|_| crate::Error::new("negative holder set size"))?;
+        let n = usize::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(|| crate::Error::new("negative holder set size"))?;
         if n > r.remaining() {
             return Err(crate::Error::new("holder set larger than the packet"));
         }
@@ -37,6 +43,12 @@ impl HolderSet {
                 w.string(name);
             }
             Self::Items(ids) => {
+                // Written for an older client: its own item ids, without the items it lacks.
+                let ids: Vec<i32> = ids
+                    .iter()
+                    .map(|&id| crate::adapter::ids::item(id))
+                    .filter(|&id| id >= 0)
+                    .collect();
                 w.varint(ids.len() as i32 + 1);
                 ids.iter().for_each(|id| w.varint(*id));
             }
@@ -112,6 +124,58 @@ impl SlotDisplay {
         }
     }
 
+    /// Whether this shows an item `has` rejects: a recipe holding one cannot be written for a client that
+    /// lacks the item (a list of items, or a composite of displays, counts when none of its alternatives is
+    /// one the client has).
+    pub fn lacks_item(&self, has: &dyn Fn(i32) -> bool) -> bool {
+        match self {
+            Self::Empty | Self::AnyFuel | Self::Tag(HolderSet::Tag(_)) => false,
+            Self::Item(id) => !has(*id),
+            Self::ItemStack(stack) => !has(stack.item),
+            Self::Tag(HolderSet::Items(items)) => {
+                !items.is_empty() && !items.iter().any(|&i| has(i))
+            }
+            Self::WithAnyPotion(d) | Self::OnlyWithComponent(d, _) => d.lacks_item(has),
+            Self::Dyed { dye: a, target: b }
+            | Self::SmithingTrim {
+                base: a,
+                material: b,
+                ..
+            }
+            | Self::WithRemainder {
+                input: a,
+                remainder: b,
+            } => a.lacks_item(has) || b.lacks_item(has),
+            Self::Composite(list) => !list.is_empty() && list.iter().all(|d| d.lacks_item(has)),
+        }
+    }
+
+    /// Drops the alternatives of every composite that show an item `has` rejects, so the display can be
+    /// written for a client that lacks them ([`Self::lacks_item`] says whether anything is left to show).
+    pub fn retain_available(&mut self, has: &dyn Fn(i32) -> bool) {
+        match self {
+            Self::Composite(list) => {
+                list.retain(|d| !d.lacks_item(has));
+                list.iter_mut().for_each(|d| d.retain_available(has));
+            }
+            Self::WithAnyPotion(d) | Self::OnlyWithComponent(d, _) => d.retain_available(has),
+            Self::Dyed { dye: a, target: b }
+            | Self::SmithingTrim {
+                base: a,
+                material: b,
+                ..
+            }
+            | Self::WithRemainder {
+                input: a,
+                remainder: b,
+            } => {
+                a.retain_available(has);
+                b.retain_available(has);
+            }
+            _ => {}
+        }
+    }
+
     pub fn read(r: &mut Reader) -> Result<Self> {
         Self::read_at(r, 0)
     }
@@ -119,7 +183,14 @@ impl SlotDisplay {
         if depth > MAX_DEPTH {
             return Err(crate::Error::new("slot displays nest too deep"));
         }
-        let inner = |r: &mut Reader| Self::read_at(r, depth + 1).map(Box::new);
+        // Each boxed child is charged like a counted element before it is allocated:
+        // a composite of depth-bounded `Dyed` trees fits the compressed frame limit in
+        // far more boxes than the packet budget holds (the inline composite elements
+        // are charged by their `vec_for` instead, so they are not counted twice).
+        let inner = |r: &mut Reader| {
+            r.charge(size_of::<Self>())?;
+            Self::read_at(r, depth + 1).map(Box::new)
+        };
         Ok(match crate::adapter::ids::slot_display(r.varint()?) {
             0 => Self::Empty,
             1 => Self::AnyFuel,
@@ -169,7 +240,8 @@ impl SlotDisplay {
                             description: r.nbt()?,
                             decal: r.bool()?,
                         },
-                        id => TrimPattern::Id(id - 1),
+                        id if id > 0 => TrimPattern::Id(id - 1),
+                        _ => return Err(crate::Error::new("negative trim pattern holder")),
                     };
                     Self::SmithingTrim {
                         base,
@@ -184,8 +256,9 @@ impl SlotDisplay {
             },
             10 => {
                 let n = r.count(r.remaining())?;
-                let mut out = Vec::with_capacity(n.min(256));
+                let mut out = r.vec_for(n)?;
                 for _ in 0..n {
+                    Reader::grow_charged(&mut out, n);
                     out.push(Self::read_at(r, depth + 1)?);
                 }
                 Self::Composite(out)
@@ -217,60 +290,86 @@ impl SlotDisplay {
         }
         Ok(())
     }
+    /// Writes this display; for an older client (while ids are renumbered down) in its own display
+    /// ids, with the kinds it lacks shown as the display they wrap.
     pub fn write(&self, w: &mut Writer) {
+        use crate::adapter::ids;
+        // This display kind's id on the receiving side: -1 when it has no such kind.
+        let kind = ids::slot_display;
         match self {
-            Self::Empty => w.varint(0),
-            Self::AnyFuel => w.varint(1),
+            Self::Empty => w.varint(kind(0)),
+            Self::AnyFuel => w.varint(kind(1)),
+            Self::WithAnyPotion(d) if kind(2) < 0 => d.write(w),
             Self::WithAnyPotion(d) => {
-                w.varint(2);
+                w.varint(kind(2));
                 d.write(w);
+            }
+            Self::OnlyWithComponent(d, component)
+                if kind(3) < 0 || ids::component(*component) < 0 =>
+            {
+                d.write(w)
             }
             Self::OnlyWithComponent(d, component) => {
-                w.varint(3);
+                w.varint(kind(3));
                 d.write(w);
-                w.varint(*component);
+                w.varint(ids::component(*component));
             }
-            Self::Item(id) => {
-                w.varint(4);
-                w.varint(crate::adapter::ids::item(*id));
-            }
+            Self::Item(id) => match ids::item(*id) {
+                id if id < 0 => w.varint(kind(0)),
+                id => {
+                    w.varint(kind(4));
+                    w.varint(id);
+                }
+            },
             Self::ItemStack(stack) => {
-                w.varint(5);
+                w.varint(kind(5));
                 Template::write(stack, w);
             }
-            Self::Tag(set) if crate::adapter::ids::quirks_written().tag_slot_display_is_id => {
+            Self::Tag(set) if ids::quirks_written().tag_slot_display_is_id => {
                 match set {
                     // TagSlotDisplay of 26.2: the tag's bare id.
                     HolderSet::Tag(name) => {
-                        w.varint(6);
+                        w.varint(kind(6));
                         w.string(name);
                     }
                     // A list of items has no such form: a composite of item displays shows the same.
-                    HolderSet::Items(items) => {
-                        Self::Composite(items.iter().map(|&item| Self::Item(item)).collect())
-                            .write(w)
-                    }
+                    // An item the client lacks would be written as the id -1 (refused): it is left out.
+                    HolderSet::Items(items) => Self::Composite(
+                        items
+                            .iter()
+                            .filter(|&&item| crate::adapter::ids::item(item) >= 0)
+                            .map(|&item| Self::Item(item))
+                            .collect(),
+                    )
+                    .write(w),
                 }
             }
             Self::Tag(set) => {
-                w.varint(6);
+                w.varint(kind(6));
                 set.write(w);
             }
+            // Without dyed displays the client shows the dyed item itself.
+            Self::Dyed { target, .. } if kind(7) < 0 => target.write(w),
             Self::Dyed { dye, target } => {
-                w.varint(7);
+                w.varint(kind(7));
                 dye.write(w);
                 target.write(w);
+            }
+            // Before 1.21.5 a trim display named its template, not its pattern: the client is shown
+            // the item being trimmed.
+            Self::SmithingTrim { base, .. } if ids::quirks_written().components_before_1_21_5 => {
+                base.write(w)
             }
             Self::SmithingTrim {
                 base,
                 material,
                 pattern,
             } => {
-                w.varint(8);
+                w.varint(kind(8));
                 base.write(w);
                 material.write(w);
                 match pattern {
-                    TrimPattern::Id(id) => w.varint(id + 1),
+                    TrimPattern::Id(id) => w.varint(id.wrapping_add(1)),
                     TrimPattern::Direct {
                         asset,
                         description,
@@ -284,12 +383,12 @@ impl SlotDisplay {
                 }
             }
             Self::WithRemainder { input, remainder } => {
-                w.varint(9);
+                w.varint(kind(9));
                 input.write(w);
                 remainder.write(w);
             }
             Self::Composite(list) => {
-                w.varint(10);
+                w.varint(kind(10));
                 w.varint(list.len() as i32);
                 list.iter().for_each(|d| d.write(w));
             }
@@ -299,8 +398,9 @@ impl SlotDisplay {
 
 fn read_list(r: &mut Reader) -> Result<Vec<SlotDisplay>> {
     let n = r.count(r.remaining())?;
-    let mut out = Vec::with_capacity(n.min(256));
+    let mut out = r.vec_for(n)?;
     for _ in 0..n {
+        Reader::grow_charged(&mut out, n);
         out.push(SlotDisplay::read(r)?);
     }
     Ok(out)
@@ -347,6 +447,86 @@ pub enum RecipeDisplay {
     },
 }
 impl RecipeDisplay {
+    /// Whether any slot of this recipe shows an item `has` rejects ([`SlotDisplay::lacks_item`]).
+    pub fn lacks_item(&self, has: &dyn Fn(i32) -> bool) -> bool {
+        let any = |list: &[&SlotDisplay]| list.iter().any(|d| d.lacks_item(has));
+        match self {
+            Self::Shapeless {
+                ingredients,
+                result,
+                station,
+            }
+            | Self::Shaped {
+                ingredients,
+                result,
+                station,
+                ..
+            } => ingredients.iter().any(|d| d.lacks_item(has)) || any(&[result, station]),
+            Self::Furnace {
+                ingredient,
+                fuel,
+                result,
+                station,
+                ..
+            } => any(&[ingredient, fuel, result, station]),
+            Self::Stonecutter {
+                input,
+                result,
+                station,
+            } => any(&[input, result, station]),
+            Self::Smithing {
+                template,
+                base,
+                addition,
+                result,
+                station,
+            } => any(&[template, base, addition, result, station]),
+        }
+    }
+    /// [`SlotDisplay::retain_available`] on every slot of this recipe.
+    pub fn retain_available(&mut self, has: &dyn Fn(i32) -> bool) {
+        let mut each = |d: &mut SlotDisplay| d.retain_available(has);
+        match self {
+            Self::Shapeless {
+                ingredients,
+                result,
+                station,
+            }
+            | Self::Shaped {
+                ingredients,
+                result,
+                station,
+                ..
+            } => {
+                ingredients.iter_mut().for_each(&mut each);
+                each(result);
+                each(station);
+            }
+            Self::Furnace {
+                ingredient,
+                fuel,
+                result,
+                station,
+                ..
+            } => [ingredient, fuel, result, station]
+                .into_iter()
+                .for_each(each),
+            Self::Stonecutter {
+                input,
+                result,
+                station,
+            } => [input, result, station].into_iter().for_each(each),
+            Self::Smithing {
+                template,
+                base,
+                addition,
+                result,
+                station,
+            } => [template, base, addition, result, station]
+                .into_iter()
+                .for_each(each),
+        }
+    }
     pub fn result(&self) -> &SlotDisplay {
         match self {
             Self::Shapeless { result, .. }
@@ -503,8 +683,9 @@ impl RecipeBookEntry {
         let category = r.varint()?;
         let requirements = if r.bool()? {
             let k = r.count(r.remaining())?;
-            let mut list = Vec::with_capacity(k.min(64));
+            let mut list = r.vec_for(k)?;
             for _ in 0..k {
+                Reader::grow_charged(&mut list, k);
                 list.push(HolderSet::read(r)?);
             }
             Some(list)
@@ -524,8 +705,9 @@ impl RecipeBookEntry {
 impl Codec<RecipeBookAdd> for RecipeBookAdd {
     fn read(r: &mut Reader) -> Result<Self> {
         let n = r.count(r.remaining())?;
-        let mut entries = Vec::with_capacity(n.min(4096));
+        let mut entries = r.vec_for(n)?;
         for _ in 0..n {
+            Reader::grow_charged(&mut entries, n);
             entries.push(RecipeBookEntry::read(r)?);
         }
         Ok(Self {
@@ -559,9 +741,12 @@ pub struct RecipeBookRemove {
 impl Codec<RecipeBookRemove> for RecipeBookRemove {
     fn read(r: &mut Reader) -> Result<Self> {
         let n = r.count(r.remaining())?;
-        Ok(Self {
-            ids: (0..n).map(|_| r.varint()).collect::<Result<_>>()?,
-        })
+        let mut ids = r.vec_for(n)?;
+        for _ in 0..n {
+            Reader::grow_charged(&mut ids, n);
+            ids.push(r.varint()?);
+        }
+        Ok(Self { ids })
     }
     fn write(v: &Self, w: &mut Writer) {
         w.varint(v.ids.len() as i32);
@@ -678,6 +863,217 @@ impl Codec<PlaceRecipe> for PlaceRecipe {
     }
 }
 
+// Generated retained-allocation traversals; regenerate with protocol-retained-gen.
+impl crate::retained::OwnedHeap for HolderSet {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Tag(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Items(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
+    }
+}
+impl crate::retained::OwnedHeap for TrimPattern {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Id(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Direct {
+                asset,
+                description,
+                decal,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(asset))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(description))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(decal)),
+        }
+    }
+}
+impl crate::retained::OwnedHeap for SlotDisplay {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Empty => 0usize,
+            Self::AnyFuel => 0usize,
+            Self::WithAnyPotion(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::OnlyWithComponent(field_0, field_1) => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_1)),
+            Self::Item(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::ItemStack(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Tag(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+            Self::Dyed { dye, target } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(dye))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(target)),
+            Self::SmithingTrim {
+                base,
+                material,
+                pattern,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(base))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(material))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(pattern)),
+            Self::WithRemainder { input, remainder } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(input))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(remainder)),
+            Self::Composite(field_0) => {
+                0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
+            }
+        }
+    }
+}
+impl crate::retained::OwnedHeap for RecipeDisplay {
+    fn owned_heap_bytes(&self) -> usize {
+        match self {
+            Self::Shapeless {
+                ingredients,
+                result,
+                station,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(ingredients))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(result))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(station)),
+            Self::Shaped {
+                width,
+                height,
+                ingredients,
+                result,
+                station,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(width))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(height))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(ingredients))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(result))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(station)),
+            Self::Furnace {
+                ingredient,
+                fuel,
+                result,
+                station,
+                duration,
+                experience,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(ingredient))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(fuel))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(result))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(station))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(duration))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(experience)),
+            Self::Stonecutter {
+                input,
+                result,
+                station,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(input))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(result))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(station)),
+            Self::Smithing {
+                template,
+                base,
+                addition,
+                result,
+                station,
+            } => 0usize
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(template))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(base))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(addition))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(result))
+                .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(station)),
+        }
+    }
+}
+impl crate::retained::OwnedHeap for RecipeBookEntry {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self {
+            id,
+            display,
+            group,
+            category,
+            requirements,
+            flags,
+        } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(id))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(group))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(category))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(requirements))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(flags))
+    }
+}
+impl crate::retained::OwnedHeap for RecipeBookAdd {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self { entries, replace } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(entries))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(replace))
+    }
+}
+impl crate::retained::OwnedHeap for RecipeBookRemove {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self { ids } = self;
+        0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(ids))
+    }
+}
+impl crate::retained::OwnedHeap for RecipeBookSettings {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self { books } = self;
+        0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(books))
+    }
+}
+impl crate::retained::OwnedHeap for RecipeBookSeenRecipe {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self { recipe } = self;
+        0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(recipe))
+    }
+}
+impl crate::retained::OwnedHeap for RecipeBookChangeSettings {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self {
+            book_type,
+            open,
+            filtering,
+        } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(book_type))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(open))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(filtering))
+    }
+}
+impl crate::retained::OwnedHeap for PlaceGhostRecipe {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self { container, display } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(container))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(display))
+    }
+}
+impl crate::retained::OwnedHeap for PlaceRecipe {
+    fn owned_heap_bytes(&self) -> usize {
+        let Self {
+            container,
+            recipe,
+            use_max,
+        } = self;
+        0usize
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(container))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(recipe))
+            .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(use_max))
+    }
+}
+// End generated retained traversals.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +1180,61 @@ mod tests {
         let mut r = Reader::new(&w.data);
         assert_eq!(RecipeBookAdd::read(&mut r).unwrap(), add);
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn displays_written_for_a_1_21_11_client_read_back_as_that_version() {
+        use crate::adapter::{ServerVersion, ids};
+        let old = ServerVersion::V1_21_11.ids().unwrap();
+        let (stick, apple) = (ids::item(880), ids::item(900));
+        let display = SlotDisplay::Composite(vec![
+            SlotDisplay::Item(stick),
+            SlotDisplay::WithAnyPotion(Box::new(SlotDisplay::Item(apple))),
+            SlotDisplay::Dyed {
+                dye: Box::new(SlotDisplay::Item(apple)),
+                target: Box::new(SlotDisplay::Item(stick)),
+            },
+            SlotDisplay::WithRemainder {
+                input: Box::new(SlotDisplay::Item(stick)),
+                remainder: Box::new(SlotDisplay::Empty),
+            },
+        ]);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(old, ids::Way::Down);
+            display.write(&mut w);
+            HolderSet::Items(vec![stick, apple]).write(&mut w);
+        }
+        // Read as a 1.21.11 server's packet is: the kinds 1.21.11 lacks show what they wrap.
+        let _up = ids::renumbering(old, ids::Way::Up);
+        let mut r = Reader::new(&w.data);
+        assert_eq!(
+            SlotDisplay::read(&mut r).unwrap(),
+            SlotDisplay::Composite(vec![
+                SlotDisplay::Item(stick),
+                SlotDisplay::Item(apple),
+                SlotDisplay::Item(stick),
+                SlotDisplay::WithRemainder {
+                    input: Box::new(SlotDisplay::Item(stick)),
+                    remainder: Box::new(SlotDisplay::Empty),
+                },
+            ])
+        );
+        assert_eq!(
+            HolderSet::read(&mut r).unwrap(),
+            HolderSet::Items(vec![stick, apple])
+        );
+        assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn a_composite_is_unavailable_only_when_every_alternative_is() {
+        let has = |id: i32| id == 2;
+        let mut mixed = SlotDisplay::Composite(vec![SlotDisplay::Item(1), SlotDisplay::Item(2)]);
+        assert!(!mixed.lacks_item(&has));
+        mixed.retain_available(&has);
+        assert_eq!(mixed, SlotDisplay::Composite(vec![SlotDisplay::Item(2)]));
+        let none = SlotDisplay::Composite(vec![SlotDisplay::Item(1), SlotDisplay::Item(3)]);
+        assert!(none.lacks_item(&has));
     }
 }

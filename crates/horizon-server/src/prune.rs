@@ -12,11 +12,6 @@
 //! copied as they were) and a file left empty is deleted. Nothing else in the world is touched: not
 //! level.dat, player data, stats or advancements.
 
-use horizon_platform::world::{
-    nbt::{self, Limits, Tag},
-    region::{ChunkRecord, RegionFile, RegionWriter, position_from_path},
-};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt::Write as _,
@@ -25,79 +20,27 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
+use {
+    horizon_platform::world::region::{ChunkRecord, RegionFile, RegionWriter, position_from_path},
+    horizon_platform::world::{
+        nbt,
+        nbt::{Limits, Tag},
+        session_lock::SessionLock,
+        world_storage::{PRUNE_STAGING as STAGING, require_no_prune_transaction},
+    },
+};
 
 mod transaction;
 
 const SECTOR: u64 = 4096;
-/// One recoverable region transaction, inside its dimension folder.
-const STAGING: &str = ".horizon-prune";
 /// The decoded bytes read first: `InhabitedTime` comes before the sections in vanilla's and Horizon's
 /// chunks, so most chunks are never decoded in full.
 const PREFIX: usize = 16 * 1024;
 const KINDS: [&str; 3] = ["region", "entities", "poi"];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Mode {
-    #[default]
-    Off,
-    DryRun,
-    Delete,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Settings {
-    /// "off", "dry-run" (a report, the game starts at once) or "delete" (before the game starts).
-    pub mode: Mode,
-    /// Chunks with less `InhabitedTime` than this go (1200 ticks: a minute).
-    pub min_inhabited_ticks: i64,
-    /// Chunks this close to the spawn (in chunks, on each axis) are kept.
-    pub spawn_radius: u32,
-    /// Chunks this close to a kept chunk are kept too.
-    pub ring: u32,
-    /// JSON files in the world folder naming chunks to keep: keys or strings `<dimension> <chunk x>
-    /// <chunk z>` (claims), and objects with `dimension`, `x` and `z` (homes, warps). A file that is
-    /// missing is skipped; one that can't be read stops the prune.
-    pub keep_files: Vec<String>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            mode: Mode::Off,
-            min_inhabited_ticks: 1200,
-            spawn_radius: 32,
-            ring: 1,
-            keep_files: vec![
-                "horizon-smp/claims.json".into(),
-                "horizon-smp/places.json".into(),
-            ],
-        }
-    }
-}
-
-impl Settings {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    pub fn check(&self) -> Result<(), String> {
-        if self.min_inhabited_ticks < 0 || self.ring > 8 {
-            return Err("prune_chunks: min_inhabited_ticks must be 0 or more, ring 0 to 8".into());
-        }
-        if let Some(bad) = self
-            .keep_files
-            .iter()
-            .find(|f| Path::new(f).is_absolute() || f.split(['/', '\\']).any(|p| p == ".."))
-        {
-            return Err(format!(
-                "prune_chunks.keep_files: {bad:?} must be a path inside the world folder"
-            ));
-        }
-        Ok(())
-    }
-}
+#[cfg(test)]
+use horizon_server_launch::prune::Mode;
+use horizon_server_launch::prune::Settings;
 
 type Chunk = (i32, i32);
 
@@ -547,6 +490,17 @@ fn stage(path: &Path, staged: &Path, gone: &Bits) -> io::Result<()> {
 
 /// Finish or roll back interrupted pruning before any server start, even with mode now off.
 pub fn recover(world: &Path) -> Result<(), String> {
+    if !world.try_exists().map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let _session = SessionLock::acquire(world).map_err(|error| error.to_string())?;
+    recover_locked(world)
+}
+
+fn recover_locked(world: &Path) -> Result<(), String> {
+    horizon_platform::world::world_storage::require_no_conversion_journal(world)
+        .map_err(|e| format!("{e}; the world was not opened"))?;
+    let native = horizon_platform::world::world_storage::is_native(world);
     let folders = recovery_folders(world).map_err(|e| {
         format!(
             "Cannot discover pending chunk-prune recovery in {}: {e}; the world was not opened",
@@ -554,7 +508,12 @@ pub fn recover(world: &Path) -> Result<(), String> {
         )
     })?;
     for folder in folders {
-        transaction::recover(&folder).map_err(|e| {
+        let result = if native {
+            require_no_prune_transaction(&folder)
+        } else {
+            transaction::recover(&folder)
+        };
+        result.map_err(|e| {
             format!(
                 "Chunk-prune recovery in {} failed: {e}; the world was not opened",
                 folder.display()
@@ -605,8 +564,15 @@ pub fn run(
     delete: bool,
     threads: usize,
 ) -> Result<Outcome, String> {
+    let _session = if delete && world.try_exists().map_err(|error| error.to_string())? {
+        Some(SessionLock::acquire(world).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    horizon_platform::world::world_storage::require_anvil(world, "prune world")
+        .map_err(|error| error.to_string())?;
     if delete {
-        recover(world)?;
+        recover_locked(world)?;
     }
     let started = std::time::Instant::now();
     let mut notes = Vec::new();
@@ -876,7 +842,9 @@ pub fn write_report(dir: &Path, outcome: &Outcome) -> io::Result<PathBuf> {
 pub(crate) mod tests {
     use super::*;
     use horizon_platform::world::ChunkPos;
-    use horizon_platform::world::{compression::Compression, nbt::NamedTag};
+    use {
+        horizon_platform::world::compression::Compression, horizon_platform::world::nbt::NamedTag,
+    };
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("horizon-prune-{name}-{}", std::process::id()));
@@ -951,6 +919,87 @@ pub(crate) mod tests {
             spawn_radius: radius,
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn native_world_is_refused_by_prune_and_dry_run() {
+        let world = temp("native");
+        let marker = world.join(horizon_platform::world::world_storage::NATIVE_LEVEL);
+        fs::write(&marker, b"native").unwrap();
+        for delete in [false, true] {
+            let Err(error) = run(&world, &settings(0), delete, 1) else {
+                panic!("prune accepted a native world");
+            };
+            assert!(error.contains("native Horizon chunk storage"));
+        }
+        assert_eq!(fs::read(&marker).unwrap(), b"native");
+        fs::remove_dir_all(&world).unwrap();
+    }
+
+    #[test]
+    fn conversion_journal_is_refused_by_prune_recovery() {
+        for with_native_marker in [false, true] {
+            let suffix = if with_native_marker {
+                "journal-native"
+            } else {
+                "journal-anvil"
+            };
+            let (dir, ow) = world(suffix);
+            let world = dir.join("world");
+            interrupted_transaction(&ow, 8);
+            let before = region_snapshot(&ow);
+            if with_native_marker {
+                fs::write(
+                    world.join(horizon_platform::world::world_storage::NATIVE_LEVEL),
+                    b"native",
+                )
+                .unwrap();
+            }
+            fs::write(
+                world.join(horizon_platform::world::world_storage::CONVERT_JOURNAL),
+                b"native\n",
+            )
+            .unwrap();
+            let error = recover(&world).unwrap_err();
+            assert!(error.contains("re-run the conversion"), "{error}");
+            assert!(error.contains("world was not opened"), "{error}");
+            assert!(ow.join(STAGING).join("journal.json").is_file());
+            assert_eq!(region_snapshot(&ow), before);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn native_startup_refuses_pending_prune_recovery() {
+        let world = temp("native-pending-prune");
+        fs::write(
+            world.join(horizon_platform::world::world_storage::NATIVE_LEVEL),
+            b"native",
+        )
+        .unwrap();
+        recover(&world).unwrap();
+        let staging = world.join("DIM-1").join(STAGING);
+        fs::create_dir_all(&staging).unwrap();
+        let error = recover(&world).unwrap_err();
+        assert!(
+            error.contains("finish pending chunk-prune recovery"),
+            "{error}"
+        );
+        assert!(staging.is_dir());
+        fs::remove_dir_all(world).unwrap();
+    }
+
+    #[test]
+    fn deleting_prune_refuses_an_open_world() {
+        let world = temp("open-prune");
+        let session = SessionLock::acquire(&world).unwrap();
+        assert!(run(&world, &settings(0), false, 1).is_ok());
+        assert!(
+            matches!(run(&world, &settings(0), true, 1), Err(error) if error.contains("already open"))
+        );
+        drop(session);
+        assert!(run(&world, &settings(0), true, 1).is_ok());
+        fs::remove_dir_all(world).unwrap();
     }
 
     #[test]

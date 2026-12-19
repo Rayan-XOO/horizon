@@ -5,8 +5,14 @@ berry bushes, for spawn eggs used on a monster spawner, for shears carving
 pumpkins or cropping a growing plant's head (kelp, weeping and twisting vines,
 cave vines) to its top age, for copper golem statues turned to their next pose,
 for blocks placed where mobs and armor stands stand, for respawn anchors, for
+redstone ore clicked with a block item that may or may not be placeable past
+the clicked face, for
 beds in the Nether and the End, and for doors, trapdoors and fence gates, which a
 hand opens unless their material cannot be (`BlockSetType.canOpenByHand`).
+Wither skeleton skulls placed as the fourth skull of the pattern (floor
+skulls clicked on top, wall skulls clicked on a backing block's face), with
+plain skeleton skulls placed and as side skulls as the non-summoning
+controls, summon or not as `WitherSkullBlock.checkSpawn` decides.
 
 Axe, hoe and shovel clicks use the data-driven `minecraft:block_transformer`
 registry (`ItemStack.useOn` -> `Item.useOn` -> `BlockTransformer.transformBlock`):
@@ -56,9 +62,10 @@ import json
 import os
 import random
 try:
-    from . import block_update_harness as h, lab, test_dispenser_parity as d, test_rust_parity as base
+    from . import block_update_harness as h, fast_bins, lab, test_dispenser_parity as d, test_rust_parity as base
 except ImportError:
     import block_update_harness as h
+    import fast_bins
     import lab
     import test_dispenser_parity as d
     import test_rust_parity as base
@@ -974,6 +981,91 @@ def placement_cases(facts, count, seed):
         yield case
 
 
+def wither_skull_cases(facts):
+    """A player places the fourth skull of the wither pattern (`BlockItem.place`
+    -> `setPlacedBy` -> `WitherSkullBlock.checkSpawn`): both skull blocks
+    summon, a plain skeleton skull as the placed item does not, and neither
+    does a wither skull completing a pattern with a skeleton side skull.
+    Six fixed cases from a stream of their own, always run.
+    """
+    states = d.States(facts)
+    soul_sand = states.get('soul_sand')
+    wither_floor = states.get('wither_skeleton_skull')
+    skeleton_floor = states.get('skeleton_skull')
+    wither_wall = states.get('wither_skeleton_wall_skull', facing='south')
+    skeleton_wall = states.get('skeleton_wall_skull', facing='south')
+    stone = states.get('stone')
+    floor_cells = [[0, 0, 0, soul_sand], [-1, 0, 0, soul_sand], [1, 0, 0, soul_sand],
+                   [0, -1, 0, soul_sand], [-1, 1, 0, wither_floor], [1, 1, 0, wither_floor]]
+    wall_cells = [[0, 0, 0, stone], [-1, 0, 0, stone], [1, 0, 0, stone],
+                  [-1, -1, 1, soul_sand], [0, -1, 1, soul_sand], [1, -1, 1, soul_sand], [0, -2, 1, soul_sand],
+                  [-1, 0, 1, wither_wall], [1, 0, 1, wither_wall]]
+    floor_side = [list(cell) for cell in floor_cells]
+    floor_side[5][3] = skeleton_floor
+    wall_side = [list(cell) for cell in wall_cells]
+    wall_side[8][3] = skeleton_wall
+    for index, (cells, face, item) in enumerate([
+            (floor_cells, None, 'wither_skeleton_skull'),
+            (floor_cells, None, 'skeleton_skull'),
+            (floor_side, None, 'wither_skeleton_skull'),
+            (wall_cells, 'south', 'wither_skeleton_skull'),
+            (wall_cells, 'south', 'skeleton_skull'),
+            (wall_side, 'south', 'wither_skeleton_skull')]):
+        case = {**h.environment(random.Random(30000 + index)), 'pos': [0, 0, 0],
+                'cells': [list(cell) for cell in cells], 'items': [], 'mode': 'dispense'}
+        case.pop('raining', None)
+        case.pop('thundering', None)
+        use = {'item': d.plain(item, 1), 'creative': True, 'sneaking': False, 'food': 20, 'yaw': 0.0}
+        if face:
+            use['face'] = face
+        case['use_item'] = use
+        yield case
+
+
+def ore_cases(facts):
+    """Redstone ore clicked on its top face (`RedStoneOreBlock.useItemOn`):
+    the interact always runs (dust and lit), and it answers PASS only when
+    the held block item can be placed in this click's context
+    (`BlockPlaceContext.canPlace`: the clicked cell or the cell past the
+    face replaceable), SUCCESS otherwise. Above the ore, in turn: air, a
+    solid block, a same-item slab (bottom merges, top does not replace) and
+    snow layers (a snowball adds a layer below eight). Keep both arms even
+    in a small run so neither is substituted for the other.
+    """
+    states = d.States(facts)
+    air = None
+    solid = states.get('stone')
+    slab_bottom = states.get('oak_slab', type='bottom')
+    slab_top = states.get('oak_slab', type='top')
+    snow_one = states.get('snow', layers='1')
+    snow_eight = states.get('snow', layers='8')
+    rows = [
+        # (cell above the ore, held item, count, creative, ore)
+        (air, 'stone', 16, False, 'redstone_ore'),
+        (air, 'stone', 16, False, 'deepslate_redstone_ore'),
+        (air, 'oak_slab', 16, False, 'redstone_ore'),
+        (air, 'stick', 1, False, 'redstone_ore'),
+        (air, '-', 0, False, 'redstone_ore'),
+        (air, 'stone', 16, True, 'redstone_ore'),
+        (solid, 'stone', 16, False, 'redstone_ore'),
+        (solid, 'stick', 1, False, 'redstone_ore'),
+        (slab_bottom, 'oak_slab', 16, False, 'redstone_ore'),
+        (slab_bottom, 'stone', 16, False, 'redstone_ore'),
+        (slab_top, 'oak_slab', 16, False, 'redstone_ore'),
+        (snow_one, 'snowball', 16, False, 'redstone_ore'),
+        (snow_one, 'stone', 16, False, 'redstone_ore'),
+        (snow_eight, 'snowball', 16, False, 'redstone_ore'),
+    ]
+    for index, (above, item, count, creative, ore) in enumerate(rows):
+        cells = [[0, 0, 0, states.get(ore)], [0, -1, 0, states.get('stone')]]
+        if above is not None:
+            cells.append([0, 1, 0, above])
+        yield {**h.environment(random.Random(31000 + index)), 'pos': [0, 0, 0],
+               'cells': cells, 'items': [], 'mode': 'dispense',
+               'use_item': {'item': '-' if item == '-' else d.plain(item, count),
+                            'creative': creative, 'sneaking': False, 'food': 20}}
+
+
 def forced_respawn_cases(facts):
     """Non-bed forced points: Block.isPossibleToRespawnInThis at feet and head.
 
@@ -990,6 +1082,46 @@ def forced_respawn_cases(facts):
                    'respawn_at': {'forced': True, 'consume': False, 'yaw': 37.0}}
 
 
+# Shears on a mob's equipment (`Entity.interact`, `Mob.attemptToShearEquipment`):
+# the first shearable slot in `EquipmentSlot` order comes off, so a horse's or a
+# nautilus's armor goes before its saddle; a sneaking player shears nothing.
+CURSED_HORSE_ARMOR = ('{id:"minecraft:iron_horse_armor",count:1,components:'
+                      '{"minecraft:enchantments":{"minecraft:binding_curse":1}}}')
+# Shears at their last point of durability: they break on the armor.
+WORN_SHEARS = '{id:"minecraft:shears",count:1,components:{"minecraft:damage":237}}'
+SHEARED_EQUIPMENT = [
+    ('minecraft:horse', True, {'saddle': 'saddle'}, False),
+    ('minecraft:horse', True, {'body': 'iron_horse_armor', 'saddle': 'saddle'}, False),
+    ('minecraft:horse', False, {'body': 'diamond_horse_armor'}, False),
+    ('minecraft:horse', False, {'body': 'iron_horse_armor'}, False, WORN_SHEARS),
+    ('minecraft:horse', True, {'body': CURSED_HORSE_ARMOR, 'saddle': 'saddle'}, False),
+    ('minecraft:nautilus', False, {'body': 'golden_nautilus_armor'}, True),
+    ('minecraft:nautilus', True, {'body': 'iron_nautilus_armor', 'saddle': 'saddle'}, False),
+    ('minecraft:nautilus', True, {'body': 'copper_nautilus_armor'}, False),
+    ('minecraft:zombie_nautilus', False, {'body': 'golden_nautilus_armor'}, False),
+    ('minecraft:camel', True, {'saddle': 'saddle'}, False),
+    ('minecraft:llama', True, {'body': 'red_carpet'}, False),
+    ('minecraft:llama', False, {'body': 'white_carpet'}, False),
+    ('minecraft:happy_ghast', False, {'body': 'blue_harness'}, False),
+]
+
+
+def shear_equipment_cases(facts):
+    """A survival player two blocks south right-clicks a mob holding shears."""
+    states = d.States(facts)
+    for index, (mob, tame, equip, sneaking, *shears) in enumerate(SHEARED_EQUIPMENT):
+        target = {'type': mob, 'pos': [0.5, 1.0, 0.5], 'ground': True,
+                  'equip': {slot: item if item.startswith('{') else d.plain(item, 1) for slot, item in equip.items()}}
+        if tame:
+            target['tame'] = True
+        yield {**h.environment(random.Random(20000 + index)), 'pos': [0, 0, 0],
+               'cells': [[0, 0, 0, states.get('stone')]], 'items': [], 'mode': 'dispense',
+               'entities': [target], 'pickup_delay': True,
+               'use_entity': {'item': shears[0] if shears else d.plain('shears', 1), 'creative': False, 'sneaking': sneaking,
+                              'fall_flying': False, 'flying': False, 'fall': 0.0, 'player': [0.5, 1.0, 2.5],
+                              'motion': [0.0, 0.0, 0.0]}}
+
+
 def d_plain(item, count):
     return d.plain(item, count)
 
@@ -1000,6 +1132,8 @@ def kind(case, facts):
         return f'respawn at {first}'
     if 'wake' in case:
         return f'villager waking at {first}'
+    if 'use_entity' in case:
+        return 'shears on ' + case['entities'][0]['type'].split(':')[1]
     item = case['use_item']['item']
     item = item.split('"')[1].split(':')[1] if item != '-' else 'empty hand'
     if 'entities' in case:
@@ -1022,7 +1156,8 @@ def main():
     all_cases = [*cases(facts, args.count, args.seed, not args.no_transformers),
                  *wake_cases(facts, max(args.count // 10, 1), args.seed),
                  *used_stat_cases(facts, max(args.count // 10, 1), args.seed),
-                 *placement_cases(facts, max(args.count // 10, 1), args.seed), *forced_respawn_cases(facts)]
+                 *placement_cases(facts, max(args.count // 10, 1), args.seed), *forced_respawn_cases(facts),
+                 *shear_equipment_cases(facts), *wither_skull_cases(facts), *ore_cases(facts)]
     (work / 'cases.jsonl').write_text(''.join(json.dumps(case) + '\n' for case in all_cases))
     classes = work / 'classes'
     classes.mkdir(exist_ok=True)
@@ -1032,7 +1167,7 @@ def main():
            '-cp', dependencies, '-d', str(classes), str(java_root / 'dev/horizonlab/parity/VanillaDispenserOracle.java')])
     d.run(['java', '-Xmx3G', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.VanillaDispenserOracle',
            str(resources), str(work / 'cases.jsonl'), str(work / 'native.txt')])
-    d.run(['cargo', 'build', '-q', '--profile', 'fast', '-p', 'horizon-client', '--bin', 'horizon-client'], cwd=lab.ROOT,
+    d.run([*fast_bins.command('horizon-client'), '-q'], cwd=lab.ROOT,
           env={**os.environ, 'CARGO_BUILD_JOBS': os.environ.get('CARGO_BUILD_JOBS', '3')})
     d.run([str(lab.cargo_target() / 'fast/horizon-client'), '--resources', str(resources)], cwd=work,
           env=lab.game_env(HORIZON_DISPENSE_FIXTURE=f'{work / "cases.jsonl"},{work / "rust.txt"}'))
@@ -1060,7 +1195,7 @@ def main():
         print(f'{name}: {len(entries)} differing')
         for case, a, b in entries[:args.show]:
             print('  case ' + d.describe(case, facts) + ' use='
-                  + json.dumps(case.get('use_item', case.get('respawn_at', case.get('wake')))))
+                  + json.dumps(case.get('use_item', case.get('respawn_at', case.get('wake', case.get('use_entity'))))))
             print('   native ' + ' | '.join(sorted(a)))
             print('   rust   ' + ' | '.join(sorted(b)))
     total = sum(len(v) for v in groups.values())

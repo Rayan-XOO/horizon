@@ -51,9 +51,22 @@ struct Level {
     random: LegacyRandom,
     events: Vec<LevelEvent>,
     biome: &'static str,
+    dimension: Dimension,
+    world_seed: i64,
     day: i64,
-    block_entities: Vec<(BlockPos, crate::nbt::Compound)>,
+    block_entities: Vec<(BlockPos, horizon_core::nbt::Compound)>,
+    /// What a mod's `BlockGrowFeatureEvent` grows when vanilla has no feature.
+    supplied: Option<&'static str>,
+    /// A mod's `CropGrowEvent.Pre` answer (`None`: `DEFAULT`).
+    crop: Option<bool>,
+    /// What the crop hooks heard: Pre's position and vanilla answer, Post's
+    /// position and original state.
+    crop_asked: Vec<(BlockPos, bool)>,
+    crop_grown: Vec<(BlockPos, BlockStateId)>,
+    /// A data pack's environment stack, sampled for `EYEBLOSSOM_OPEN` where set.
+    eyeblossom_system: Option<crate::environment_system::System>,
 }
+impl crate::level::BlockEntityNeighbors for Level {}
 impl LevelAccess for Level {
     fn day_time(&self) -> i64 {
         self.day
@@ -79,8 +92,48 @@ impl LevelAccess for Level {
     fn biome_name(&self, _pos: BlockPos) -> Option<&str> {
         Some(self.biome)
     }
-    fn load_block_entity(&mut self, pos: BlockPos, nbt: crate::nbt::Compound) {
+    fn dimension(&self) -> Dimension {
+        self.dimension
+    }
+    fn world_seed(&self) -> i64 {
+        self.world_seed
+    }
+    fn load_block_entity(&mut self, pos: BlockPos, nbt: horizon_core::nbt::Compound) {
         self.block_entities.push((pos, nbt));
+    }
+    fn block_grow_feature<'a>(
+        &mut self,
+        _pos: BlockPos,
+        feature: Option<&'a str>,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        feature.or(self.supplied).map(std::borrow::Cow::Borrowed)
+    }
+    fn crop_grow_pre(&mut self, pos: BlockPos, _state: BlockStateId, vanilla: bool) -> bool {
+        self.crop_asked.push((pos, vanilla));
+        self.crop.unwrap_or(vanilla)
+    }
+    fn crop_grow_post(&mut self, pos: BlockPos, original: BlockStateId) {
+        self.crop_grown.push((pos, original));
+    }
+    fn eyeblossom_open(&self, _pos: BlockPos) -> Option<bool> {
+        let Some(system) = self.eyeblossom_system.as_ref() else {
+            return super::eyeblossom_open_window(self.dimension_type(), self.day);
+        };
+        let attribute = crate::environment_attributes::attribute("gameplay/eyeblossom_open")?;
+        let day = self.day;
+        let conditions = crate::environment_system::Conditions {
+            rain: 0.0,
+            thunder: 0.0,
+            blend: None,
+            biome: &|_| None,
+            clock: &|_| day,
+            post_blend: None,
+            post_biome: None,
+        };
+        match system.value(attribute, &conditions) {
+            Some(crate::environment_attributes::Value::TriState(state)) => state.as_bool(),
+            _ => None,
+        }
     }
 }
 
@@ -104,8 +157,15 @@ impl World {
                 random: LegacyRandom::new(seed),
                 events: Vec::new(),
                 biome: "minecraft:plains",
+                dimension: Dimension::Overworld,
+                world_seed: 0,
                 day: 6000,
                 block_entities: Vec::new(),
+                supplied: None,
+                crop: None,
+                crop_asked: Vec::new(),
+                crop_grown: Vec::new(),
+                eyeblossom_system: None,
             },
             f,
             ticks,
@@ -142,9 +202,14 @@ impl World {
         self.f.registry.state(state).unwrap().name.clone()
     }
     fn bone_meal(&mut self, pos: BlockPos) -> bool {
-        self.f
-            .behaviours
-            .use_bone_meal(&mut self.level, &mut self.ticks, pos, Direction::Up)
+        self.f.behaviours.use_bone_meal(
+            &mut self.level,
+            &mut self.ticks,
+            pos,
+            Direction::Up,
+            None,
+            None,
+        )
     }
     fn count(&self, suffix: &str) -> usize {
         self.level
@@ -199,13 +264,13 @@ fn a_tree_with_bees_fills_its_nest() {
         "minecraft:fancy_oak_bees",
         origin,
     );
-    assert_eq!(placed, Some(true));
+    assert_eq!(placed.map(|p| p.0), Some(true));
     assert_eq!(w.count("bee_nest"), 1);
     let [(at, nbt)] = &w.level.block_entities[..] else {
         panic!("one block entity: {:?}", w.level.block_entities);
     };
     assert_eq!(w.name(*at), "minecraft:bee_nest");
-    let Some(crate::nbt::Tag::List(bees)) = nbt.get(&"bees".into()) else {
+    let Some(horizon_core::nbt::Tag::List(bees)) = nbt.get(&"bees".into()) else {
         panic!("bees: {nbt:?}");
     };
     assert!(
@@ -239,6 +304,33 @@ fn lone_dark_oak_sapling_cannot_grow() {
     w.put(BlockPos::new(0, 64, 0), sapling);
     assert!(!w.bone_meal(BlockPos::new(0, 64, 0)));
 }
+/// `BlockGrowFeatureEvent`'s feature is nullable: a lone dark oak sapling's
+/// random tick reaches `TreeGrower.growTree` with no feature, the event still
+/// asks, and a feature a mod supplies grows. With none supplied it stays.
+#[test]
+fn lone_dark_oak_sapling_grows_only_a_feature_a_mod_supplies() {
+    let Some(f) = fixture() else { return };
+    for supplied in [None, Some("minecraft:oak")] {
+        let mut w = World::new(f, 3);
+        w.level.supplied = supplied;
+        w.floor("grass_block", 8);
+        let pos = BlockPos::new(0, 64, 0);
+        let sapling = w.id("dark_oak_sapling", &[]);
+        w.put(pos, sapling);
+        for _ in 0..2000 {
+            if w.name(pos) != "minecraft:dark_oak_sapling" {
+                break;
+            }
+            f.behaviours.random_tick(&mut w.level, &mut w.ticks, pos);
+        }
+        let expected = if supplied.is_some() {
+            "minecraft:oak_log"
+        } else {
+            "minecraft:dark_oak_sapling"
+        };
+        assert_eq!(w.name(pos), expected);
+    }
+}
 #[test]
 fn bone_meal_on_a_client_succeeds_only_where_its_level_can_tell() {
     let Some(f) = fixture() else { return };
@@ -252,7 +344,7 @@ fn bone_meal_on_a_client_succeeds_only_where_its_level_can_tell() {
     let before = w.level.blocks.clone();
     let mut client = |pos| {
         f.behaviours
-            .bone_meal_succeeds_on_client(&mut w.level, pos, Direction::Up)
+            .bone_meal_succeeds_on_client(&mut w.level, pos, Direction::Up, None, None)
     };
     // SaplingBlock.isValidBonemealTarget needs a ServerLevel: the client passes.
     assert!(!client(BlockPos::new(0, 64, 0)));
@@ -282,7 +374,10 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         rolls: Vec<(BlockPos, BlockStateId)>,
         /// `performBonemeal` ran, and what it saw.
         performed: Vec<(BlockPos, BlockStateId)>,
+        /// How often `isValidBonemealTarget` was asked.
+        asks: std::cell::Cell<u32>,
     }
+    impl crate::level::BlockEntityNeighbors for ModLevel<'_> {}
     impl LevelAccess for ModLevel<'_> {
         fn day_time(&self) -> i64 {
             self.inner.day_time()
@@ -306,6 +401,7 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
             self.inner.emit(event);
         }
         fn is_valid_bonemeal_target(&self, _pos: BlockPos, _state: BlockStateId) -> Option<bool> {
+            self.asks.set(self.asks.get() + 1);
             self.valid
         }
         fn is_bonemeal_success(&mut self, pos: BlockPos, state: BlockStateId) -> bool {
@@ -332,13 +428,14 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         success: true,
         rolls: Vec::new(),
         performed: Vec::new(),
+        asks: Default::default(),
     };
-    assert!(b.use_bone_meal(&mut level, &mut w.ticks, pos, Direction::Up));
+    assert!(b.use_bone_meal(&mut level, &mut w.ticks, pos, Direction::Up, None, None));
     assert_eq!(level.rolls, vec![(pos, stone)]);
     assert_eq!(level.performed, vec![(pos, stone)]);
     assert!(level.inner.events.iter().any(|e| matches!(
         e,
-        LevelEvent::LevelEvent { id: 1505, pos: at, data: 15 } if *at == pos
+        LevelEvent::LevelEvent { id: 1505, pos: at, data: 15, .. } if *at == pos
     )));
     // A roll that fails still uses the meal up, without growing it.
     let mut level = ModLevel {
@@ -347,8 +444,9 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         success: false,
         rolls: Vec::new(),
         performed: Vec::new(),
+        asks: Default::default(),
     };
-    assert!(b.use_bone_meal(&mut level, &mut w.ticks, pos, Direction::Up));
+    assert!(b.use_bone_meal(&mut level, &mut w.ticks, pos, Direction::Up, None, None));
     assert!(level.performed.is_empty());
     // Refused: not a target, no roll, no growth, no meal used.
     let mut level = ModLevel {
@@ -357,8 +455,9 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         success: true,
         rolls: Vec::new(),
         performed: Vec::new(),
+        asks: Default::default(),
     };
-    assert!(!b.use_bone_meal(&mut level, &mut w.ticks, pos, Direction::Up));
+    assert!(!b.use_bone_meal(&mut level, &mut w.ticks, pos, Direction::Up, None, None));
     assert!(level.rolls.is_empty() && level.performed.is_empty());
     // A block whose template bonemeals (a crop) is the mod's instead: the
     // block's own growth doesn't run.
@@ -369,8 +468,9 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         success: true,
         rolls: Vec::new(),
         performed: Vec::new(),
+        asks: Default::default(),
     };
-    assert!(b.grow_crop(&mut level, &mut w.ticks, pos));
+    assert!(b.grow_crop(&mut level, &mut w.ticks, pos, None));
     assert_eq!(level.performed, vec![(pos, crop)]);
     assert_eq!(level.inner.block_state(pos), crop);
     // Refused by the mod: vanilla's growCrop stops, the crop keeps its meal
@@ -381,8 +481,9 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         success: true,
         rolls: Vec::new(),
         performed: Vec::new(),
+        asks: Default::default(),
     };
-    assert!(!b.grow_crop(&mut level, &mut w.ticks, pos));
+    assert!(!b.grow_crop(&mut level, &mut w.ticks, pos, None));
     assert_eq!(level.inner.block_state(pos), crop);
     // Answered nothing, the crop keeps its own bone meal and grows.
     let mut level = ModLevel {
@@ -391,8 +492,9 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         success: true,
         rolls: Vec::new(),
         performed: Vec::new(),
+        asks: Default::default(),
     };
-    assert!(b.grow_crop(&mut level, &mut w.ticks, pos));
+    assert!(b.grow_crop(&mut level, &mut w.ticks, pos, None));
     assert!(level.rolls.is_empty() && level.performed.is_empty());
     assert_ne!(level.inner.block_state(pos), crop, "the crop grew");
     // A client predicts the use with the same answer, where the block itself
@@ -404,10 +506,31 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         success: true,
         rolls: Vec::new(),
         performed: Vec::new(),
+        asks: Default::default(),
     };
-    assert!(b.bone_meal_succeeds_on_client(&mut level, pos, Direction::Up));
+    assert!(b.bone_meal_succeeds_on_client(&mut level, pos, Direction::Up, None, None));
     level.valid = Some(false);
-    assert!(!b.bone_meal_succeeds_on_client(&mut level, pos, Direction::Up));
+    assert!(!b.bone_meal_succeeds_on_client(&mut level, pos, Direction::Up, None, None));
+    // A target the event already asked about is not asked again: `growCrop`
+    // takes the check, a refusal included.
+    w.put(pos, crop);
+    let mut level = ModLevel {
+        inner: &mut w.level,
+        valid: Some(true),
+        success: true,
+        rolls: Vec::new(),
+        performed: Vec::new(),
+        asks: Default::default(),
+    };
+    let check = b.is_valid_bonemeal_target(&mut level, pos, false);
+    assert!(check.is_valid());
+    assert!(b.grow_crop(&mut level, &mut w.ticks, pos, Some(check)));
+    assert_eq!(level.asks.get(), 1);
+    assert_eq!(level.performed, vec![(pos, crop)]);
+    level.valid = Some(false);
+    let refused = b.is_valid_bonemeal_target(&mut level, pos, false);
+    assert!(!b.grow_crop(&mut level, &mut w.ticks, pos, Some(refused)));
+    assert_eq!(level.asks.get(), 2);
 }
 
 #[test]
@@ -521,6 +644,69 @@ fn crops_age_with_bone_meal() {
     assert_eq!(w.name(pos), "minecraft:torchflower");
     assert!(!w.bone_meal(pos), "torchflowers are not bonemealable");
 }
+/// A canceled `BonemealEvent` settles `growCrop`'s answer: a success takes
+/// the use without growing anything, a failure leaves only `growWaterPlant`.
+/// The event's `isValidBonemealTarget` is the check `growCrop` runs.
+#[test]
+fn a_settled_grow_crop_answer_skips_the_growth() {
+    let Some(f) = fixture() else { return };
+    let b = &f.behaviours;
+    let mut w = World::new(f, 1);
+    w.floor("stone", 4);
+    let crop = BlockPos::new(0, 64, 0);
+    let wheat = w.id("wheat", &[("age", "0")]);
+    w.put(crop, wheat);
+    let stone = BlockPos::new(3, 63, 0);
+    w.put(BlockPos::new(3, 64, 0), w.id("water", &[("level", "0")]));
+    assert!(
+        b.is_valid_bonemeal_target(&mut w.level, crop, false)
+            .is_valid()
+    );
+    assert!(
+        b.is_valid_bonemeal_target(&mut w.level, crop, true)
+            .is_valid()
+    );
+    assert!(
+        !b.is_valid_bonemeal_target(&mut w.level, stone, false)
+            .is_valid()
+    );
+    let before = w.level.blocks.clone();
+    assert!(b.use_bone_meal(
+        &mut w.level,
+        &mut w.ticks,
+        crop,
+        Direction::Up,
+        Some(true),
+        None
+    ));
+    assert_eq!(w.level.blocks, before, "a successful cancel grows nothing");
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::LevelEvent { id: 1505, pos: at, data: 15, .. } if *at == crop
+    )));
+    assert!(!b.use_bone_meal(
+        &mut w.level,
+        &mut w.ticks,
+        crop,
+        Direction::Up,
+        Some(false),
+        None
+    ));
+    assert_eq!(w.level.block_state(crop), wheat);
+    assert!(b.bone_meal_succeeds_on_client(&mut w.level, stone, Direction::Up, Some(true), None));
+    assert!(!b.bone_meal_succeeds_on_client(&mut w.level, crop, Direction::Up, Some(false), None));
+    // The water beside the clicked face still takes the meal.
+    assert!(b.bone_meal_succeeds_on_client(&mut w.level, stone, Direction::Up, Some(false), None));
+    assert!(b.use_bone_meal(
+        &mut w.level,
+        &mut w.ticks,
+        stone,
+        Direction::Up,
+        Some(false),
+        None,
+    ));
+    assert!(w.name(BlockPos::new(3, 64, 0)).ends_with("seagrass"));
+}
 #[test]
 fn tall_flowers_and_seagrass() {
     let Some(f) = fixture() else { return };
@@ -570,11 +756,184 @@ fn snowy_biomes_freeze_and_snow() {
     assert_eq!(rain.kind, PrecipitationKind::Rain);
 }
 
+/// `getHeightmapPos(MOTION_BLOCKING, pos)` goes through `Level.getHeight`:
+/// inside -30000000 <= x, z < 30000000 the column is scanned; outside it
+/// the top is the sea level + 1, whatever the column holds.
+#[test]
+fn motion_blocking_top_outside_the_world_edge_is_sea_level_plus_one() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 1);
+    let stone = w.id("stone", &[]);
+    let inside = [(-30_000_000, -30_000_000), (29_999_999, 29_999_999)];
+    let outside = [
+        (30_000_000, 0),
+        (0, 30_000_000),
+        (-30_000_001, 0),
+        (0, -30_000_001),
+    ];
+    for &(x, z) in inside.iter().chain(&outside) {
+        w.put(BlockPos::new(x, 100, z), stone);
+    }
+    let b = &f.behaviours;
+    for &(x, z) in &inside {
+        assert_eq!(
+            b.motion_blocking_top(&w.level, BlockPos::new(x, 0, z)),
+            BlockPos::new(x, 101, z),
+            "inside ({x}, {z}) scans the column"
+        );
+    }
+    let sea_plus_one = w.level.sea_level() + 1;
+    for &(x, z) in &outside {
+        assert_eq!(
+            b.motion_blocking_top(&w.level, BlockPos::new(x, 0, z)),
+            BlockPos::new(x, sea_plus_one, z),
+            "outside ({x}, {z}) is the sea level + 1"
+        );
+    }
+    // An empty outside column also answers sea level + 1, not the minimum Y.
+    assert_eq!(
+        b.motion_blocking_top(&w.level, BlockPos::new(30_000_000, 0, 5)),
+        BlockPos::new(30_000_000, sea_plus_one, 5)
+    );
+}
+
+/// `/place feature` on a live level reaches the hooks `ServerLevel` gives a
+/// feature: a bonus chest's loot table, an End spike's crystals, an End
+/// gateway's exit and a snowy biome's freezing (#20861).
+#[test]
+fn place_feature_fills_the_bonus_chest() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    w.floor("grass_block", 16);
+    let (placed, _) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:bonus_chest",
+            BlockPos::new(0, 64, 0),
+        )
+        .expect("bonus_chest is a feature");
+    assert!(placed);
+    let chests: Vec<_> = w
+        .level
+        .block_entities
+        .iter()
+        .filter(|(at, _)| w.name(*at) == "minecraft:chest")
+        .collect();
+    let [(_, nbt)] = &chests[..] else {
+        panic!("one chest: {:?}", w.level.block_entities);
+    };
+    use horizon_core::nbt::Tag;
+    assert_eq!(
+        nbt.get(&"LootTable".into()),
+        Some(&Tag::String("minecraft:chests/spawn_bonus_chest".into()))
+    );
+    assert!(matches!(
+        nbt.get(&"LootTableSeed".into()),
+        Some(Tag::Long(_))
+    ));
+}
+/// `EndSpikeFeature.place` builds the spike whose centre is in the origin's
+/// chunk, and `placeSpike` adds its crystal.
+#[test]
+fn place_feature_puts_a_crystal_on_the_end_spike() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    // The level's seed is 0; its spikes sit on a circle of radius 42.
+    let spike = crate::worldgen::end_spike::spikes_for_seed(0)[0];
+    let (placed, entities) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:end_spike",
+            BlockPos::new(spike.center_x, 64, spike.center_z),
+        )
+        .expect("end_spike is a feature");
+    assert!(placed);
+    assert_eq!(entities.len(), 1, "the spike's crystal");
+    use horizon_core::nbt::Tag;
+    for crystal in &entities {
+        assert_eq!(
+            crystal.get(&"id".into()),
+            Some(&Tag::String("minecraft:end_crystal".into()))
+        );
+        let Some(Tag::List(p)) = crystal.get(&"Pos".into()) else {
+            panic!("Pos: {crystal:?}");
+        };
+        let [Tag::Double(x), Tag::Double(y), Tag::Double(z)] = p[..] else {
+            panic!("Pos: {p:?}");
+        };
+        let [x, y, z] = [x, y, z].map(f64::from_bits);
+        let at = BlockPos::new(x.floor() as i32, y as i32, z.floor() as i32);
+        assert_eq!(w.name(at), "minecraft:fire", "the crystal stands in fire");
+        assert_eq!(w.name(at.offset(0, -1, 0)), "minecraft:bedrock");
+    }
+}
+#[test]
+fn place_feature_end_gateway_return_leads_to_its_exit() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    let origin = BlockPos::new(0, 80, 0);
+    let (placed, _) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:end_gateway_return",
+            origin,
+        )
+        .expect("end_gateway_return is a feature");
+    assert!(placed, "vanilla reports success");
+    assert_eq!(w.name(origin), "minecraft:end_gateway");
+    let Some((_, nbt)) = w
+        .level
+        .block_entities
+        .iter()
+        .rev()
+        .find(|(at, _)| *at == origin)
+    else {
+        panic!("a gateway block entity: {:?}", w.level.block_entities);
+    };
+    use horizon_core::nbt::Tag;
+    assert_eq!(
+        nbt.get(&"exit_portal".into()),
+        Some(&Tag::IntArray(vec![100, 50, 0]))
+    );
+    assert_eq!(nbt.get(&"ExactTeleport".into()), Some(&Tag::Byte(1)));
+}
+#[test]
+fn place_feature_freeze_top_layer_freezes_and_snows() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 5);
+    w.level.biome = "minecraft:snowy_plains";
+    w.floor("grass_block", 16);
+    let water = w.id("water", &[]);
+    w.put(BlockPos::new(1, 63, 0), water);
+    let (placed, _) = f
+        .behaviours
+        .place_feature(
+            &mut w.level,
+            &mut w.ticks,
+            "minecraft:freeze_top_layer",
+            BlockPos::new(0, 64, 0),
+        )
+        .expect("freeze_top_layer is a feature");
+    assert!(placed);
+    assert_eq!(w.name(BlockPos::new(1, 63, 0)), "minecraft:ice");
+    assert_eq!(w.name(BlockPos::new(0, 64, 0)), "minecraft:snow");
+    assert_eq!(
+        w.level.block_state(BlockPos::new(0, 63, 0)),
+        w.id("grass_block", &[("snowy", "true")])
+    );
+}
+
 #[test]
 fn a_template_with_entities_and_no_blocks_places_them() {
-    use crate::{
-        nbt::{Compound, JavaString, Tag},
-        worldgen::structure::{EntityInfo, Mirror, Rotation, StructureTemplate, save_nbt},
+    use {
+        crate::worldgen::structure::{EntityInfo, Mirror, Rotation, StructureTemplate, save_nbt},
+        horizon_core::nbt::{Compound, JavaString, Tag},
     };
     let Some(f) = fixture() else { return };
     let resources = f
@@ -667,6 +1026,121 @@ fn eyeblossoms_open_at_night_and_wake_neighbours() {
     );
     assert!(w.level.events.iter().any(|e| matches!(e, LevelEvent::Sound { sound, .. } if &**sound == "minecraft:block.eyeblossom.open_long")));
 }
+/// A data pack's `gameplay/eyeblossom_open` timeline layer replaces the
+/// built-in day window: vanilla samples the attribute
+/// (`level.environmentAttributes().getValue(EYEBLOSSOM_OPEN, pos)`), so a pack
+/// whose track opens only from tick 1000 to 2000 blooms then — not at night.
+#[test]
+fn a_datapack_eyeblossom_timeline_shifts_the_bloom_window() {
+    let Some(f) = fixture() else { return };
+    let mut w = World::new(f, 4);
+    w.floor("grass_block", 4);
+    let pos = BlockPos::new(0, 64, 0);
+    w.put(pos, w.id("closed_eyeblossom", &[]));
+    let pack = serde_json::json!({
+        "clock": "minecraft:overworld",
+        "period_ticks": 24000,
+        "tracks": {
+            "minecraft:gameplay/eyeblossom_open": {
+                "keyframes": [
+                    {"ticks": 1000, "value": true},
+                    {"ticks": 2000, "value": false},
+                ],
+            },
+        },
+    });
+    let timeline = crate::environment_timeline::Timeline::parse(&pack).expect("timeline");
+    let mut builder = crate::environment_system::Builder::default();
+    builder.timeline_layer(&timeline);
+    w.level.eyeblossom_system = Some(builder.build());
+    // Tick 13000 is inside the built-in window but outside the pack's: stays closed.
+    w.level.day = 13_000;
+    f.behaviours.random_tick(&mut w.level, &mut w.ticks, pos);
+    assert_eq!(
+        w.name(pos),
+        "minecraft:closed_eyeblossom",
+        "the pack's window has not opened at 13000"
+    );
+    // Tick 1500 is inside the pack's window but outside the built-in one: opens.
+    w.level.day = 1500;
+    f.behaviours.random_tick(&mut w.level, &mut w.ticks, pos);
+    assert_eq!(
+        w.name(pos),
+        "minecraft:open_eyeblossom",
+        "the pack's window opens at 1500"
+    );
+}
+/// `EyeblossomBlock.Type.spawnTransformParticle` (and the same call in
+/// `FlowerPotBlock.randomTick`): a state change draws a lifetime and a
+/// velocity from the level random and sends one trail particle from the
+/// block's centre, coloured by the type the block becomes.
+#[test]
+fn eyeblossom_state_changes_send_one_trail_particle_of_the_new_colour() {
+    let Some(f) = fixture() else { return };
+    // `EyeblossomBlock.Type.OPEN` and `CLOSED`'s `particleColor`.
+    let (open_color, closed_color) = (16_545_810_u32, 6_250_335_u32);
+    // The target and duration `EyeblossomBlock.Type.spawnTransformParticle`
+    // sends for these level seeds: taken from the pinned 26.3 jar, its own
+    // `RandomSource.create(seed)` and `Vec3` at the block's centre, not from
+    // the formulas under test.
+    let (open_target, open_duration) = (
+        [
+            0.806_652_791_887_043_2,
+            66.159_363_459_920_83,
+            0.988_928_599_005_058_9,
+        ],
+        24,
+    );
+    let (closed_target, closed_duration) = (
+        [
+            1.827_759_314_454_496,
+            66.677_501_862_415_44,
+            1.611_892_263_437_135_8,
+        ],
+        24,
+    );
+    fn trails(w: &World) -> Vec<(BlockPos, [f64; 3], u32, i32)> {
+        w.level
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                LevelEvent::TrailParticle {
+                    pos,
+                    target,
+                    color,
+                    duration,
+                } => Some((*pos, *target, *color, *duration)),
+                _ => None,
+            })
+            .collect()
+    }
+    // A planted closed flower at night opens: the OPEN type's colour.
+    let mut w = World::new(f, 7);
+    w.floor("grass_block", 4);
+    let pos = BlockPos::new(0, 64, 0);
+    w.put(pos, w.id("closed_eyeblossom", &[]));
+    w.level.day = 13000;
+    f.behaviours.random_tick(&mut w.level, &mut w.ticks, pos);
+    assert_eq!(w.name(pos), "minecraft:open_eyeblossom");
+    assert_eq!(
+        trails(&w),
+        vec![(pos, open_target, open_color, open_duration)],
+        "the opening flower sends the open type's trail"
+    );
+    // A potted open flower by day closes: the CLOSED type's colour.
+    let mut w = World::new(f, 9);
+    w.floor("grass_block", 4);
+    let pot = BlockPos::new(1, 64, 1);
+    w.put(pot, w.id("potted_open_eyeblossom", &[]));
+    w.level.day = 6000;
+    f.behaviours.random_tick(&mut w.level, &mut w.ticks, pot);
+    assert_eq!(w.name(pot), "minecraft:potted_closed_eyeblossom");
+    assert_eq!(
+        trails(&w),
+        vec![(pot, closed_target, closed_color, closed_duration)],
+        "the closing pot sends the closed type's trail"
+    );
+}
 #[test]
 fn turtle_eggs_crack_at_dawn_on_sand() {
     let Some(f) = fixture() else { return };
@@ -717,6 +1191,51 @@ fn sniffer_eggs_crack_twice_then_hatch_a_snifflet() {
             ..
         }
     )));
+}
+/// `SnifferEggBlock.hatchBoost`: the ground under a placed egg is tested
+/// against the world's `#sniffer_egg_hatch_boost`, so a data pack that replaces
+/// it with pale moss makes pale moss boost (level event 3009) and moss not.
+#[test]
+#[ignore = "daily"]
+fn a_data_pack_s_hatch_boost_tag_picks_the_ground_that_hatches_sooner() {
+    use crate::worldgen::overrides::WorldgenOverrides;
+    let Some(base) = fixture() else { return };
+    let root = std::env::var_os("HORIZON_RESOURCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    let mut overrides = WorldgenOverrides::default();
+    overrides.add_tag(
+        "block_tags",
+        "minecraft:sniffer_egg_hatch_boost",
+        "file/pale",
+        r#"{"replace":true,"values":["minecraft:pale_moss_block"]}"#.into(),
+    );
+    let data = GeneratorData::load_with(&root.join("worldgen"), base.registry, &overrides)
+        .expect("worldgen data");
+    let behaviours = Behaviours::load(base.registry, &root).expect("behaviours");
+    let features = LiveFeatures::new(&data).expect("features").expect("bundle");
+    behaviours.set_live_features(Arc::new(features));
+    let f: &'static Fixture = Box::leak(Box::new(Fixture {
+        registry: base.registry,
+        behaviours,
+    }));
+    for (ground, boosted) in [("pale_moss_block", true), ("moss_block", false)] {
+        let mut w = World::new(f, 5);
+        w.floor(ground, 1);
+        let pos = BlockPos::new(0, 64, 0);
+        let egg = w.id("sniffer_egg", &[]);
+        f.behaviours
+            .set_block(&mut w.level, &mut w.ticks, pos, egg, flags::UPDATE_ALL);
+        let particles =
+            w.level.events.iter().any(
+                |e| matches!(e, LevelEvent::LevelEvent { id: 3009, pos: at, .. } if *at == pos),
+            );
+        assert_eq!(particles, boosted, "{ground}");
+    }
 }
 #[test]
 fn a_non_strict_template_updates_its_shapes_and_neighbours() {
@@ -790,74 +1309,116 @@ fn a_non_strict_template_updates_its_shapes_and_neighbours() {
         );
     }
 }
-/// `LevelAccess::block_grow` is asked before a growth step and its cancel
-/// leaves the block as it was: a cactus whose level cancels every step keeps
-/// its age, and the step it asked about was the age going up by one.
+
+/// One random tick of `state` at the origin with the crop hook answering
+/// `answer`: the block after it, what the hooks heard, and the random's state.
+fn crop_tick(
+    f: &'static Fixture,
+    state: (&str, &[(&str, &str)]),
+    soil: &str,
+    answer: Option<bool>,
+) -> (World, u64) {
+    let mut w = World::new(f, 11);
+    w.floor(soil, 2);
+    let origin = BlockPos::new(0, 64, 0);
+    let id = w.id(state.0, state.1);
+    w.put(origin, id);
+    w.level.crop = answer;
+    f.behaviours.random_tick(&mut w.level, &mut w.ticks, origin);
+    let rolled = w.level.random.state();
+    (w, rolled)
+}
+
 #[test]
-fn a_cancelled_growth_step_leaves_the_block() {
-    /// A level that records each growth step and cancels it when `cancel`.
-    struct GrowLevel<'a> {
-        inner: &'a mut Level,
-        cancel: bool,
-        asked: Vec<(BlockPos, BlockStateId, BlockStateId)>,
-    }
-    impl LevelAccess for GrowLevel<'_> {
-        fn day_time(&self) -> i64 {
-            self.inner.day_time()
-        }
-        fn block_state(&self, pos: BlockPos) -> BlockStateId {
-            self.inner.block_state(pos)
-        }
-        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
-            self.inner.set_raw(pos, state)
-        }
-        fn is_loaded(&self, pos: BlockPos) -> bool {
-            self.inner.is_loaded(pos)
-        }
-        fn random(&mut self) -> &mut LegacyRandom {
-            self.inner.random()
-        }
-        fn game_time(&self) -> i64 {
-            self.inner.game_time()
-        }
-        fn emit(&mut self, event: LevelEvent) {
-            self.inner.emit(event);
-        }
-        fn block_grow(
-            &mut self,
-            pos: BlockPos,
-            from: BlockStateId,
-            to: BlockStateId,
-            cancel: &mut bool,
-        ) {
-            self.asked.push((pos, from, to));
-            *cancel = self.cancel;
-        }
-    }
+fn the_crop_hook_decides_growth_and_keeps_vanillas_rolls() {
     let Some(f) = fixture() else { return };
-    let mut w = World::new(f, 5);
-    w.floor("sand", 4);
-    let pos = BlockPos::new(0, 64, 0);
-    let young = w.id("cactus", &[("age", "0")]);
-    let older = w.id("cactus", &[("age", "1")]);
-    w.put(pos, young);
-    let mut level = GrowLevel {
-        inner: &mut w.level,
-        cancel: true,
-        asked: Vec::new(),
+    let origin = BlockPos::new(0, 64, 0);
+    let wheat = ("wheat", &[("age", "0")][..]);
+    let (vanilla, rolled) = crop_tick(f, wheat, "farmland", None);
+    let [(at, roll)] = vanilla.level.crop_asked[..] else {
+        panic!("one Pre: {:?}", vanilla.level.crop_asked);
     };
-    f.behaviours.random_tick(&mut level, &mut w.ticks, pos);
-    assert_eq!(level.asked, vec![(pos, young, older)]);
-    assert_eq!(
-        level.block_state(pos),
-        young,
-        "a cancelled step grows nothing"
-    );
-    level.cancel = false;
-    f.behaviours.random_tick(&mut level, &mut w.ticks, pos);
-    assert_eq!(
-        level.block_state(pos),
-        older,
-        "an allowed step grows as before"
-    );
+    assert_eq!(at, origin);
+    let young = vanilla.id("wheat", &[("age", "0")]);
+    let grown = vanilla.id("wheat", &[("age", "1")]);
+    assert_eq!(vanilla.level.block_state(origin) == grown, roll);
+    for answer in [false, true] {
+        let (w, after) = crop_tick(f, wheat, "farmland", Some(answer));
+        assert_eq!(after, rolled, "the roll is drawn whatever the mod says");
+        assert_eq!(w.level.block_state(origin) == grown, answer);
+        let posts: &[_] = if answer { &[(origin, young)] } else { &[] };
+        assert_eq!(w.level.crop_grown, posts);
+    }
+
+    // Cactus asks for the block above, and a denied one doesn't age.
+    let cactus = ("cactus", &[("age", "0")][..]);
+    let (w, _) = crop_tick(f, cactus, "sand", Some(false));
+    assert_eq!(w.level.crop_asked, [(origin.offset(0, 1, 0), true)]);
+    assert_eq!(w.level.block_state(origin), w.id("cactus", &[("age", "0")]));
+}
+
+/// Live `place_inline_feature` forwards the level's dimension id and world seed to mod features.
+#[test]
+fn place_inline_feature_reads_live_level_dimension_and_seed() {
+    use crate::worldgen::mod_features::{
+        ModFeature, ModFeatureRandom, ModFeatureType, ModFeatureTypes, ModFeatureWorld,
+        with_test_types,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    let Some(f) = fixture() else { return };
+
+    struct RecorderType(Arc<Mutex<Vec<(Option<String>, Option<i64>)>>>);
+    struct Recorder(Arc<Mutex<Vec<(Option<String>, Option<i64>)>>>);
+    impl ModFeatureType for RecorderType {
+        fn decode(&self, _json: &str) -> Result<Arc<dyn ModFeature>, String> {
+            Ok(Arc::new(Recorder(self.0.clone())))
+        }
+    }
+    impl ModFeature for Recorder {
+        fn place(
+            &self,
+            world: &mut dyn ModFeatureWorld,
+            _: &mut dyn ModFeatureRandom,
+            _: [i32; 3],
+        ) -> Result<bool, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((world.dimension().map(str::to_owned), world.seed()));
+            Ok(true)
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let types: ModFeatureTypes = BTreeMap::from([(
+        "test_live:record".to_owned(),
+        Arc::new(RecorderType(seen.clone())) as Arc<dyn ModFeatureType>,
+    )]);
+    with_test_types(&types, || {
+        for (dim, expected, seed) in [
+            (Dimension::Overworld, "minecraft:overworld", 111),
+            (Dimension::Nether, "minecraft:the_nether", 222),
+        ] {
+            let mut w = World::new(f, 5);
+            w.level.dimension = dim;
+            w.level.world_seed = seed;
+            let (placed, _) = f
+                .behaviours
+                .place_inline_feature(
+                    &mut w.level,
+                    &mut w.ticks,
+                    r#"{"type":"test_live:record"}"#,
+                    BlockPos::new(0, 64, 0),
+                )
+                .expect("inline mod feature decodes");
+            assert!(placed);
+            assert_eq!(
+                seen.lock().unwrap().pop(),
+                Some((Some(expected.to_owned()), Some(seed)))
+            );
+        }
+        assert!(seen.lock().unwrap().is_empty(), "no extra records");
+    });
 }

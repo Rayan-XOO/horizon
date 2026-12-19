@@ -1,0 +1,6 @@
+# A mob breaker's crack reaches only guests within 32 blocks, a breaking
+# dragon sends level event 2008, and a failed port bind falls back to 25564
+# (prepared vanilla resources / a socket bind).
+horizon-client game::lan_actions::crack_feedback_tests::a_mob_breakers_crack_reaches_only_guests_within_32_blocks lib daily resources
+horizon-client game::dragon::walls_tests::a_breaking_dragon_sends_2008_at_a_random_block_of_the_box lib daily resources
+horizon-client-lib lan::tests::a_failed_port_bind_falls_back_to_25564 lib daily network

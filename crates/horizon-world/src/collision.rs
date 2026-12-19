@@ -3,16 +3,18 @@
 //! Java's no-context BlockState.getCollisionShape uses its cache when present.
 //! The overload taking CollisionContext always calls block behavior instead.
 //! This module covers the cached branch only; uncached states remain explicit.
-use crate::{
-    DATA_VERSION,
-    chunk::BlockSection,
-    collision_context::EntityContextKind,
-    compression::invalid,
-    nbt::Tag,
-    registry::{BlockRegistry, BlockStateId, BlockTable},
-};
+use crate::collision_context::EntityContextKind;
 use horizon_core::geometry::{Axis, VoxelShape};
 use std::{collections::HashMap, io};
+use {
+    crate::{
+        DATA_VERSION,
+        chunk::BlockSection,
+        compression::invalid,
+        registry::{BlockRegistry, BlockStateId, BlockTable},
+    },
+    horizon_core::nbt::Tag,
+};
 
 /// `PipeBlock`'s shape for `size` pixels across (`makeShapes`): the core
 /// cube, with an arm from the centre out to each joined side (`sides` by
@@ -57,13 +59,17 @@ struct GridKey {
 }
 
 pub struct CachedCollisionRegistry<'r> {
-    registry: &'r BlockRegistry,
-    shapes: Vec<VoxelShape>,
-    state_shapes: Vec<i32>,
-    grid_count: usize,
-    canonical_identities: bool,
-    contexts: HashMap<BlockStateId, [Option<usize>; 9]>,
-    outline_edges: HashMap<usize, Vec<[f64; 6]>>,
+    pub(crate) registry: &'r BlockRegistry,
+    pub(crate) shapes: Vec<VoxelShape>,
+    pub(crate) state_shapes: Vec<i32>,
+    pub(crate) grid_count: usize,
+    pub(crate) canonical_identities: bool,
+    pub(crate) contexts: HashMap<BlockStateId, [Option<usize>; 9]>,
+    pub(crate) outline_edges: HashMap<usize, Vec<[f64; 6]>>,
+    pub(crate) scaffolding_collision: std::collections::HashSet<BlockStateId>,
+    /// Declared mod states whose block takes its shapes from its block entity
+    /// (`shapes_from_block_entity`).
+    pub(crate) block_entity_shapes: std::collections::HashSet<BlockStateId>,
 }
 impl<'r> CachedCollisionRegistry<'r> {
     pub fn registry(&self) -> &'r BlockRegistry {
@@ -281,6 +287,30 @@ impl<'r> CachedCollisionRegistry<'r> {
                 }
             }
         }
+        let mut scaffolding_collision = std::collections::HashSet::new();
+        if let Some(states) = tag.get("scaffolding_collision") {
+            let Tag::IntArray(states) = states else {
+                return Err(invalid("scaffolding_collision is not an int array"));
+            };
+            for &state in states {
+                if state < 0 || state as usize >= registry.len() {
+                    return Err(invalid("scaffolding_collision state outside registry"));
+                }
+                scaffolding_collision.insert(BlockStateId(state as u32));
+            }
+        }
+        let mut block_entity_shapes = std::collections::HashSet::new();
+        if let Some(states) = tag.get("block_entity_shapes") {
+            let Tag::IntArray(states) = states else {
+                return Err(invalid("block_entity_shapes is not an int array"));
+            };
+            for &state in states {
+                if state < 0 || state as usize >= registry.len() {
+                    return Err(invalid("block_entity_shapes state outside registry"));
+                }
+                block_entity_shapes.insert(BlockStateId(state as u32));
+            }
+        }
         Ok(Self {
             registry,
             shapes,
@@ -289,7 +319,18 @@ impl<'r> CachedCollisionRegistry<'r> {
             canonical_identities,
             contexts,
             outline_edges,
+            scaffolding_collision,
+            block_entity_shapes,
         })
+    }
+    /// Whether `state` is a declared mod state whose block takes its shapes from its block
+    /// entity (`shapes_from_block_entity`).
+    pub fn has_block_entity_shapes(&self, state: BlockStateId) -> bool {
+        self.block_entity_shapes.contains(&state)
+    }
+    /// Whether `state` is a declared mod block using scaffolding-style collision.
+    pub fn is_scaffolding_collision(&self, state: BlockStateId) -> bool {
+        self.scaffolding_collision.contains(&state)
     }
     pub fn has_context_shapes(&self, state: BlockStateId) -> bool {
         self.contexts.contains_key(&state)

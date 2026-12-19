@@ -5,7 +5,7 @@ use core::sync::atomic::Ordering;
 use arrayvec::ArrayVec;
 use glow::HasContext;
 
-use super::{conv::is_layered_target, lock, Command as C, PrivateCapabilities};
+use super::{conv::is_layered_target, Command as C, PrivateCapabilities};
 
 const DEBUG_ID: u32 = 0;
 
@@ -51,6 +51,123 @@ fn get_z_offset(target: u32, base: &crate::TextureCopyBase) -> u32 {
 }
 
 impl super::Queue {
+    /// Attaches one mip level and layer (or 3D slice, or cube face) of `texture` to
+    /// `attachment` of the framebuffer bound at `fbo_target`.
+    unsafe fn attach_copy_level(
+        gl: &glow::Context,
+        fbo_target: u32,
+        attachment: u32,
+        texture: Option<glow::Texture>,
+        target: u32,
+        base: &crate::TextureCopyBase,
+    ) {
+        if is_layered_target(target) {
+            unsafe {
+                gl.framebuffer_texture_layer(
+                    fbo_target,
+                    attachment,
+                    texture,
+                    base.mip_level as i32,
+                    get_z_offset(target, base) as i32,
+                )
+            };
+        } else {
+            unsafe {
+                gl.framebuffer_texture_2d(
+                    fbo_target,
+                    attachment,
+                    get_2d_target(target, base.array_layer),
+                    texture,
+                    base.mip_level as i32,
+                )
+            };
+        }
+    }
+
+    /// `CopyTextureToTexture` for depth and stencil: `glBlitFramebuffer` from `copy_fbo`
+    /// (read) to `draw_fbo` (draw), with the textures on their depth or stencil attachments.
+    /// A render pass leaves its attachments on `draw_fbo` until the next pass's
+    /// `ResetFramebuffer`, so every attachment of both framebuffers is taken off first: a
+    /// stale image (say a multisampled colour target of an earlier multi-target pass) would
+    /// make the blit's framebuffer incomplete and the blit write nothing. The copy's own
+    /// images are detached after.
+    unsafe fn blit_depth_stencil(
+        &self,
+        gl: &glow::Context,
+        src: glow::Texture,
+        src_target: u32,
+        dst: glow::Texture,
+        dst_target: u32,
+        copy: &crate::TextureCopy,
+    ) {
+        let aspect = copy.src_base.aspect;
+        let depth = aspect.contains(crate::FormatAspects::DEPTH);
+        let stencil = aspect.contains(crate::FormatAspects::STENCIL);
+        let (attachment, mask) = match (depth, stencil) {
+            (true, true) => (
+                glow::DEPTH_STENCIL_ATTACHMENT,
+                glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT,
+            ),
+            (true, false) => (glow::DEPTH_ATTACHMENT, glow::DEPTH_BUFFER_BIT),
+            _ => (glow::STENCIL_ATTACHMENT, glow::STENCIL_BUFFER_BIT),
+        };
+        let fbos = [
+            (
+                glow::READ_FRAMEBUFFER,
+                self.copy_fbo,
+                src,
+                src_target,
+                &copy.src_base,
+            ),
+            (
+                glow::DRAW_FRAMEBUFFER,
+                self.draw_fbo,
+                dst,
+                dst_target,
+                &copy.dst_base,
+            ),
+        ];
+        for &(fbo_target, fbo, texture, target, base) in &fbos {
+            unsafe { gl.bind_framebuffer(fbo_target, Some(fbo)) };
+            unsafe { self.detach_all(gl, fbo_target) };
+            unsafe {
+                Self::attach_copy_level(gl, fbo_target, attachment, Some(texture), target, base)
+            };
+        }
+        let (src, dst) = (copy.src_base.origin, copy.dst_base.origin);
+        let (width, height) = (copy.size.width as i32, copy.size.height as i32);
+        unsafe {
+            gl.blit_framebuffer(
+                src.x as i32,
+                src.y as i32,
+                src.x as i32 + width,
+                src.y as i32 + height,
+                dst.x as i32,
+                dst.y as i32,
+                dst.x as i32 + width,
+                dst.y as i32 + height,
+                mask,
+                glow::NEAREST,
+            )
+        };
+        for &(fbo_target, _, _, target, base) in &fbos {
+            unsafe { Self::attach_copy_level(gl, fbo_target, attachment, None, target, base) };
+        }
+        unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None) };
+        unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.draw_fbo)) };
+    }
+
+    /// Takes every image off the framebuffer bound at `fbo_target`: its depth and stencil
+    /// attachments and each colour slot, as `ResetFramebuffer` does for `draw_fbo`. A null
+    /// texture detaches whatever is attached there, a renderbuffer included.
+    unsafe fn detach_all(&self, gl: &glow::Context, fbo_target: u32) {
+        let colours =
+            (0..self.shared.limits.max_color_attachments).map(|i| glow::COLOR_ATTACHMENT0 + i);
+        for attachment in [glow::DEPTH_STENCIL_ATTACHMENT].into_iter().chain(colours) {
+            unsafe { gl.framebuffer_texture_2d(fbo_target, attachment, glow::TEXTURE_2D, None, 0) };
+        }
+    }
+
     /// Performs a manual shader clear, used as a workaround for a clearing bug on mesa
     unsafe fn perform_shader_clear(&self, gl: &glow::Context, draw_buffer: u32, color: [f32; 4]) {
         let shader_clear = self
@@ -193,7 +310,7 @@ impl super::Queue {
         &self,
         gl: &glow::Context,
         command: &C,
-        #[cfg_attr(target_arch = "wasm32", allow(unused))] data_bytes: &[u8],
+        #[cfg_attr(target_family = "wasm", allow(unused))] data_bytes: &[u8],
         queries: &[glow::Query],
     ) {
         match *command {
@@ -387,7 +504,7 @@ impl super::Queue {
                     }
                 }
                 None => {
-                    let mut map_state = lock(&dst.map_state);
+                    let mut map_state = dst.map_state.lock();
                     map_state.data.as_mut().unwrap().as_mut_slice()
                         [range.start as usize..range.end as usize]
                         .fill(0);
@@ -430,7 +547,7 @@ impl super::Queue {
                         };
                     }
                     (Some(src), None) => {
-                        let mut map_state = lock(&dst.map_state);
+                        let mut map_state = dst.map_state.lock();
                         let dst_data = &mut map_state.data.as_mut().unwrap().as_mut_slice()
                             [copy.dst_offset as usize..copy.dst_offset as usize + size];
 
@@ -445,7 +562,7 @@ impl super::Queue {
                         };
                     }
                     (None, Some(dst)) => {
-                        let map_state = lock(&src.map_state);
+                        let map_state = src.map_state.lock();
                         let src_data = &map_state.data.as_ref().unwrap().as_slice()
                             [copy.src_offset as usize..copy.src_offset as usize + size];
                         unsafe { gl.bind_buffer(copy_dst_target, Some(dst)) };
@@ -547,11 +664,6 @@ impl super::Queue {
                                 v,
                             );
                         },
-                        #[cfg(not(web_sys_unstable_apis))]
-                        wgt::ExternalImageSource::VideoFrame(_) => {
-                            unimplemented!("web_sys_unstable_apis is needed for glow")
-                        }
-                        #[cfg(web_sys_unstable_apis)]
                         wgt::ExternalImageSource::VideoFrame(ref v) => unsafe {
                             gl.tex_sub_image_3d_with_video_frame(
                                 dst_target,
@@ -597,7 +709,28 @@ impl super::Queue {
                                 c,
                             );
                         },
-                        wgt::ExternalImageSource::OffscreenCanvas(_) => unreachable!(),
+                        wgt::ExternalImageSource::OffscreenCanvas(ref c) => unsafe {
+                            // WebGL2's `texSubImage3D` accepts any `TexImageSource`,
+                            // including `OffscreenCanvas`, but web-sys 0.3.x generates
+                            // no typed overload for it. Re-wrap the same JS object as
+                            // `HtmlCanvasElement` — a type-erased pass-through, not a
+                            // conversion; the browser dispatches on the real object.
+                            // Tracked in wasm-bindgen PR#5312.
+                            use wasm_bindgen::JsCast as _;
+                            gl.tex_sub_image_3d_with_html_canvas_element(
+                                dst_target,
+                                copy.dst_base.mip_level as i32,
+                                copy.dst_base.origin.x as i32,
+                                copy.dst_base.origin.y as i32,
+                                z_offset as i32,
+                                copy.size.width as i32,
+                                copy.size.height as i32,
+                                copy.size.depth as i32,
+                                format_desc.external,
+                                format_desc.data_type,
+                                c.unchecked_ref(),
+                            );
+                        },
                     }
                 } else {
                     let dst_target = get_2d_target(dst_target, copy.dst_base.array_layer);
@@ -642,11 +775,6 @@ impl super::Queue {
                                 v,
                             )
                         },
-                        #[cfg(not(web_sys_unstable_apis))]
-                        wgt::ExternalImageSource::VideoFrame(_) => {
-                            unimplemented!("web_sys_unstable_apis is needed for glow")
-                        }
-                        #[cfg(web_sys_unstable_apis)]
                         wgt::ExternalImageSource::VideoFrame(ref v) => unsafe {
                             gl.tex_sub_image_2d_with_video_frame_and_width_and_height(
                                 dst_target,
@@ -686,7 +814,23 @@ impl super::Queue {
                                 c,
                             )
                         },
-                        wgt::ExternalImageSource::OffscreenCanvas(_) => unreachable!(),
+                        wgt::ExternalImageSource::OffscreenCanvas(ref c) => unsafe {
+                            // Same `TexImageSource` pass-through as the 3D path above:
+                            // web-sys 0.3.x has no `OffscreenCanvas` overload, so the
+                            // handle rides the `HtmlCanvasElement` binding unchanged.
+                            use wasm_bindgen::JsCast as _;
+                            gl.tex_sub_image_2d_with_html_canvas_and_width_and_height(
+                                dst_target,
+                                copy.dst_base.mip_level as i32,
+                                copy.dst_base.origin.x as i32,
+                                copy.dst_base.origin.y as i32,
+                                copy.size.width as i32,
+                                copy.size.height as i32,
+                                format_desc.external,
+                                format_desc.data_type,
+                                c.unchecked_ref(),
+                            )
+                        },
                     }
                 }
 
@@ -706,59 +850,72 @@ impl super::Queue {
                 dst_target,
                 ref copy,
             } => {
-                //TODO: handle 3D copies
-                unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.copy_fbo)) };
-                if is_layered_target(src_target) {
-                    //TODO: handle GLES without framebuffer_texture_3d
-                    unsafe {
-                        gl.framebuffer_texture_layer(
-                            glow::READ_FRAMEBUFFER,
-                            glow::COLOR_ATTACHMENT0,
-                            Some(src),
-                            copy.src_base.mip_level as i32,
-                            copy.src_base.array_layer as i32,
-                        )
-                    };
-                } else {
-                    unsafe {
-                        gl.framebuffer_texture_2d(
-                            glow::READ_FRAMEBUFFER,
-                            glow::COLOR_ATTACHMENT0,
-                            src_target,
-                            Some(src),
-                            copy.src_base.mip_level as i32,
-                        )
-                    };
+                // Depth and stencil can't go through `glCopyTexSubImage*`, which reads the read
+                // buffer's colour: GLES refuses a depth destination and a depth source on
+                // COLOR_ATTACHMENT0 reads nothing. Blit between the framebuffers instead.
+                // Horizon patch (#2386); WebGPU copies need the same format on both sides.
+                let aspect = copy.src_base.aspect;
+                if aspect.intersects(crate::FormatAspects::DEPTH | crate::FormatAspects::STENCIL) {
+                    unsafe { self.blit_depth_stencil(gl, src, src_target, dst, dst_target, copy) };
+                    return;
                 }
-
+                unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.copy_fbo)) };
                 unsafe { gl.bind_texture(dst_target, Some(dst)) };
-                if is_layered_target(dst_target) {
-                    unsafe {
-                        gl.copy_tex_sub_image_3d(
-                            dst_target,
-                            copy.dst_base.mip_level as i32,
-                            copy.dst_base.origin.x as i32,
-                            copy.dst_base.origin.y as i32,
-                            get_z_offset(dst_target, &copy.dst_base) as i32,
-                            copy.src_base.origin.x as i32,
-                            copy.src_base.origin.y as i32,
-                            copy.size.width as i32,
-                            copy.size.height as i32,
-                        )
-                    };
-                } else {
-                    unsafe {
-                        gl.copy_tex_sub_image_2d(
-                            get_2d_target(dst_target, copy.dst_base.array_layer),
-                            copy.dst_base.mip_level as i32,
-                            copy.dst_base.origin.x as i32,
-                            copy.dst_base.origin.y as i32,
-                            copy.src_base.origin.x as i32,
-                            copy.src_base.origin.y as i32,
-                            copy.size.width as i32,
-                            copy.size.height as i32,
-                        )
-                    };
+
+                // The read framebuffer holds a single 2D slice at a time, so a copy of
+                // depth > 1 is issued one slice per iteration.
+                for z in 0..copy.size.depth {
+                    if is_layered_target(src_target) {
+                        //TODO: handle GLES without framebuffer_texture_3d
+                        unsafe {
+                            gl.framebuffer_texture_layer(
+                                glow::READ_FRAMEBUFFER,
+                                glow::COLOR_ATTACHMENT0,
+                                Some(src),
+                                copy.src_base.mip_level as i32,
+                                (get_z_offset(src_target, &copy.src_base) + z) as i32,
+                            )
+                        };
+                    } else {
+                        unsafe {
+                            gl.framebuffer_texture_2d(
+                                glow::READ_FRAMEBUFFER,
+                                glow::COLOR_ATTACHMENT0,
+                                get_2d_target(src_target, copy.src_base.array_layer + z),
+                                Some(src),
+                                copy.src_base.mip_level as i32,
+                            )
+                        };
+                    }
+
+                    if is_layered_target(dst_target) {
+                        unsafe {
+                            gl.copy_tex_sub_image_3d(
+                                dst_target,
+                                copy.dst_base.mip_level as i32,
+                                copy.dst_base.origin.x as i32,
+                                copy.dst_base.origin.y as i32,
+                                (get_z_offset(dst_target, &copy.dst_base) + z) as i32,
+                                copy.src_base.origin.x as i32,
+                                copy.src_base.origin.y as i32,
+                                copy.size.width as i32,
+                                copy.size.height as i32,
+                            )
+                        };
+                    } else {
+                        unsafe {
+                            gl.copy_tex_sub_image_2d(
+                                get_2d_target(dst_target, copy.dst_base.array_layer + z),
+                                copy.dst_base.mip_level as i32,
+                                copy.dst_base.origin.x as i32,
+                                copy.dst_base.origin.y as i32,
+                                copy.src_base.origin.x as i32,
+                                copy.src_base.origin.y as i32,
+                                copy.size.width as i32,
+                                copy.size.height as i32,
+                            )
+                        };
+                    }
                 }
             }
             C::CopyBufferToTexture {
@@ -794,7 +951,7 @@ impl super::Queue {
                             glow::PixelUnpackData::BufferOffset(copy.buffer_layout.offset as u32)
                         }
                         None => {
-                            map_state = lock(&src.map_state);
+                            map_state = src.map_state.lock();
                             let src_data = &map_state.data.as_ref().unwrap().as_slice()
                                 [copy.buffer_layout.offset as usize..];
                             glow::PixelUnpackData::Slice(Some(src_data))
@@ -858,7 +1015,7 @@ impl super::Queue {
                             )
                         }
                         None => {
-                            map_state = lock(&src.map_state);
+                            map_state = src.map_state.lock();
                             let src_data = &map_state.data.as_ref().unwrap().as_slice()
                                 [(offset as usize)..(offset + bytes_in_upload) as usize];
                             glow::CompressedPixelUnpackData::Slice(src_data)
@@ -939,7 +1096,7 @@ impl super::Queue {
                             glow::PixelPackData::BufferOffset(offset as u32)
                         }
                         None => {
-                            map_state = lock(&dst.map_state);
+                            map_state = dst.map_state.lock();
                             let dst_data = &mut map_state.data.as_mut().unwrap().as_mut_slice()
                                 [offset as usize..];
                             glow::PixelPackData::Slice(Some(dst_data))
@@ -1106,7 +1263,7 @@ impl super::Queue {
                             };
                         }
                         None => {
-                            let mut map_state = lock(&dst.map_state);
+                            let mut map_state = dst.map_state.lock();
                             let data = map_state.data.as_mut().unwrap();
                             let len = query_data.len().min(data.len());
                             data[..len].copy_from_slice(&query_data[..len]);
@@ -1119,7 +1276,15 @@ impl super::Queue {
                     unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None) };
                 } else {
                     unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.draw_fbo)) };
+                    // Android Emulator's GL client tracks texture and renderbuffer attachments
+                    // separately, so detach both types before reusing the framebuffer.
                     unsafe {
+                        gl.framebuffer_renderbuffer(
+                            glow::DRAW_FRAMEBUFFER,
+                            glow::DEPTH_STENCIL_ATTACHMENT,
+                            glow::RENDERBUFFER,
+                            None,
+                        );
                         gl.framebuffer_texture_2d(
                             glow::DRAW_FRAMEBUFFER,
                             glow::DEPTH_STENCIL_ATTACHMENT,
@@ -1131,6 +1296,12 @@ impl super::Queue {
                     for i in 0..self.shared.limits.max_color_attachments {
                         let target = glow::COLOR_ATTACHMENT0 + i;
                         unsafe {
+                            gl.framebuffer_renderbuffer(
+                                glow::DRAW_FRAMEBUFFER,
+                                target,
+                                glow::RENDERBUFFER,
+                                None,
+                            );
                             gl.framebuffer_texture_2d(
                                 glow::DRAW_FRAMEBUFFER,
                                 target,
@@ -1323,8 +1494,10 @@ impl super::Queue {
                 }
                 if usage.intersects(
                     wgt::TextureUses::COLOR_TARGET
-                        | wgt::TextureUses::DEPTH_STENCIL_READ
-                        | wgt::TextureUses::DEPTH_STENCIL_WRITE,
+                        | wgt::TextureUses::DEPTH_READ
+                        | wgt::TextureUses::DEPTH_WRITE
+                        | wgt::TextureUses::STENCIL_READ
+                        | wgt::TextureUses::STENCIL_WRITE,
                 ) {
                     flags |= glow::FRAMEBUFFER_BARRIER_BIT;
                 }
@@ -1923,7 +2096,13 @@ impl crate::Queue for super::Queue {
             // Always reset the state between command_buffers to reflect this assumption. Do
             // this at the beginning of the loop in case something outside of wgpu modified
             // this state prior to commit.
-            unsafe { self.reset_state(gl) };
+            //
+            // An empty command buffer executes no commands, so it neither depends on nor
+            // changes any GL state; the next non-empty command buffer still resets the
+            // state before running its own commands.
+            if !cmd_buf.commands.is_empty() {
+                unsafe { self.reset_state(gl) };
+            }
             if let Some(ref label) = cmd_buf.label {
                 if self
                     .shared
@@ -1969,8 +2148,9 @@ impl crate::Queue for super::Queue {
         &self,
         surface: &super::Surface,
         texture: super::Texture,
+        damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), crate::SurfaceError> {
-        unsafe { surface.present(texture, &self.shared.context) }
+        unsafe { surface.present(texture, &self.shared.context, damage_rects) }
     }
 
     unsafe fn get_timestamp_period(&self) -> f32 {

@@ -13,6 +13,7 @@
 //! The rest stays on the CPU path. Item models come too ([`SkinJob::item`]):
 //! their quads all face an axis, and their shading is baked into the colour.
 
+use super::native_entity::EntityRuns;
 use super::upload::Uploads;
 use crate::mesher::Vertex;
 
@@ -83,9 +84,13 @@ impl SkinJob {
     /// axis rides in the part's first 6 normal words ([`SkinPart::item`]), shaded on
     /// the CPU, and the normal is `mesher::CULL_BACK`.
     pub const ITEM: u32 = 1;
-    /// A model's polygons with no normal at all (all four bytes 0): the eyes render
-    /// type's layers, which entity.wgsl leaves unshaded.
+    /// Polygons with no normal at all (all four bytes 0) and no source rect in
+    /// `glint_uv`: an item's glowing outline.
     pub const FLAT: u32 = 2;
+    /// A model's polygons with no normal at all, keeping the source rect in `glint_uv`
+    /// as [`SkinJob::MODEL`] does: the eyes render type's layers, which entity.wgsl
+    /// leaves unshaded, and a model's glowing outline.
+    pub const FLAT_MODEL: u32 = 3;
 }
 
 const _: () = assert!(std::mem::size_of::<Vertex>() == 44);
@@ -133,10 +138,19 @@ impl SkinFrame {
     pub fn outline_since(&mut self, first: usize, color: u32) {
         for i in first..self.jobs.len() {
             let job = self.jobs[i];
+            // A standalone armour foil (its base hidden) outlines nothing, as
+            // `glowing.rs`'s CPU copy leaves it out.
+            if job.overlay & 0xffff == super::entity_batch::ARMOR_GLINT_ONLY_OVERLAY {
+                continue;
+            }
             self.outline_jobs.push(SkinJob {
                 dst: self.outline_vertices,
                 color,
-                mode: SkinJob::FLAT,
+                mode: if matches!(job.mode, SkinJob::MODEL | SkinJob::FLAT_MODEL) {
+                    SkinJob::FLAT_MODEL
+                } else {
+                    SkinJob::FLAT
+                },
                 ..job
             });
             self.outline_vertices += job.count;
@@ -184,6 +198,12 @@ pub(super) struct EntitySkin {
     jobs: Grow,
     /// The jobs with `dst` moved to the frame's gap, as uploaded.
     staged: Vec<SkinJob>,
+    /// For a native pack's `[entity]` stage: the runs of the next frame's posed vertices that
+    /// it lights (`Renderer::take_entity_runs`).
+    pub(super) kinds: EntityRuns,
+    /// Each posed quad's `[[entity_materials]]` id as the last `dispatch` left it (`kinds`'
+    /// `EntityRuns::tags`), counted from the first posed vertex.
+    pub(super) quad_ids: Vec<u32>,
     /// The bind group and the buffers it binds (buffers compare by identity).
     group: Option<(wgpu::BindGroup, [wgpu::Buffer; 4])>,
 }
@@ -265,8 +285,27 @@ impl EntitySkin {
                 buffer: None,
             },
             staged: Vec::new(),
+            kinds: EntityRuns::default(),
+            quad_ids: Vec::new(),
             group: None,
         })
+    }
+
+    /// A world left (`Renderer::release_world_memory`): the bind group and the buffers it
+    /// holds, the model store and the grown parts/jobs room give it back (#19332); the next
+    /// world registers and dispatches its models anew.
+    pub(super) fn release(&mut self) {
+        self.group = None;
+        self.model.clear();
+        self.model.shrink_to_fit();
+        self.model_buffer = None;
+        self.parts.buffer = None;
+        self.jobs.buffer = None;
+        self.staged.clear();
+        self.staged.shrink_to_fit();
+        self.kinds = EntityRuns::default();
+        self.quad_ids.clear();
+        self.quad_ids.shrink_to_fit();
     }
 
     /// The model vertices stored (`SkinFrame::base` of the next frame).
@@ -324,7 +363,9 @@ impl EntitySkin {
 
     /// Records the frame's jobs: they write `frame.vertices` vertices into
     /// `out` from vertex `base` on, and the outline jobs `frame.outline_vertices`
-    /// from vertex `outline_base` on. Call after the CPU vertices' upload.
+    /// from vertex `outline_base` on. Call after the CPU vertices' upload. A job in one
+    /// of `kinds`' runs writes its kind into the layer, as `EntityBatch` does into the
+    /// CPU copies' (a job is one draw: a run never splits it); the silhouettes take none.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch(
         &mut self,
@@ -336,16 +377,30 @@ impl EntitySkin {
         base: u32,
         outline_base: u32,
     ) {
+        let kinds = std::mem::take(&mut self.kinds);
+        self.quad_ids.clear();
+        if !kinds.is_empty() {
+            self.quad_ids.resize(frame.vertices as usize / 4, 0);
+            let tags = kinds.tags(frame.jobs.iter().map(|job| job.dst));
+            for (job, (_, id)) in frame.jobs.iter().zip(tags) {
+                let quads = (job.dst / 4) as usize..((job.dst + job.count) / 4) as usize;
+                if let Some(slots) = self.quad_ids.get_mut(quads) {
+                    slots.fill(id);
+                }
+            }
+        }
+        let bits = kinds.bits(frame.jobs.iter().map(|job| job.dst));
         self.dispatch_jobs(
             device,
             uploads,
             encoder,
             &frame.parts,
-            frame
-                .jobs
-                .iter()
-                .map(|job| SkinJob {
+            (frame.jobs.iter().zip(bits))
+                .map(|(job, kind)| SkinJob {
                     dst: job.dst + base,
+                    // As `EntityBatch::tag_kinds` marks the CPU copies: a quad with a kind is in
+                    // the ray scene's entity layer too.
+                    overlay: job.overlay | super::native_entity::with_ray_layer(kind),
                     ..*job
                 })
                 .chain(frame.outline_jobs.iter().map(|job| SkinJob {
@@ -354,6 +409,8 @@ impl EntitySkin {
                 })),
             out,
         );
+        self.kinds = kinds;
+        self.kinds.clear();
     }
 
     /// A standard pack owns the body output; glowing silhouettes keep the ordinary
@@ -481,6 +538,14 @@ fn expand_jobs(
 ) -> Vec<Vertex> {
     let mut out = vec![bytemuck::Zeroable::zeroed(); vertices as usize];
     for job in jobs {
+        let r = job.rect;
+        let core = matches!(job.mode, SkinJob::MODEL | SkinJob::FLAT_MODEL)
+            && job.scroll == 0.0
+            // The overlay is the layer's low 16 bits: the HDR tier and `OIT_ENTITY` ride above it,
+            // added after the CPU walk tags the vertex.
+            && matches!(job.overlay & 0xffff, 0 | 1 | 5 | 16..=31)
+            && r[0] < r[2]
+            && r[1] < r[3];
         for k in 0..job.count {
             let v = model[(job.first + k) as usize];
             let part = &frame.parts[(job.part + v.part) as usize];
@@ -495,11 +560,10 @@ fn expand_jobs(
             } else {
                 (v.uv[0] + job.scroll) % 1.0
             };
-            let r = job.rect;
             let (color, normal) = if job.mode == SkinJob::ITEM {
                 let color = part.normal[v.axis as usize].to_bits();
                 (color, crate::mesher::CULL_BACK)
-            } else if job.mode == SkinJob::FLAT {
+            } else if matches!(job.mode, SkinJob::FLAT | SkinJob::FLAT_MODEL) {
                 (job.color, [0; 4])
             } else {
                 let w = if job.cull != 0 {
@@ -516,21 +580,90 @@ fn expand_jobs(
                 color,
                 light: job.light,
                 normal,
-                glint_uv: if job.glint != 0 { v.uv } else { [0.0, 0.0] },
+                glint_uv: if job.glint != 0 {
+                    v.uv
+                } else if core {
+                    [r[0], -r[1]]
+                } else {
+                    [0.0, 0.0]
+                },
             };
         }
     }
     out
 }
 
+/// Whether ordinary entity models may be posed on the GPU this frame. Frame generation follows
+/// the CPU copies' motion. A `shaders/` pack (`other_pack`: whether its programs draw the posed
+/// range) or one of Horizon's own (`native_pack`: its passes, the shadow map's included, draw
+/// the entity buffer from its start, posed range and all) keeps the CPU copies while a native
+/// mod reads them (`mod_reads`: `RenderNeeds::entity_spans`): `native_world_drawn` hands it
+/// only the CPU stream. A native pack's `[entity]` stage changes nothing: posed vertices carry
+/// their kind as the CPU copies do (`EntitySkin::dispatch`).
+pub(super) fn poses(
+    frame_gen: bool,
+    other_pack: Option<bool>,
+    native_pack: bool,
+    mod_reads: impl FnOnce() -> bool,
+) -> bool {
+    !frame_gen
+        && match other_pack {
+            Some(draws) => draws && !mod_reads(),
+            None => !native_pack || !mod_reads(),
+        }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_native_pack_poses_unless_a_mod_reads_the_cpu_entities() {
+        let no_mod = || false;
+        let mod_reads = || true;
+        // A native pack, with an `[entity]` stage or without.
+        assert!(poses(false, None, true, no_mod));
+        assert!(!poses(false, None, true, mod_reads));
+        assert!(!poses(true, None, true, no_mod));
+        // Without a pack, as before: a mod reading the entities doesn't stop it.
+        assert!(poses(false, None, false, mod_reads));
+        assert!(poses(false, Some(true), false, no_mod));
+        assert!(!poses(false, Some(true), false, mod_reads));
+        assert!(!poses(false, Some(false), false, no_mod));
+    }
+
+    #[test]
+    fn an_outlined_glint_only_armour_job_writes_no_silhouette() {
+        let mut frame = SkinFrame {
+            jobs: vec![
+                SkinJob {
+                    count: 24,
+                    overlay: 0,
+                    ..Default::default()
+                },
+                // The HDR tier rides in the high bits: the low 16 still name the foil.
+                SkinJob {
+                    count: 12,
+                    overlay: (3 << 16) | super::super::entity_batch::ARMOR_GLINT_ONLY_OVERLAY,
+                    ..Default::default()
+                },
+                SkinJob {
+                    count: 8,
+                    overlay: super::super::entity_batch::ARMOR_GLINT_ONLY_OVERLAY - 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        frame.outline_since(0, 0xff20_c0e0);
+        assert_eq!(frame.outline_vertices, 32);
+        assert_eq!(frame.outline_jobs.len(), 2);
+        assert_eq!(frame.outline_jobs[0].count, 24);
+        assert_eq!(frame.outline_jobs[1].count, 8);
+    }
+
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        pollster::block_on(adapter.request_device(&Default::default())).ok()
+        crate::gfx::test_gpu::optional_device().map(|(_, device, queue)| (device, queue))
     }
 
     /// A cube's 24 vertices for part `part`, its faces on every axis.
@@ -567,12 +700,13 @@ mod tests {
     /// `expand` does, to the bit, after the vertices before them.
     #[test]
     fn the_shader_writes_what_the_cpu_reference_computes() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = device() else {
             eprintln!("no GPU adapter: skipped");
             return;
         };
         let Some(mut skin) = EntitySkin::new(&device, true) else {
-            eprintln!("no compute shaders: skipped");
+            crate::gfx::test_gpu::skip_or_fail(format_args!("no compute shaders"));
             return;
         };
         let model: Vec<SkinVertex> = cube(0).into_iter().chain(cube(1)).collect();
@@ -807,5 +941,190 @@ mod tests {
             );
             assert!(data[last..].iter().all(|b| *b == 0xab), "suffix {i}");
         }
+    }
+
+    /// Under a native pack's `[entity]` stage, a posed quad carries its run's kind in its
+    /// layer, as `EntityBatch` writes it into the CPU copy of the same quad; one in no run, and
+    /// every silhouette, carries none.
+    #[test]
+    fn posed_quads_carry_the_kind_of_their_run_as_the_cpu_copies_do() {
+        use crate::gfx::{entity_batch::EntityBatch, native_entity::EntityKind};
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let Some(mut skin) = EntitySkin::new(&device, true) else {
+            crate::gfx::test_gpu::skip_or_fail(format_args!("no compute shaders"));
+            return;
+        };
+        let model: Vec<SkinVertex> = cube(0).into_iter().chain(cube(1)).collect();
+        let turn = glam::Mat4::from_rotation_y(0.7);
+        let job = |dst, overlay| SkinJob {
+            first: 0,
+            count: 48,
+            dst,
+            rect: [0.25, 0.5, 0.375, 0.5625],
+            color: u32::MAX,
+            light: 0xf0_70,
+            overlay,
+            ..Default::default()
+        };
+        let mut frame = SkinFrame {
+            new_model: model.clone(),
+            parts: vec![part(turn, glam::Mat3::from_mat4(turn)); 2],
+            // A mob (its HDR tier in the overlay word), an item entity drawn after it, then
+            // a mob whose jobs are an ordinary and an eyes layer.
+            jobs: vec![
+                job(0, 3 << 16),
+                job(48, 0),
+                job(96, 7),
+                SkinJob {
+                    mode: SkinJob::FLAT,
+                    ..job(144, crate::gfx::OIT_ENTITY | 5)
+                },
+            ],
+            vertices: 192,
+            ..Default::default()
+        };
+        frame.outline_since(2, 0xff20_c0e0);
+        let runs = || {
+            let mut runs = EntityRuns::default();
+            runs.push(0..48, EntityKind::Entity);
+            runs.push(96..192, EntityKind::Entity);
+            runs
+        };
+        // The CPU path's copies of the same draws, through the batch.
+        let mut batch = EntityBatch::default();
+        batch.kinds = runs();
+        batch.update(&expand(&model, &frame), &[], &[], &[], false);
+        let layers = |v: &[Vertex]| v.iter().map(|v| v.layer).collect::<Vec<_>>();
+        let cpu = layers(&batch.combined);
+        let kind = |layer: u32| layer >> super::super::native_entity::KIND_SHIFT & 7;
+        assert_eq!(kind(cpu[0]), 1);
+        assert_eq!(kind(cpu[48]), 0);
+
+        let outline_base = frame.vertices;
+        let size = u64::from(outline_base + frame.outline_vertices) * 44;
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: EntitySkin::usage(true) | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut uploads = Uploads::new(&device);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(skin.register(&device, &mut uploads, &mut encoder, &frame));
+        skin.kinds = runs();
+        skin.dispatch(
+            &device,
+            &mut uploads,
+            &mut encoder,
+            &frame,
+            &out,
+            0,
+            outline_base,
+        );
+        assert_eq!(skin.kinds, EntityRuns::default(), "one frame's runs");
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        uploads.finish(&encoder);
+        queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = read.slice(..).get_mapped_range().unwrap();
+        let got: &[Vertex] = bytemuck::cast_slice(&data);
+        let (posed, silhouettes) = got.split_at(outline_base as usize);
+        assert_eq!(layers(posed), cpu);
+        assert_eq!(layers(silhouettes), layers(&expand_outline(&model, &frame)));
+    }
+
+    /// A world that left gives its skin buffers back (#19332): `release` drops the bind
+    /// group, the model buffer and the grown parts/jobs buffers, and the next world
+    /// registers and dispatches its models again.
+    #[test]
+    fn a_world_that_left_gives_its_skin_buffers_back() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let Some(mut skin) = EntitySkin::new(&device, true) else {
+            eprintln!("no compute shaders: skipped");
+            return;
+        };
+        let turn = glam::Mat4::from_rotation_y(0.7);
+        let pose = part(turn, glam::Mat3::from_mat4(turn));
+        let job = |dst| SkinJob {
+            first: 0,
+            count: 24,
+            part: 0,
+            dst,
+            rect: [0.25, 0.5, 0.375, 0.5625],
+            color: u32::MAX,
+            light: 0xf0_70,
+            ..Default::default()
+        };
+        // A world at its peak: eight models' cubes, eight parts and eight jobs.
+        let mut frame = SkinFrame {
+            new_model: (0..8u32).flat_map(cube).collect(),
+            parts: vec![pose; 8],
+            jobs: (0..8u32).map(|i| job(i * 24)).collect(),
+            vertices: 8 * 24,
+            ..Default::default()
+        };
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Skin test out"),
+            size: u64::from(frame.vertices) * 44,
+            usage: EntitySkin::usage(true),
+            mapped_at_creation: false,
+        });
+        let mut uploads = Uploads::new(&device);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(skin.register(&device, &mut uploads, &mut encoder, &frame));
+        skin.dispatch(&device, &mut uploads, &mut encoder, &frame, &out, 0, 0);
+        uploads.finish(&encoder);
+        queue.submit([encoder.finish()]);
+        assert!(skin.group.is_some());
+        assert!(skin.model_buffer.is_some());
+        assert!(skin.parts.buffer.as_ref().is_some_and(|b| b.size() > 256));
+        assert!(skin.jobs.buffer.as_ref().is_some_and(|b| b.size() > 256));
+        skin.release();
+        assert!(skin.group.is_none(), "the bind group is dropped");
+        assert!(skin.model_buffer.is_none(), "the model buffer is dropped");
+        assert!(skin.model.is_empty(), "the model store is empty");
+        assert!(skin.parts.buffer.is_none(), "the parts buffer is dropped");
+        assert!(skin.jobs.buffer.is_none(), "the jobs buffer is dropped");
+        assert_eq!(skin.kinds, EntityRuns::default());
+        // The next world registers its models and dispatches its jobs from the start.
+        frame.reset = true;
+        frame.base = 0;
+        frame.new_model = cube(0);
+        frame.parts = vec![pose];
+        frame.jobs = vec![job(0)];
+        frame.vertices = 24;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(skin.register(&device, &mut uploads, &mut encoder, &frame));
+        skin.dispatch(&device, &mut uploads, &mut encoder, &frame, &out, 0, 0);
+        uploads.finish(&encoder);
+        queue.submit([encoder.finish()]);
+        assert!(
+            skin.model_buffer.is_some(),
+            "the next world's models are stored"
+        );
+        assert!(
+            skin.parts.buffer.is_some(),
+            "the next world's parts are stored"
+        );
+        assert!(
+            skin.jobs.buffer.is_some(),
+            "the next world's jobs are stored"
+        );
+        assert!(skin.group.is_some(), "the next world binds its group");
     }
 }

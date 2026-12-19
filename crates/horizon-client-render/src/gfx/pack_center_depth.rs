@@ -1,7 +1,10 @@
 //! `centerDepthSmooth`'s input: `depthtex0` at the centre of the screen. A depth texture can
-//! only be copied whole, so each frame a one-pixel pass loads that texel into a 1x1 `R32Float`
+//! only be copied whole, so each frame a one-pixel pass loads that texel into a 1x1 `R32Uint`
 //! target, copied to one of a few small buffers and read back frames later without waiting for
 //! the GPU (as `timing.rs` reads its timestamps); `FrameUniforms` smooths the latest value.
+//! The target holds the depth's bits, not the float: OpenGL renders to `R32Uint` everywhere
+//! (GLES 3.0 core), while an `R32Float` target needs `EXT_color_buffer_float`, which llvmpipe
+//! and some drivers lack (arismoko/horizon#2386).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -23,9 +26,10 @@ const SHADER: &str = "
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
-@fragment fn fs() -> @location(0) vec4<f32> {
+// The depth's bits, read back as the f32 they are.
+@fragment fn fs() -> @location(0) vec4<u32> {
     let centre = vec2<i32>(textureDimensions(depth) / 2u);
-    return vec4<f32>(textureLoad(depth, centre, 0).r, 0.0, 0.0, 1.0);
+    return vec4<u32>(bitcast<u32>(textureLoad(depth, centre, 0).r), 0u, 0u, 1u);
 }
 ";
 
@@ -82,7 +86,7 @@ impl CenterDepth {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let format = wgpu::TextureFormat::R32Float;
+        let format = wgpu::TextureFormat::R32Uint;
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Shader pack centre depth"),
             layout: Some(&pipeline_layout),
@@ -117,6 +121,7 @@ impl CenterDepth {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let texel_view = texel.create_view(&Default::default());
         Self {
@@ -195,7 +200,7 @@ impl CenterDepth {
 
     /// The readback of what the frame copied, to start by calling it right after the frame's
     /// submission: on the submit thread when the frame goes there, as culling's readback.
-    pub fn submitted(&mut self) -> Option<impl FnOnce() + Send + 'static> {
+    pub fn submitted(&mut self) -> Option<impl FnOnce() + Send + 'static + use<>> {
         let copied: Vec<_> = self
             .slots
             .iter()
@@ -221,19 +226,24 @@ impl CenterDepth {
     /// the next frame reads it: an error unless exactly that one sample was read back, never
     /// an older one.
     pub fn take_completed(&mut self, device: &wgpu::Device) -> Result<f32, String> {
+        self.poll_completed(device)?
+            .ok_or_else(|| "the frame's centre depth wasn't read back alone".into())
+    }
+
+    /// Take the same strict sample as a screenshot sequence once its mapping is ready.
+    pub(super) fn poll_completed(&mut self, device: &wgpu::Device) -> Result<Option<f32>, String> {
         device
             .poll(wgpu::PollType::Poll)
             .map_err(|e| e.to_string())?;
         let state = |s: &Slot| s.state.load(Ordering::Acquire);
+        if self.slots.iter().any(|s| state(s) == PENDING) {
+            return Ok(None);
+        }
         let mut mapped = self.slots.iter().filter(|s| state(s) == MAPPED);
         let (Some(slot), None) = (mapped.next(), mapped.next()) else {
             return Err("the frame's centre depth wasn't read back alone".into());
         };
-        if self
-            .slots
-            .iter()
-            .any(|s| !matches!(state(s), FREE | MAPPED))
-        {
+        if self.slots.iter().any(|s| state(s) == COPIED) {
             return Err("the frame's centre depth wasn't read back alone".into());
         }
         let depth = slot
@@ -249,7 +259,7 @@ impl CenterDepth {
             return Err("the centre depth isn't finite".into());
         }
         self.latest = Some(depth.clamp(0.0, 1.0));
-        Ok(depth.clamp(0.0, 1.0))
+        Ok(self.latest)
     }
 
     /// The newest depth read back so far, `None` before the first arrives.
@@ -280,10 +290,8 @@ mod tests {
     use super::*;
 
     fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        pollster::block_on(adapter.request_device(&Default::default())).ok()
+        let adapter = crate::gfx::test_gpu::adapter()?;
+        crate::gfx::test_gpu::request_device(&adapter, &Default::default())
     }
 
     fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, depth: f32) {
@@ -303,9 +311,12 @@ mod tests {
     /// Inline and on the submit thread: each finished frame's depth, then none left to
     /// take; several outstanding samples are refused.
     #[test]
-    #[ignore = "requires a host GPU"]
+    #[ignore = "daily"]
     fn a_finished_frame_s_depth_is_taken_alone_never_an_older_one() {
-        let (device, raw) = test_device().expect("host GPU required");
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, raw)) = test_device() else {
+            return;
+        };
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -319,6 +330,7 @@ mod tests {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = depth.create_view(&Default::default());
         for threaded in [false, true] {
@@ -342,6 +354,7 @@ mod tests {
                     assert!(queue.submit_later(job).is_ok());
                     queue.wait();
                 } else {
+                    assert_eq!(center.poll_completed(&device).unwrap(), None);
                     queue.submit([encoder.finish()]);
                     after();
                 }
@@ -351,7 +364,11 @@ mod tests {
                         timeout: Some(std::time::Duration::from_secs(30)),
                     })
                     .unwrap();
-                assert_eq!(center.take_completed(&device).unwrap(), value);
+                if threaded {
+                    assert_eq!(center.take_completed(&device).unwrap(), value);
+                } else {
+                    assert_eq!(center.poll_completed(&device).unwrap(), Some(value));
+                }
                 assert_eq!(center.collect(&device), Some(value));
                 assert!(
                     center.take_completed(&device).is_err(),
@@ -374,6 +391,7 @@ mod tests {
     /// follows the frames instead of keeping the first ones' depth.
     #[test]
     fn the_centre_depth_follows_frames_submitted_on_the_submit_thread() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = test_device() else {
             return;
         };
@@ -394,6 +412,7 @@ mod tests {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = depth.create_view(&Default::default());
         let mut center = CenterDepth::new(&device);
@@ -424,6 +443,7 @@ mod tests {
     /// later, without the frame waiting for it.
     #[test]
     fn the_centre_depth_comes_back() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = test_device() else {
             return;
         };
@@ -440,6 +460,7 @@ mod tests {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = depth.create_view(&Default::default());
         let mut center = CenterDepth::new(&device);

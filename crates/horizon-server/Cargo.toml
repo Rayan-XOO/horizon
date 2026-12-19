@@ -7,16 +7,13 @@ rust-version.workspace = true
 description = "Host a Horizon server: server.toml, the CLI and the supervisor that runs the game headless (docs/server.md)"
 
 [dependencies]
-# The engine, through the platform's public API (docs/layers.md): server.properties and the user lists, the
-# version `server/status` reports, and region files for [prune_chunks] (prune.rs), read and rewritten as vanilla's
-# RegionFile does.
-horizon-platform = { path = "../horizon-platform", features = ["server-files", "world"] }
+horizon-platform = { path = "../horizon-platform", features = ["server-files", "world", "mod-runtime-process", "protocol"] }
+# Shared server configuration and launch command used by the native-mod launcher.
+horizon-server-launch = { path = "../horizon-server-launch" }
 # `horizon-server mcp`: the Model Context Protocol, shared with horizon-ctl and the launcher.
 horizon-mcp = { path = "../horizon-mcp" }
 # server.toml's [anticheat], which the game reads: checked here before every start.
 horizon-anticheat = { path = "../horizon-anticheat" }
-# server.toml's [chat_filter], which the game reads too: checked here before every start.
-horizon-chat-filter = { path = "../horizon-chat-filter" }
 # The log's local times, as the game prints them.
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 # The control API's token and the panel's login codes and sessions: the OS's random generator (already in the
@@ -25,11 +22,10 @@ getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
-# Edits server.toml in place, keeping the owner's comments and order.
-toml_edit = "0.25"
-# Updates: the release from GitHub, checked against the SHA-256 in its signed checksums (both already in the
-# lockfile, ureq through horizon-server-files).
+# Updates: the release Horizon's signed list offers, from the list's bases (docs/security.md, "Signed lists").
+horizon-addresses = { path = "../horizon-addresses" }
 horizon-release-sign = { path = "../horizon-release-sign" }
+# The control API token compare.
 sha2 = "0.10"
 # Vanilla's management protocol: the WebSocket handshake's SHA-1 and Base64 (both already in the lockfile).
 sha1 = "0.10"

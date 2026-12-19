@@ -1,0 +1,4 @@
+pub use entity::entity_capability::{
+    ALL_ENTITY_FAMILY, ENTITY_AUTOMATION, ENTITY_ENERGY, ENTITY_FLUIDS, ENTITY_ITEMS,
+    EntityCapabilityKey, LIVING_ENTITY_FAMILY,
+};

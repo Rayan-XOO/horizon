@@ -45,7 +45,7 @@ fn span(name: &'static str, ms: f32) -> Span {
     Span {
         name,
         ms,
-        cpu_ms: ms,
+        cpu_ms: Some(ms),
         depth: 0,
     }
 }
@@ -258,6 +258,19 @@ fn finishing_removes_the_oldest_capture_beyond_thirty_and_keeps_a_renamed_one() 
 }
 
 #[test]
+fn a_retention_error_does_not_count_as_a_writer_failure() {
+    let scratch = Scratch::new("retention-error");
+    let mut perf = ServerPerf::new(0.0, 250.0);
+    perf.start_capture(0.0, &scratch.0, options(1.0)).unwrap();
+    let session = perf.session.as_mut().unwrap();
+    let path = session.path.clone();
+    session.dir = Some(scratch.0.join("missing"));
+    assert!(stop(&mut perf, 1.0, R::Normal).unwrap().is_err());
+    assert_eq!(read(&path).stop.len(), 1);
+    assert_eq!(perf.writer_failures(), 0);
+}
+
+#[test]
 fn a_second_capture_cannot_start_and_stopping_with_none_running_is_none() {
     let scratch = Scratch::new("single");
     let mut perf = ServerPerf::new(0.0, 250.0);
@@ -279,6 +292,7 @@ fn a_slow_tick_without_detail_has_no_spans_and_no_invented_cpu_time() {
     assert_eq!(c.slow.len(), 1);
     assert_eq!(c.slow[0].wall_ms, 400.0);
     assert_eq!(c.slow[0].cpu_ms, 0.0);
+    assert!(c.slow[0].cpu_unmeasured);
     assert!(c.slow[0].top.is_empty());
 }
 
@@ -314,6 +328,7 @@ mod sampled {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_sampled_capture_reads_back_with_the_entity_shares_of_the_work() {
         let _turn = crate::server_perf::SAMPLED_TESTS
             .lock()
@@ -387,7 +402,7 @@ mod sampled {
     }
 }
 
-use super::spans::{BLOCK_S, HISTOGRAM_EDGES_MS};
+use super::spans::{BLOCK_S, HISTOGRAM_EDGES_MS, TICK_BLOCK_S, TICK_OTHER, complete_tick};
 use super::world::{LevelCounts, MobCost, MobCosts, WorkerJobs};
 use horizon_perf_format::v1::SpanSummary;
 
@@ -395,7 +410,7 @@ fn nested(name: &'static str, ms: f32, cpu_ms: f32, depth: u8) -> Span {
     Span {
         name,
         ms,
-        cpu_ms,
+        cpu_ms: Some(cpu_ms),
         depth,
     }
 }
@@ -460,7 +475,7 @@ fn row_sum(c: &Capture, span: &str, parent: &str) -> (f64, f64, u32) {
 }
 
 #[test]
-fn span_blocks_are_per_five_seconds_and_name_the_parent() {
+fn span_blocks_are_per_second_and_name_the_parent() {
     let scratch = Scratch::new("blocks");
     let c = span_capture(&scratch);
     let blocks: Vec<_> = c
@@ -468,17 +483,13 @@ fn span_blocks_are_per_five_seconds_and_name_the_parent() {
         .iter()
         .map(|b| (b.block, b.t0, b.block_s, b.units))
         .collect();
-    assert_eq!(
-        blocks,
-        [
-            (0, 0.0, BLOCK_S, 50),
-            (1, 5.0, BLOCK_S, 50),
-            (2, 10.0, BLOCK_S, 20)
-        ]
-    );
+    let expected: Vec<_> = (0..12u32)
+        .map(|k| (k, f64::from(k), TICK_BLOCK_S, 10))
+        .collect();
+    assert_eq!(blocks, expected);
     assert!(c.span_blocks.iter().all(|b| b.side() == S::Server));
     assert_eq!(name(&c, c.span_blocks[0].thread), "Server thread");
-    // Block 0 holds ticks 0 to 49: the tick spans sum to (10 + i - 1) ms, tick_mobs to 3 ms each, tick_lan to 1 ms each.
+    // Block 0 holds ticks 0 to 9: the tick spans sum to (10 + i - 1) ms, tick_mobs to 3 ms each, tick_lan to 1 ms each.
     let b = &c.span_blocks[0];
     let at = |span: &str, parent: &str| {
         (0..b.span.len())
@@ -488,16 +499,106 @@ fn span_blocks_are_per_five_seconds_and_name_the_parent() {
     let mobs = at("tick_mobs", "tick");
     assert_eq!(
         (b.wall_ms[mobs], b.cpu_ms[mobs], b.seen[mobs]),
-        (150.0, 75.0, 50)
+        (30.0, 15.0, 10)
     );
     let lan = at("tick_lan", "tick");
-    assert_eq!((b.wall_ms[lan], b.seen[lan]), (50.0, 50));
+    assert_eq!((b.wall_ms[lan], b.seen[lan]), (10.0, 10));
     let tick = at("tick", "");
-    let walls: f32 = (0..50).map(|i| 9.0 + i as f32).sum();
-    assert_eq!((b.wall_ms[tick], b.seen[tick]), (walls, 50));
+    let walls: f32 = (0..10).map(|i| 9.0 + i as f32).sum();
+    assert_eq!((b.wall_ms[tick], b.seen[tick]), (walls, 10));
     assert_eq!(b.span.len(), 3);
     // Rows are costliest first.
     assert_eq!(b.span[0], b.span[tick]);
+}
+
+/// A tick's spans completed with what ran outside `tick_server` (children before their parent) and, last, the rest
+/// as `tick_other`: the top-level spans add up to the whole tick, and the tick's CPU time is the whole tick's.
+#[test]
+fn a_completed_tick_adds_up_to_its_wall_time() {
+    let mut detail = TickDetail {
+        cpu_ms: Some(9.0),
+        spans: vec![
+            nested("tick_mobs", 3.0, 2.0, 1),
+            nested("level_overworld", 10.0, 9.0, 0),
+        ],
+    };
+    let outside = [
+        nested("server_console", 1.0, 1.0, 1),
+        nested("server_prelude", 2.0, 1.5, 0),
+        nested("server_after", 0.5, 0.5, 0),
+    ];
+    complete_tick(&mut detail, nested("tick", 15.0, 12.0, 0), &outside);
+    let rows: Vec<_> = detail
+        .spans
+        .iter()
+        .map(|s| (s.name, s.ms, s.cpu_ms, s.depth))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("tick_mobs", 3.0, Some(2.0), 1),
+            ("level_overworld", 10.0, Some(9.0), 0),
+            ("server_console", 1.0, Some(1.0), 1),
+            ("server_prelude", 2.0, Some(1.5), 0),
+            ("server_after", 0.5, Some(0.5), 0),
+            (TICK_OTHER, 2.5, Some(1.0), 0),
+        ]
+    );
+    let top: f32 = detail
+        .spans
+        .iter()
+        .filter(|s| s.depth == 0)
+        .map(|s| s.ms)
+        .sum();
+    assert_eq!(top, 15.0);
+    assert_eq!(detail.cpu_ms, Some(12.0));
+}
+
+/// A tick its spans fill has no `tick_other`.
+#[test]
+fn a_tick_its_spans_fill_has_no_other() {
+    let mut detail = TickDetail {
+        cpu_ms: None,
+        spans: vec![nested("level_overworld", 10.0, 10.0, 0)],
+    };
+    complete_tick(&mut detail, nested("tick", 10.0, 10.0, 0), &[]);
+    assert_eq!(detail.spans.len(), 1);
+    assert_eq!(detail.cpu_ms, Some(10.0));
+}
+
+/// The rest of completed ticks is a root row of each second's block: a block's roots add up to its ticks' time.
+#[test]
+fn the_rest_of_a_completed_tick_is_a_root_row_of_its_block() {
+    let scratch = Scratch::new("other");
+    let mut perf = ServerPerf::new(0.0, 250.0);
+    perf.start_capture(0.0, &scratch.0, options(2.0)).unwrap();
+    for i in 0..20u32 {
+        // `tick` is 11 ms (10 cpu) of a 12 ms tick.
+        let mut detail = TickDetail {
+            cpu_ms: None,
+            spans: tick_spans(12.0),
+        };
+        complete_tick(&mut detail, nested("whole", 12.0, 12.0, 0), &[]);
+        perf.tick(
+            f64::from(i) / 10.0,
+            12.0,
+            Some(detail),
+            WorldCounts::default,
+            Vec::new,
+        );
+    }
+    let saved = stop(&mut perf, 2.0, R::Normal).unwrap().unwrap();
+    let c = read(&saved.path);
+    assert_eq!(c.span_blocks.len(), 2);
+    // 1 ms of `tick_other` a tick, its CPU time cut to its wall time.
+    assert_eq!(row_sum(&c, TICK_OTHER, ""), (20.0, 20.0, 20));
+    for b in &c.span_blocks {
+        let roots: f32 = (0..b.span.len())
+            .filter(|&i| b.parent[i] == 0)
+            .map(|i| b.wall_ms[i])
+            .sum();
+        assert_eq!((b.units, roots), (10, 120.0));
+    }
 }
 
 #[test]
@@ -651,8 +752,167 @@ fn spans_inside_other_spans_keep_their_parents_and_a_root_under_two_parents_is_t
             ("deep", 2, 1.0),
         ]
     );
-    // Without a thread CPU clock a tick's CPU time is its wall time.
-    assert_eq!(c.spans[0].cpu_ms_total, 9.0);
+    // Without a thread CPU clock a tick's CPU time stays unmeasured rather than copying wall time.
+    assert!(c.spans[0].cpu_unmeasured);
+    assert_eq!(c.spans[0].cpu_ms_total, 0.0);
+    assert!(c.spans[0].worst[0].cpu_unmeasured);
+}
+
+#[test]
+fn span_aggregation_preserves_unmeasured_and_zero_cpu_separately() {
+    let scratch = Scratch::new("unmeasured_cpu");
+    let mut perf = ServerPerf::new(0.0, 250.0);
+    perf.start_capture(0.0, &scratch.0, options(2.0)).unwrap();
+
+    // Tick 1: unmeasured tick CPU, with a measured-zero span, an unmeasured span, and a mixed span (unmeasured here).
+    let detail1 = TickDetail {
+        cpu_ms: None,
+        spans: vec![
+            Span {
+                name: "zero_cpu",
+                ms: 10.0,
+                cpu_ms: Some(0.0),
+                depth: 0,
+            },
+            Span {
+                name: "unmeasured",
+                ms: 8.0,
+                cpu_ms: None,
+                depth: 0,
+            },
+            Span {
+                name: "mixed",
+                ms: 6.0,
+                cpu_ms: None,
+                depth: 0,
+            },
+        ],
+    };
+    perf.tick(0.2, 300.0, Some(detail1), WorldCounts::default, Vec::new);
+
+    // Tick 2: measured 0.0 tick CPU, mixed span gets a measured 1.5 ms CPU reading.
+    let detail2 = TickDetail {
+        cpu_ms: Some(0.0),
+        spans: vec![
+            Span {
+                name: "zero_cpu",
+                ms: 5.0,
+                cpu_ms: Some(0.0),
+                depth: 0,
+            },
+            Span {
+                name: "unmeasured",
+                ms: 4.0,
+                cpu_ms: None,
+                depth: 0,
+            },
+            Span {
+                name: "mixed",
+                ms: 3.0,
+                cpu_ms: Some(1.5),
+                depth: 0,
+            },
+        ],
+    };
+    perf.tick(0.4, 20.0, Some(detail2), WorldCounts::default, Vec::new);
+
+    // complete_tick leaves TICK_OTHER unmeasured when whole or a top-level span has no CPU reading.
+    let mut unmeasured_tick = TickDetail {
+        cpu_ms: None,
+        spans: vec![Span {
+            name: "work",
+            ms: 4.0,
+            cpu_ms: None,
+            depth: 0,
+        }],
+    };
+    complete_tick(
+        &mut unmeasured_tick,
+        Span {
+            name: "whole",
+            ms: 10.0,
+            cpu_ms: Some(7.0),
+            depth: 0,
+        },
+        &[],
+    );
+    let other = unmeasured_tick
+        .spans
+        .iter()
+        .find(|s| s.name == TICK_OTHER)
+        .unwrap();
+    assert_eq!((other.ms, other.cpu_ms), (6.0, None));
+    assert_eq!(unmeasured_tick.cpu_ms, Some(7.0));
+
+    let saved = stop(&mut perf, 1.0, R::Normal).unwrap().unwrap();
+    let c = read(&saved.path);
+
+    // Summary totals: tick CPU total has one measured 0.0 -> measured 0.0, not unmeasured.
+    let summary = &c.spans[0];
+    assert!(!summary.cpu_unmeasured);
+    assert_eq!(summary.cpu_ms_total, 0.0);
+
+    let total = |span: &str| {
+        summary
+            .spans
+            .iter()
+            .find(|s| name(&c, s.name) == span)
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            total("zero_cpu").wall_ms,
+            total("zero_cpu").cpu_ms,
+            total("zero_cpu").cpu_unmeasured
+        ),
+        (15.0, 0.0, false)
+    );
+    assert_eq!(
+        (
+            total("unmeasured").wall_ms,
+            total("unmeasured").cpu_ms,
+            total("unmeasured").cpu_unmeasured
+        ),
+        (12.0, 0.0, true)
+    );
+    assert_eq!(
+        (
+            total("mixed").wall_ms,
+            total("mixed").cpu_ms,
+            total("mixed").cpu_unmeasured
+        ),
+        (9.0, 1.5, false)
+    );
+
+    // SpanBlock carries parallel cpu_unmeasured flags because one row is unmeasured.
+    let block = &c.span_blocks[0];
+    assert_eq!(block.cpu_unmeasured.len(), block.span.len());
+    let block_row = |span: &str| {
+        let i = block
+            .span
+            .iter()
+            .position(|&id| name(&c, id) == span)
+            .unwrap();
+        (block.wall_ms[i], block.cpu_ms[i], block.cpu_unmeasured[i])
+    };
+    assert_eq!(block_row("zero_cpu"), (15.0, 0.0, false));
+    assert_eq!(block_row("unmeasured"), (12.0, 0.0, true));
+    assert_eq!(block_row("mixed"), (9.0, 1.5, false));
+
+    // SlowEvent (tick 1) preserves unmeasured tick CPU and per-span flags.
+    assert_eq!(c.slow.len(), 1);
+    assert!(c.slow[0].cpu_unmeasured);
+    let slow_span = |span: &str| {
+        c.slow[0]
+            .top
+            .iter()
+            .find(|s| name(&c, s.name) == span)
+            .unwrap()
+    };
+    assert!(!slow_span("zero_cpu").cpu_unmeasured);
+    assert_eq!(slow_span("zero_cpu").cpu_ms, 0.0);
+    assert!(slow_span("unmeasured").cpu_unmeasured);
+    assert!(slow_span("mixed").cpu_unmeasured);
 }
 
 /// Connection 1 is on from the start; connection 2 joins at 3 s and leaves after 8 s.

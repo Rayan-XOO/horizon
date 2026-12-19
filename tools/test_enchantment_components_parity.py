@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare persistent enchantment levels and display names with vanilla 26.3."""
+"""Compare persistent enchantment levels, display names, the trident_sound pick and `EnchantmentHelper.hasTag` with vanilla 26.3."""
 import json
 import os
 from pathlib import Path
@@ -70,7 +70,7 @@ def main():
     sources = [Path(__file__), Path(lab.__file__), Path(base.__file__), oracle,
                oracle.with_name('ParityData.java'), probe, lab.ROOT / 'Cargo.lock',
                lab.ROOT / 'crates/horizon-items/src/item_nbt.rs',
-               lab.ROOT / 'crates/horizon-world/src/nbt.rs',
+               lab.ROOT / 'crates/horizon-core/src/nbt.rs',
                lab.ROOT / 'crates/horizon-world/src/datafix/dynamic.rs',
                lab.ROOT / 'crates/horizon-client-core/src/lang.rs',
                lab.ROOT / 'crates/horizon-items/src/item_data.rs',
@@ -108,7 +108,12 @@ def main():
                                 'references': references, 'sources_sha256': tested,
                                 'scope': 'ItemStack.CODEC partial decoding of enchantments and stored_enchantments; '
                                          'numeric NBT conversions, invalid entries, unrelated components, '
-                                         'and Enchantment.getFullname including untranslated high levels.'})
+                                         'Enchantment.getFullname including untranslated high levels, and '
+                                          'EnchantmentHelper.pickHighestLevel for minecraft:trident_sound '
+                                          '(empty without a provider, the level-indexed entry otherwise, '
+                                          'clamped past the provider list end), and '
+                                          'EnchantmentHelper.hasTag for #prevents_bee_spawns_when_mining '
+                                          '(the enchantments component only, never stored_enchantments).'})
     print(f'Enchantment component parity passed: {report_path}')
 
 

@@ -1,22 +1,159 @@
-//! HDR output (Horizon setting, off by default): the frame renders exactly as
-//! without it, in vanilla's gamma space, into a 16-bit target when HDR output
-//! was on when the renderer was made, else an 8-bit one
-//! (`Renderer::frame_format`), and one pass (`hdr.wgsl`) writes it to an HDR10
-//! or scRGB swapchain at the player's paper white, expanding the world's
-//! highlights towards their peak brightness. The world is copied aside before
-//! the hand and HUD so only it is expanded.
+//! HDR output (Horizon setting, off by default): the world is drawn as light into a float
+//! frame, in vanilla's gamma space, the HUD on a layer of its own, and the last pass
+//! (`hdr.wgsl`) writes the picture to an HDR10 or scRGB swapchain at the player's paper white.
+//! Under a `shaders/` pack the frame is the pack's 8-bit SDR picture, shown at paper white.
 //!
-//! On the float frame Horizon's world light is the same on every display (`TIERS`,
-//! `SUNLIT_GAIN`, up to `SCENE_PEAK`), and the tone curve alone fits it to the display's
-//! peak (docs/design/hdr-linear-light.md, step 6a).
+//! On the float frame Horizon's world light is the same on every display (hdr_look.wgsl: its
+//! tiers, up to its scene peak), and the tone curve alone fits it to the display's peak
+//! (docs/design/hdr-linear-light.md, step 6a). Lit surfaces get no gain: diffuse white stays at
+//! paper white, and HDR's range above it is the light sources' and the sun's. The sun's disc
+//! alone follows the display past the scene's peak (`HDR_SUN_CAP`).
 
 /// The swapchain HDR output presents to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Output {
     /// HDR10: 10-bit BT.2020 with the PQ curve, the display's own signal.
     Pq,
-    /// scRGB: linear 16-bit float, BT.709 primaries, 1.0 = 80 nits.
+    /// scRGB: linear 16-bit float, BT.709 primaries, 1.0 = 80 nits (on Wayland, mostly the
+    /// compositor's reference white: `surface_scale`).
     ScRgb,
+}
+
+/// Horizon's nits in the surface's for `output`: 1, but 80 / 203 for scRGB on a surface whose
+/// reference white is 80 nits (`reference_80`), which the compositor shows at its own white,
+/// Horizon's 203 nits (`gfx::reported`). The HDR metadata's nits are on that scale too.
+pub fn surface_scale(output: Output, reference_80: bool) -> f32 {
+    if output == Output::ScRgb && reference_80 {
+        80.0 / 203.0
+    } else {
+        1.0
+    }
+}
+
+/// Whether the Vulkan driver (the adapter's PCI `vendor` and `driver` name) leaves a Wayland scRGB
+/// swapchain at wp_color_manager_v1's default reference white, 80 nits. Mesa (NVK included)
+/// describes it as sRGB primaries with the linear transfer function and sets no luminances, so the
+/// protocol's default reference of 80 applies; NVIDIA's own driver declares luminances 0..80 with
+/// reference 203, which is Horizon's scale already.
+pub fn scrgb_reference_80(vendor: u32, driver: &str) -> bool {
+    !(vendor == 0x10de && driver == "NVIDIA")
+}
+
+/// The CIE 1931 xy chromaticities of a red, green and blue primary.
+pub type Primaries = [[f32; 2]; 3];
+/// A linear RGB to RGB matrix, columns first (WGSL's `mat3x3<f32>`): column `i` is where
+/// channel `i` alone goes.
+pub type Matrix = [[f32; 3]; 3];
+const BT709: Primaries = [[0.640, 0.330], [0.300, 0.600], [0.150, 0.060]];
+const BT2020: Primaries = [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]];
+const DISPLAY_P3: Primaries = [[0.680, 0.320], [0.265, 0.690], [0.150, 0.060]];
+/// Every colour here keeps D65 as white, whatever white point the display reports.
+const D65: [f64; 2] = [0.3127, 0.3290];
+
+/// Reported primaries as the display reading keeps them: `None` for a coordinate that isn't a
+/// number, which would also never compare equal to the next reading.
+pub(super) fn reported_primaries(p: Primaries) -> Option<Primaries> {
+    p.as_flattened().iter().all(|c| c.is_finite()).then_some(p)
+}
+
+/// The primaries Color Boost stretches toward on a display that `reported` its own: those, or
+/// Display P3 where none were reported, all are zero, or they don't hold BT.709's (nothing
+/// would be stretched toward the display then, only away from it). Each one outside BT.2020
+/// is moved onto BT.2020's edge, so the stretch never goes past it: Display P3's red too,
+/// which lies a hair outside.
+pub fn boost_target(reported: Option<Primaries>) -> Primaries {
+    let clamp = |p: Primaries| p.map(|p| onto_triangle(p, BT2020));
+    reported
+        .filter(|p| p.as_flattened().iter().any(|&c| c != 0.0))
+        .map(clamp)
+        .filter(|clamped| BT709.iter().all(|&p| inside(p, *clamped, 2e-3)))
+        .unwrap_or_else(|| clamp(DISPLAY_P3))
+}
+
+/// Whether `p` lies in `triangle`, or within `slack` of it (a quantised report of Display P3
+/// holds BT.709's blue a hair outside). A triangle with no area holds nothing.
+fn inside(p: [f32; 2], triangle: Primaries, slack: f32) -> bool {
+    let cross = |a: [f32; 2], b: [f32; 2], p: [f32; 2]| {
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    };
+    let area = cross(triangle[0], triangle[1], triangle[2]);
+    if area.abs() < 1e-6 {
+        return false;
+    }
+    (0..3).all(|i| {
+        let (a, b) = (triangle[i], triangle[(i + 1) % 3]);
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        cross(a, b, p) * area.signum() / length >= -slack
+    })
+}
+
+/// `p`, or outside `triangle` the nearest point on its edges.
+fn onto_triangle(p: [f32; 2], triangle: Primaries) -> [f32; 2] {
+    if inside(p, triangle, 0.0) {
+        return p;
+    }
+    let nearest = |a: [f32; 2], b: [f32; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        [a[0] + t * dx, a[1] + t * dy]
+    };
+    (0..3)
+        .map(|i| nearest(triangle[i], triangle[(i + 1) % 3]))
+        .min_by(|a, b| {
+            let d = |q: &[f32; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap_or(p)
+}
+
+/// HDR output's linear BT.709 to BT.2020 with Color Boost `boost` (0..=1) toward `target`
+/// (`boost_target`): `None` at 0, where the shader keeps its exact constant.
+pub fn gamut(boost: f32, target: Primaries) -> Option<Matrix> {
+    (boost > 0.0).then(|| stretched_to_bt2020(boost.min(1.0), target))
+}
+
+/// Linear RGB in BT.709's primaries, each moved `boost` of the way toward `target`'s, D65
+/// white kept, to BT.2020: RGB to XYZ by those primaries, then XYZ to BT.2020.
+fn stretched_to_bt2020(boost: f32, target: Primaries) -> Matrix {
+    let s = f64::from(boost);
+    let stretched: [[f64; 2]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|c| {
+            let from = f64::from(BT709[i][c]);
+            from + s * (f64::from(target[i][c]) - from)
+        })
+    });
+    let bt2020 = BT2020.map(|p| p.map(f64::from));
+    let m = mul(inverse(rgb_to_xyz(bt2020)), rgb_to_xyz(stretched));
+    // Rows here; the shader takes columns.
+    std::array::from_fn(|col| std::array::from_fn(|row| m[row][col] as f32))
+}
+
+/// The RGB to XYZ matrix (rows) of `primaries` with D65 white: each primary's XYZ at Y = 1,
+/// scaled so that RGB 1, 1, 1 is D65 at Y = 1.
+fn rgb_to_xyz(primaries: [[f64; 2]; 3]) -> [[f64; 3]; 3] {
+    let xyz = |[x, y]: [f64; 2]| [x / y, 1.0, (1.0 - x - y) / y];
+    let columns = primaries.map(xyz);
+    let p: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r]));
+    let white = xyz(D65);
+    let inv = inverse(p);
+    let scale: [f64; 3] =
+        std::array::from_fn(|r| (0..3).map(|c| inv[r][c] * white[c]).sum::<f64>());
+    std::array::from_fn(|r| std::array::from_fn(|c| p[r][c] * scale[c]))
+}
+
+fn mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+}
+
+fn inverse(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let cofactor = |r: usize, c: usize| {
+        let (r1, r2) = ((r + 1) % 3, (r + 2) % 3);
+        let (c1, c2) = ((c + 1) % 3, (c + 2) % 3);
+        m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
+    };
+    let det: f64 = (0..3).map(|c| m[0][c] * cofactor(0, c)).sum();
+    // The adjugate is the cofactors transposed.
+    std::array::from_fn(|r| std::array::from_fn(|c| cofactor(c, r) / det))
 }
 
 impl Output {
@@ -66,6 +203,23 @@ fn pick(caps: &wgpu::SurfaceCapabilities, only: Option<&str>) -> Option<Output> 
 pub fn offscreen_output() -> Option<Output> {
     named(std::env::var("HORIZON_HDR_OUTPUT").ok().as_deref())
 }
+/// What an offscreen renderer's display reports: nothing, or for a test of Auto without an
+/// HDR display, the system's HDR as the file `HORIZON_HDR_DISPLAY` names says it now (`on` or
+/// `off`), read at each poll as the system is.
+pub(super) fn offscreen_display() -> super::DisplayReading {
+    let said =
+        std::env::var_os("HORIZON_HDR_DISPLAY").and_then(|file| std::fs::read_to_string(file).ok());
+    super::DisplayReading {
+        luminance: None,
+        primaries: None,
+        hdr: match said.as_deref().map(str::trim) {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
+        },
+        compositor: false,
+    }
+}
 fn named(name: Option<&str>) -> Option<Output> {
     NAMES
         .into_iter()
@@ -76,13 +230,13 @@ fn named(name: Option<&str>) -> Option<Output> {
 struct Targets {
     size: [u32; 2],
     frame: wgpu::Texture,
-    /// The world as `keep_world` kept it; also the tone curve's input scratch on a layered frame.
-    world: wgpu::Texture,
+    /// The layered frame's tone curve's input: the frame as the post effects left it.
+    world: Option<wgpu::Texture>,
     coverage: Option<wgpu::Texture>,
     /// The layered frame's HUD target: what the HUD draws on.
     hud: Option<wgpu::Texture>,
     group: wgpu::BindGroup,
-    /// The layered frame's bindings for `tonemap`, `keep_world` and `composite`.
+    /// The layered frame's bindings for `tonemap`, `hud_backdrop` and `composite`.
     passes: Option<[wgpu::BindGroup; 3]>,
 }
 
@@ -90,7 +244,7 @@ struct Targets {
 /// "The HUD and menus"): the default world draws write light directly; the tone curve eases
 /// it into the peak after the post effects (`tonemap`); the
 /// camera overlays draw on that light; the HUD draws on a target of its own,
-/// the world clipped to white (`keep_world`); and the last pass composites the HUD over the
+/// the world clipped to white (`hud_backdrop`); and the last pass composites the HUD over the
 /// world's light by its coverage (`fs_hdr_layered`), as the menu blur does before it blurs
 /// (`composite`).
 struct Layered {
@@ -103,52 +257,13 @@ struct Layered {
     params: wgpu::Buffer,
 }
 
-/// How one tier of light sources (`mesher::hdr_tier`) shines: its brightest pixels are
-/// multiplied by `gain`, in multiples of paper white, lifted from brightness `start` (none) to
-/// `full` (all of it), the texel's own brightness before lighting.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Tier {
-    pub gain: f32,
-    pub start: f32,
-    pub full: f32,
-}
-/// Low, incandescent, bright and very bright: faint glowers such as magma, flames and lava,
-/// glowstone and campfires, the sun.
-pub const TIERS: [Tier; 4] = [
-    Tier {
-        gain: 1.6,
-        start: 0.08,
-        full: 0.09,
-    },
-    Tier {
-        gain: 2.4,
-        start: 0.14,
-        full: 0.38,
-    },
-    Tier {
-        gain: 2.8,
-        start: 0.14,
-        full: 0.38,
-    },
-    Tier {
-        gain: 4.0,
-        start: 0.14,
-        full: 0.38,
-    },
-];
-/// The scene's peak, in multiples of paper white: just above the brightest light the world
-/// writes (the sun's disc, white at the very bright tier's 4), and what the tone curve maps
-/// onto the display's peak; light past it (where the sky adds onto the sun) is held at it. The
-/// world is mastered for a 1000-nit display at ITU-R BT.2408's 203-nit reference white, as
-/// HDR10 content usually is: there it shows as written, a dimmer display eases its highlights
-/// into its peak (BT.2390's EETF), and a brighter one shows it as at 1000.
+/// The look's scene peak and its sun's cap, in multiples of paper white, as the tests expect
+/// them of the shaders (hdr_look.wgsl `HDR_SCENE_PEAK`, `HDR_SUN_CAP`): the renderer itself
+/// reads neither.
+#[cfg(test)]
 pub const SCENE_PEAK: f32 = 1000.0 / 203.0;
-/// HDR lighting: what the strongest light multiplies a surface by (`hdr_light.wgsl`).
-pub const SUNLIT_GAIN: f32 = 3.0;
-/// The compatibility frame's tiers (the 16-bit or 8-bit frame, until step 5 removes it): each
-/// one's share of the display's headroom, as before one peak, so the look HDR has by default
-/// changes once, when the float frame replaces it.
-const COMPAT_SHARES: [f32; 4] = [0.2, 0.5, 0.6, 1.0];
+#[cfg(test)]
+pub const SUN_CAP: f32 = 2000.0 / 203.0;
 
 /// Which pixels of a light source's sprite may shine (`hdr_stats.wgsl`), as a fraction of
 /// the way from its darkest to its brightest opaque pixel: `parts` for one whose bright parts
@@ -180,12 +295,6 @@ pub struct Hdr {
     /// Horizon's logo as a 1-bit mask, for calibration's test pictures.
     logo: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
-    /// Zeroes the frame's alpha once the world is kept (`keep_world`): what draws after,
-    /// the hand, HUD and menus, raises it, so HDR output knows where they cover the world.
-    clear_alpha: wgpu::RenderPipeline,
-    /// Scales the frame's alpha down to 1/255 where the hand drew (`mark_hand`), so HDR
-    /// output keeps the hand at the world's brightness.
-    hand_mark: wgpu::RenderPipeline,
     params: wgpu::Buffer,
     /// The same pass drawing HDR10 for a screenshot (`capture`), with its own parameters,
     /// so it can differ from the swapchain's in one frame, and without the swapchain's dither:
@@ -204,24 +313,47 @@ pub struct Hdr {
     pub peak: f32,
     /// The display's black level, in nits: shadows are lifted onto it (`hdr.wgsl`).
     pub black: f32,
-    pub tiers: [Tier; 4],
     /// The HUD and menus' brightness, as a share of paper white: above 1 brighter than it.
     pub ui: f32,
     /// Which pixels of a light source shine (`Masks`).
     pub masks: Masks,
     /// HDR lighting, whether Horizon lifts this frame's world: off under a Horizon shader pack
     /// that draws, while a `shaders/` pack's post or material stage runs (the pack's own),
-    /// and with HDR Lighting (`look`) off.
+    /// and with the Vanilla look (`look` off).
     pub lighting: bool,
-    /// The HDR Lighting setting: off, nothing in the world is lifted, light sources and the
-    /// sun included, so the picture is SDR's on the HDR canvas.
+    /// The Look setting, on for Horizon's: off (Vanilla), nothing in the world is lifted, light
+    /// sources and the sun included, so the picture is SDR's on the HDR canvas.
     pub look: bool,
     /// Calibration's test picture while it runs.
     pub calibration: Option<Calibration>,
+    /// An scRGB surface's reference white is 80 nits, the compositor's white (`surface_scale`):
+    /// on Wayland, but for NVIDIA's own driver (`scrgb_reference_80`).
+    pub reference_80: bool,
+    /// Color Boost's BT.709 to BT.2020 (`gamut`) for the whole picture HDR output writes, the
+    /// HDR screenshot included; `None` shows the colours exactly. Calibration's test pictures
+    /// never take it.
+    pub gamut: Option<Matrix>,
+}
+
+/// hdr.wgsl's `Params` in floats: 7 scalars and a pad, `calibration`, `gamut`'s three columns
+/// of 16 bytes each, and `boost` padded to the struct's 16-byte alignment.
+const PARAMS: usize = 28;
+
+/// `Params`' last 16 floats, from `gamut` on: its columns, each padded to 16 bytes, and
+/// `boost`, 1 with a matrix, 0 without.
+fn gamut_params(gamut: Option<Matrix>) -> [f32; 16] {
+    let mut floats = [0.0; 16];
+    if let Some(gamut) = gamut {
+        for (i, column) in gamut.iter().enumerate() {
+            floats[4 * i..][..3].copy_from_slice(column);
+        }
+        floats[12] = 1.0;
+    }
+    floats
 }
 
 pub(super) fn shader() -> String {
-    include_str!("../hdr_light.wgsl").to_owned() + include_str!("../hdr.wgsl")
+    super::wgsl_prefix::HDR_LIGHT.to_owned() + include_str!("../hdr.wgsl")
 }
 
 impl Hdr {
@@ -245,7 +377,7 @@ impl Hdr {
         debug: Option<&str>,
     ) -> Self {
         let coverage_debug = coverage && debug == Some("coverage");
-        // The layered frame's last pass, else today's.
+        // The layered frame's last pass, else the one over a `shaders/` pack's picture.
         let entry_point = if coverage { "fs_hdr_layered" } else { "fs_hdr" };
         let mut source = shader();
         if coverage_debug {
@@ -343,14 +475,14 @@ impl Hdr {
                 cache: None,
             })
         };
-        let layout_bindings: &[u32] = if coverage { &[0, 3, 4, 5] } else { &[0, 1, 3] };
+        let layout_bindings: &[u32] = if coverage { &[0, 3, 4, 5] } else { &[0, 3] };
         let display = layout("Horizon HDR bindings", layout_bindings, true);
         let pipeline_for =
             |format, dither| pass("Horizon HDR", &display, entry_point, format, dither);
         let params = || {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Horizon HDR parameters"),
-                size: 80,
+                size: std::mem::size_of::<[f32; PARAMS]>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
@@ -376,55 +508,11 @@ impl Hdr {
                 params: params(),
             }
         });
-        let alpha_pass = |label, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&device.create_pipeline_layout(&Default::default())),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_hdr"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_clear_alpha"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALPHA,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let clear_alpha = alpha_pass("Horizon HDR UI mask", None);
-        // Alpha times the blend constant (1/255): the hand's 1 becomes 1/255, the world's 0
-        // stays 0.
-        let scale_alpha = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::Constant,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let hand_mark = alpha_pass(
-            "Horizon HDR hand mark",
-            Some(wgpu::BlendState {
-                color: scale_alpha,
-                alpha: scale_alpha,
-            }),
-        );
         Self {
             logo: logo_mask(device, queue),
             pipeline: pipeline_for(output.format(), output == Output::Pq),
             capture_pipeline: pipeline_for(Output::Pq.format(), false),
             layout: display,
-            clear_alpha,
-            hand_mark,
             params: params(),
             capture_params: params(),
             output,
@@ -435,18 +523,19 @@ impl Hdr {
             paper_white: 200.0,
             peak: 1000.0,
             black: 0.0,
-            tiers: TIERS,
             ui: 1.0,
             masks: MASKS,
             lighting: true,
             look: true,
             calibration: None,
+            reference_80: false,
+            gamut: None,
         }
     }
 
     /// The same HDR output presenting `output` instead (`output_apply`): the same frame and
-    /// HUD layer, and the player's tuning as it is (HDR Lighting, the world's lighting, the UI
-    /// brightness, the masks and tiers, the debug view, calibration and the luminance). Its
+    /// HUD layer, and the player's tuning as it is (the look, the world's lighting, the UI
+    /// brightness, Color Boost, the masks, the debug view, calibration and the luminance). Its
     /// targets are made again on the next frame.
     pub fn retargeted(&self, device: &wgpu::Device, queue: &wgpu::Queue, output: Output) -> Self {
         Self {
@@ -454,12 +543,13 @@ impl Hdr {
             paper_white: self.paper_white,
             peak: self.peak,
             black: self.black,
-            tiers: self.tiers,
             ui: self.ui,
             masks: self.masks,
             lighting: self.lighting,
             look: self.look,
             calibration: self.calibration,
+            reference_80: self.reference_80,
+            gamut: self.gamut,
             ..Self::new(device, queue, self.format, output, self.layered.is_some())
         }
     }
@@ -467,104 +557,126 @@ impl Hdr {
     /// The frame every pass draws into this frame, sized like the window.
     pub fn frame(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
-            let texture = |label, format, usage| {
-                device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size[0].max(1),
-                        height: size[1].max(1),
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-            };
-            let frame = texture(
-                "Horizon HDR frame",
-                self.format,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            );
-            let world = texture(
-                "Horizon HDR world",
-                self.format,
-                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            );
-            let layered = self.layered.is_some();
-            let coverage = layered.then(|| {
-                texture(
-                    "HUD coverage",
-                    super::hud_coverage::FORMAT,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                )
-            });
-            // 8-bit, so each HUD draw clips and rounds as on the frame with HDR off.
-            let hud = layered.then(|| {
-                texture(
-                    "HUD",
-                    super::hud_coverage::HUD_FORMAT,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                )
-            });
-            let group = self.group(
-                device,
-                &frame,
-                &world,
-                coverage.as_ref(),
-                hud.as_ref(),
-                &self.params,
-            );
-            let passes = self
-                .layered
-                .as_ref()
-                .zip(coverage.as_ref().zip(hud.as_ref()))
-                .map(|(l, (coverage, hud))| {
-                    let view = |t: &wgpu::Texture| t.create_view(&Default::default());
-                    let (frame, world, coverage, hud) =
-                        (view(&frame), view(&world), view(coverage), view(hud));
-                    let entry = |binding, view| wgpu::BindGroupEntry {
-                        binding,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    };
-                    let params = wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: l.params.as_entire_binding(),
-                    };
-                    let group = |layout, entries: &[wgpu::BindGroupEntry]| {
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("Horizon HDR layered bindings"),
-                            layout,
-                            entries,
-                        })
-                    };
-                    [
-                        group(&l.tonemap.0, &[entry(1, &world), params.clone()]),
-                        group(&l.keep.0, &[entry(0, &frame)]),
-                        group(
-                            &l.composite.0,
-                            &[
-                                entry(0, &frame),
-                                params,
-                                entry(4, &coverage),
-                                entry(5, &hud),
-                            ],
-                        ),
-                    ]
-                });
-            self.targets = Some(Targets {
-                size,
-                frame,
-                world,
-                coverage,
-                hud,
-                group,
-                passes,
-            });
+            self.targets = Some(self.targets_at(device, size));
         }
         self.targets.as_ref().unwrap().frame.clone()
+    }
+
+    /// Makes the window frame's targets at `size` where they are missing, the old ones let go
+    /// first so a resize never holds both: `false` where there was no room for them (#13624),
+    /// and nothing is kept then. The frame is skipped and this is tried again on the next.
+    pub(super) fn ready(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
+        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+            return true;
+        }
+        self.targets = None;
+        self.targets =
+            super::frame_targets::made(device, super::frame_targets::Kind::HdrFrame, || {
+                self.targets_at(device, size)
+            });
+        self.targets.is_some()
+    }
+
+    fn targets_at(&self, device: &wgpu::Device, size: [u32; 2]) -> Targets {
+        let texture = |label, format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size[0].max(1),
+                    height: size[1].max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: usage | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let frame = texture(
+            "Horizon HDR frame",
+            self.format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let layered = self.layered.is_some();
+        let world = layered.then(|| {
+            texture(
+                "Horizon HDR world",
+                self.format,
+                wgpu::TextureUsages::COPY_DST,
+            )
+        });
+        let coverage = layered.then(|| {
+            texture(
+                "HUD coverage",
+                super::hud_coverage::FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            )
+        });
+        // 8-bit, so each HUD draw clips and rounds as on the frame with HDR off.
+        let hud = layered.then(|| {
+            texture(
+                "HUD",
+                super::hud_coverage::HUD_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            )
+        });
+        let group = self.group(
+            device,
+            &frame,
+            coverage.as_ref(),
+            hud.as_ref(),
+            &self.params,
+        );
+        let passes = self
+            .layered
+            .as_ref()
+            .zip(world.as_ref())
+            .zip(coverage.as_ref().zip(hud.as_ref()))
+            .map(|((l, world), (coverage, hud))| {
+                let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+                let (frame, world, coverage, hud) =
+                    (view(&frame), view(world), view(coverage), view(hud));
+                let entry = |binding, view| wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::TextureView(view),
+                };
+                let params = wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: l.params.as_entire_binding(),
+                };
+                let group = |layout, entries: &[wgpu::BindGroupEntry]| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Horizon HDR layered bindings"),
+                        layout,
+                        entries,
+                    })
+                };
+                [
+                    group(&l.tonemap.0, &[entry(1, &world), params.clone()]),
+                    group(&l.keep.0, &[entry(0, &frame)]),
+                    group(
+                        &l.composite.0,
+                        &[
+                            entry(0, &frame),
+                            params,
+                            entry(4, &coverage),
+                            entry(5, &hud),
+                        ],
+                    ),
+                ]
+            });
+        Targets {
+            size,
+            frame,
+            world,
+            coverage,
+            hud,
+            group,
+            passes,
+        }
     }
 
     /// Lets the targets go, a scaled screenshot's: the next `frame` makes them again.
@@ -578,15 +690,15 @@ impl Hdr {
     }
 
     /// The layered frame's HUD target, which the HUD and menus draw on instead of the frame
-    /// once `keep_world` made it.
+    /// once `hud_backdrop` made it.
     pub fn hud(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref()?.hud.as_ref()
     }
 
     /// The layered frame's SDR screenshot, directly in the readback's texture; the icon
-    /// maps only the world. Where Horizon lifted nothing (`lighting` off: HDR Lighting off,
-    /// or under a shader pack) nothing is mapped. Neither the display's targets nor its
-    /// parameters are changed.
+    /// maps only the world. Light above white keeps its hue; where Horizon lifted nothing
+    /// (`lighting` off: the Vanilla look, or under a shader pack) each channel clips as SDR's
+    /// does. Neither the display's targets nor its parameters are changed.
     pub fn sdr_screenshot(
         &mut self,
         device: &wgpu::Device,
@@ -594,11 +706,11 @@ impl Hdr {
         format: wgpu::TextureFormat,
         world_only: bool,
     ) -> Option<wgpu::Texture> {
-        let shoulder = self.lighting;
+        let keeps_hue = self.lighting;
         let (l, t) = (self.layered.as_mut()?, self.targets.as_ref()?);
         if l.screenshot
             .as_ref()
-            .is_none_or(|(f, w, s, _)| (*f, *w, *s) != (format, world_only, shoulder))
+            .is_none_or(|(f, w, s, _)| (*f, *w, *s) != (format, world_only, keeps_hue))
         {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("HDR SDR screenshot"),
@@ -622,7 +734,7 @@ impl Hdr {
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &[
                             ("screenshot_world_only", f64::from(u8::from(world_only))),
-                            ("screenshot_shoulder", f64::from(u8::from(shoulder))),
+                            ("screenshot_keeps_hue", f64::from(u8::from(keeps_hue))),
                         ],
                         ..Default::default()
                     },
@@ -631,7 +743,7 @@ impl Hdr {
                 multiview_mask: None,
                 cache: None,
             });
-            l.screenshot = Some((format, world_only, shoulder, pipeline));
+            l.screenshot = Some((format, world_only, keeps_hue, pipeline));
         }
         let pipeline = &l.screenshot.as_ref()?.3;
         let views = [
@@ -640,15 +752,16 @@ impl Hdr {
             (5, t.hud.as_ref()?),
         ]
         .map(|(binding, texture)| (binding, texture.create_view(&Default::default())));
+        let entries = views
+            .each_ref()
+            .map(|(binding, view)| wgpu::BindGroupEntry {
+                binding: *binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("HDR SDR screenshot"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &views
-                .each_ref()
-                .map(|(binding, view)| wgpu::BindGroupEntry {
-                    binding: *binding,
-                    resource: wgpu::BindingResource::TextureView(view),
-                }),
+            entries: if world_only { &entries[..1] } else { &entries },
         });
         let copy = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Horizon screenshot copy"),
@@ -659,6 +772,7 @@ impl Hdr {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self::draw(
             encoder,
@@ -673,9 +787,27 @@ impl Hdr {
 
     /// On the layered frame, before `tonemap` and `composite`: what they read, for a frame that
     /// drew a world (`world`) or not.
+    #[cfg(test)]
     pub fn begin(&self, queue: &wgpu::Queue, world: bool) {
         if let Some(l) = &self.layered {
             queue.write_buffer(
+                &l.params,
+                0,
+                bytemuck::cast_slice(&self.params(world, false)),
+            );
+        }
+    }
+
+    /// Like `begin`, staged through `uploads` so Linux's submit thread is not stalled.
+    pub fn begin_staged(
+        &self,
+        uploads: &mut super::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        world: bool,
+    ) {
+        if let Some(l) = &self.layered {
+            uploads.buffer(
+                encoder,
                 &l.params,
                 0,
                 bytemuck::cast_slice(&self.params(world, false)),
@@ -693,12 +825,12 @@ impl Hdr {
         let (Some(l), Some(t)) = (&self.layered, &self.targets) else {
             return;
         };
-        let Some([group, ..]) = &t.passes else {
+        let (Some([group, ..]), Some(world)) = (&t.passes, &t.world) else {
             return;
         };
         encoder.copy_texture_to_texture(
             t.frame.as_image_copy(),
-            t.world.as_image_copy(),
+            world.as_image_copy(),
             t.frame.size(),
         );
         let view = t.frame.create_view(&Default::default());
@@ -713,7 +845,7 @@ impl Hdr {
     }
 
     /// On the layered frame: the picture so far (`fs_composite`), as the frame stores light,
-    /// into `target`, for the menu blur to blur it and make it the world (`keep_world` after).
+    /// into `target`, for the menu blur to blur it and make it the world (`hud_backdrop` after).
     pub fn composite(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -759,109 +891,42 @@ impl Hdr {
         }
     }
 
-    /// Keeps the world as drawn so far, before the hand and HUD cover it, then zeroes the
-    /// frame's alpha: the world's marks live on in the copy, and whatever draws from here
-    /// on raises the alpha where it covers the world.
-    ///
-    /// On the layered frame the frame keeps the world, the hand and the camera overlays, as
-    /// light, and this makes the HUD's backdrop from it: clipped to white, alpha 0 (`fs_keep`).
-    pub fn keep_world(
+    /// The HDR metadata's peak (`declared_peak`) and black level, in the surface's nits
+    /// (`surface_scale`).
+    pub fn metadata(&self) -> (f32, f32) {
+        let scale = surface_scale(self.output, self.reference_80);
+        (self.declared_peak() * scale, self.black * scale)
+    }
+
+    /// On the layered frame, which holds the world, the hand and the camera overlays as light:
+    /// makes the HUD's backdrop from it, clipped to white, alpha 0 (`fs_keep`). The HUD and the
+    /// menus draw on it from here on.
+    pub fn hud_backdrop(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        let Some(t) = &self.targets else {
-            return;
-        };
-        if let (Some(l), Some(hud), Some([_, group, _])) = (&self.layered, &t.hud, &t.passes) {
+        if let (
+            Some(l),
+            Some(Targets {
+                hud: Some(hud),
+                passes: Some([_, group, _]),
+                ..
+            }),
+        ) = (&self.layered, &self.targets)
+        {
             let view = hud.create_view(&Default::default());
             Self::draw(encoder, &l.keep.1, group, &view, "HDR HUD backdrop", timing);
-            return;
         }
-        encoder.copy_texture_to_texture(
-            t.frame.as_image_copy(),
-            t.world.as_image_copy(),
-            t.frame.size(),
-        );
-        let view = t.frame.create_view(&Default::default());
-        let attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: &view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Horizon HDR UI mask"),
-            timestamp_writes: timing.and_then(|t| t.writes("HDR UI mask")),
-            color_attachments: &attachments,
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.clear_alpha);
-        pass.draw(0..3, 0..1);
-    }
-
-    /// After the hand: its pixels' alpha goes down to 1/255, below anything the HUD and
-    /// menus leave, so HDR output tells the hand (the world's brightness, never lifted)
-    /// from the UI (UI Brightness). The layered frame keeps the hand before `keep_world`,
-    /// so it needs no mark there.
-    pub fn mark_hand(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        timing: Option<&mut super::pack_timing::PassTiming>,
-    ) {
-        let Some(t) = self.targets.as_ref().filter(|_| self.layered.is_none()) else {
-            return;
-        };
-        let view = t.frame.create_view(&Default::default());
-        let attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: &view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Horizon HDR hand mark"),
-            timestamp_writes: timing.and_then(|t| t.writes("HDR hand mark")),
-            color_attachments: &attachments,
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.hand_mark);
-        let a = 1.0 / 255.0;
-        pass.set_blend_constant(wgpu::Color {
-            r: a,
-            g: a,
-            b: a,
-            a,
-        });
-        pass.draw(0..3, 0..1);
-    }
-
-    /// The world as `keep_world` kept it: where the hand's marks go (its alpha, which HDR output
-    /// reads for it too), and what tints the world rather than covering it. None on the
-    /// layered frame, where both draw on the frame before `keep_world`.
-    pub fn hand_light_view(&self) -> Option<wgpu::TextureView> {
-        let t = self.targets.as_ref().filter(|_| self.layered.is_none())?;
-        Some(t.world.create_view(&Default::default()))
     }
 
     /// Writes the finished frame to the swapchain image `target`.
-    /// The tiers' windows for the shaders that mark the frame (`Globals::hdr_windows`):
-    /// where each starts, then where each is full.
-    pub fn windows(&self) -> [[f32; 4]; 2] {
-        [self.tiers.map(|t| t.start), self.tiers.map(|t| t.full)]
-    }
+    #[cfg(test)]
     pub fn present(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::Texture,
-        world: bool,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
         let Some(t) = &self.targets else {
@@ -870,7 +935,35 @@ impl Hdr {
         queue.write_buffer(
             &self.params,
             0,
-            bytemuck::cast_slice(&self.params(world, self.output == Output::Pq)),
+            bytemuck::cast_slice(&self.params(false, self.output == Output::Pq)),
+        );
+        let view = target.create_view(&Default::default());
+        Self::draw(
+            encoder,
+            &self.pipeline,
+            &t.group,
+            &view,
+            "HDR output",
+            timing,
+        );
+    }
+
+    /// Like `present`, staged through `uploads` so Linux's submit thread is not stalled.
+    pub fn present_staged(
+        &self,
+        uploads: &mut super::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Texture,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) {
+        let Some(t) = &self.targets else {
+            return;
+        };
+        uploads.buffer(
+            encoder,
+            &self.params,
+            0,
+            bytemuck::cast_slice(&self.params(false, self.output == Output::Pq)),
         );
         let view = target.create_view(&Default::default());
         Self::draw(
@@ -890,7 +983,6 @@ impl Hdr {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        world: bool,
     ) -> Option<wgpu::Texture> {
         let t = self.targets.as_ref()?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -902,11 +994,11 @@ impl Hdr {
             format: Output::Pq.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let group = self.group(
             device,
             &t.frame,
-            &t.world,
             t.coverage.as_ref(),
             t.hud.as_ref(),
             &self.capture_params,
@@ -914,7 +1006,7 @@ impl Hdr {
         queue.write_buffer(
             &self.capture_params,
             0,
-            bytemuck::cast_slice(&self.params(world, true)),
+            bytemuck::cast_slice(&self.params(false, true)),
         );
         let view = texture.create_view(&Default::default());
         Self::draw(
@@ -932,13 +1024,12 @@ impl Hdr {
         &self,
         device: &wgpu::Device,
         frame: &wgpu::Texture,
-        world: &wgpu::Texture,
         coverage: Option<&wgpu::Texture>,
         hud: Option<&wgpu::Texture>,
         params: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
-        let (frame, world) = (view(frame), view(world));
+        let frame = view(frame);
         let layered = coverage.zip(hud).map(|(c, h)| (view(c), view(h)));
         let texture = |binding, view| wgpu::BindGroupEntry {
             binding,
@@ -952,9 +1043,8 @@ impl Hdr {
             },
             texture(3, &self.logo),
         ];
-        match &layered {
-            Some((coverage, hud)) => entries.extend([texture(4, coverage), texture(5, hud)]),
-            None => entries.push(texture(1, &world)),
+        if let Some((coverage, hud)) = &layered {
+            entries.extend([texture(4, coverage), texture(5, hud)]);
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Horizon HDR bindings"),
@@ -963,44 +1053,49 @@ impl Hdr {
         })
     }
 
-    /// What the world's writers read (`hdr_written`): the scene's peak, HDR lighting's gain,
-    /// world/look and debug, then the tiers' gains. No part of the display reaches them.
-    pub(super) fn draw_params(&self, world: bool) -> ([f32; 4], [f32; 4]) {
-        let p = self.params(world, false);
-        let sunlit = if self.lighting { SUNLIT_GAIN } else { 1.0 };
-        ([SCENE_PEAK, sunlit, p[2], p[3]], self.tiers.map(|t| t.gain))
+    /// The display's headroom: its peak over paper white, at least 1.
+    fn headroom(&self) -> f32 {
+        (self.peak / self.paper_white.max(1.0)).max(1.0)
+    }
+
+    /// What the world's writers read (`hdr_written`): the display's headroom, an unused lane,
+    /// world/look and debug. The look's own numbers are the shaders' (hdr_look.wgsl), and of
+    /// the display only the sun's disc reads the headroom, for its peak (`hdr_sun_peak`): the
+    /// other writers leave the display to the tone curve.
+    pub(super) fn draw_params(&self, world: bool) -> [f32; 4] {
+        let shows = f32::from(u8::from(world && self.look));
+        let debug = f32::from(u8::from(self.debug));
+        [self.headroom(), 0.0, shows, debug]
     }
 
     /// hdr.wgsl's `Params`.
-    fn params(&self, world: bool, pq: bool) -> [f32; 20] {
+    fn params(&self, world: bool, pq: bool) -> [f32; PARAMS] {
         let paper = self.paper_white.max(1.0);
+        // Only Horizon's lifted world is known to end at the look's scene peak; elsewhere (the
+        // Vanilla look, a pack's own light, the title) the curve's source follows the display.
+        let look = f32::from(u8::from(world && self.lighting));
         let c = self.calibration;
-        let mut params = [0.0; 20];
-        params[..5].copy_from_slice(&[
+        let mut params = [0.0; PARAMS];
+        params[..12].copy_from_slice(&[
             paper / 80.0,
-            (self.peak / paper).max(1.0),
-            f32::from(u8::from(world && self.look)),
-            f32::from(u8::from(self.debug)),
+            self.headroom(),
             f32::from(u8::from(pq)),
+            self.black.clamp(0.0, paper),
+            self.ui,
+            look,
+            if pq {
+                1.0
+            } else {
+                surface_scale(self.output, self.reference_80)
+            },
+            // Pad `calibration` to its 16-byte alignment.
+            0.0,
+            c.map_or(0.0, |c| c.step as f32),
+            c.map_or(0.0, |c| c.nits),
+            c.map_or(0.0, |c| c.band),
+            0.0,
         ]);
-        params[5] = self.black.clamp(0.0, paper);
-        params[6] = self.ui;
-        params[7] = if self.lighting {
-            scene_gain(self.peak, self.paper_white)
-        } else {
-            1.0
-        };
-        params[8..12].copy_from_slice(&COMPAT_SHARES);
-        params[12] = c.map_or(0.0, |c| c.step as f32);
-        params[13] = c.map_or(0.0, |c| c.nits);
-        params[14] = c.map_or(0.0, |c| c.band);
-        // Only Horizon's lifted world is known to end at the scene's peak; elsewhere (HDR
-        // Lighting off, a pack's own light, the title) the curve's source follows the display.
-        params[16] = if world && self.lighting {
-            SCENE_PEAK
-        } else {
-            0.0
-        };
+        params[12..].copy_from_slice(&gamut_params(self.gamut));
         params
     }
 
@@ -1070,18 +1165,12 @@ fn logo_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
                 format: wgpu::TextureFormat::R8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &mask,
         )
         .create_view(&Default::default())
-}
-
-/// The compatibility frame's HDR lighting (`fs_hdr`): what the strongest light multiplies a
-/// surface by, 4, which looked right across biomes; less only where there is little headroom
-/// to ease into. The float frame's is `SUNLIT_GAIN`.
-fn scene_gain(peak: f32, paper_white: f32) -> f32 {
-    (peak / paper_white.max(1.0) * 1.75).clamp(1.0, 4.0)
 }
 
 #[cfg(test)]
@@ -1091,17 +1180,18 @@ mod tests {
 
     #[test]
     fn shared_light_matches_the_original_for_every_mark() {
+        let _gpu = crate::gfx::test_gpu::lock();
         use wgpu::util::DeviceExt;
         let Some((device, queue)) = gpu() else {
             eprintln!("HDR equivalence GPU unavailable");
             return;
         };
-        // All 8-bit marks, both easing policies, non-grey and over-white colours, look,
-        // debug, headroom and tier shares; half-float neighbours straddle mark boundaries. The
-        // writers take the gain that a share gives.
-        let source = include_str!("../hdr_light.wgsl").to_owned()
+        // All 8-bit marks, non-grey and over-white colours, look, debug, headroom and the unused
+        // lane; half-float neighbours straddle mark boundaries. The reference's shares of its
+        // peak give the look's gains (1.6, 2.4, 2.8 and 4).
+        let source = super::super::wgsl_prefix::HDR_LIGHT.to_owned()
             + r#"
-struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: vec4<f32> }
+struct ReferenceParams { peak: f32, unused: f32, world: f32, debug: f32, share: vec4<f32> }
 var<private> params: ReferenceParams;
 @group(0) @binding(0) var<storage, read_write> errors: array<u32>;
 "# + include_str!("hdr_light_reference.txt")
@@ -1110,27 +1200,29 @@ var<private> params: ReferenceParams;
     let i = id.x;
     let mark = f32(i % 256u) / 255.0;
     let mode = i / 256u;
-    let eased = (mode & 1u) != 0u;
-    let shows = (mode & 2u) != 0u;
-    params = ReferenceParams(select(1.0, 1000.0 / 203.0, (mode & 4u) != 0u),
-        select(1.0, 4.0, (mode & 8u) != 0u), select(0.0, 1.0, (mode & 16u) != 0u),
-        select(0.0, 1.0, (mode & 32u) != 0u), vec4(0.2, 0.5, 0.6, 1.0));
-    let color = select(vec3(0.9, 0.4, 0.02), vec3(1.4, 0.8, 0.2), (mode & 64u) != 0u);
-    let expected = reference_lit(color, mark, shows, eased);
-    let gains = 1.0 + (params.peak - 1.0) * params.share;
-    let actual = hdr_mark_light(color, mark, shows, eased,
-        vec4(params.peak, params.scene, params.world, params.debug), (params.peak - 1.0) * params.share);
-    errors[i] = select(0u, 1u, any(abs(expected.light - actual.light) > vec3(1e-6)) || expected.lifted != actual.lifted);
-    // Gain stays above the tone knee until the separate tone curve runs.
-    let gain = 1.0 + 3.0 * (1.0 - 194.0 / 255.0) / 0.24;
-    let white = hdr_written(vec3(1.0), 0.76, vec4(5.0, 4.0, 1.0, 0.0), gains);
-    errors[i] |= select(0u, 4u, any(abs(pow(white, vec3(2.2)) - vec3(gain)) > vec3(1e-5)));
+    params = ReferenceParams(4.0, select(1.0, 4.0, (mode & 4u) != 0u),
+        select(0.0, 1.0, (mode & 1u) != 0u), select(0.0, 1.0, (mode & 8u) != 0u),
+        vec4(0.2, 1.4 / 3.0, 0.6, 1.0));
+    // The headroom moves the sun's disc alone.
+    let settings = vec4(select(1.0, 1000.0 / 203.0, (mode & 2u) != 0u), params.unused, params.world,
+        params.debug);
+    let color = select(vec3(0.9, 0.4, 0.02), vec3(1.4, 0.8, 0.2), (mode & 16u) != 0u);
+    // The look's light, where it is on.
+    let lifted = reference_lit(color, mark, true);
+    let actual = hdr_lit(color, mark, true);
+    errors[i] = select(0u, 1u, params.debug < 0.5
+        && (any(abs(lifted.light - actual.light) > vec3(1e-6)) || lifted.lifted != actual.lifted));
+    // From 0.75 up nothing is lifted: a lit surface's white stays white.
+    let white = hdr_written(vec3(1.0), 0.76, vec4(5.0, 4.0, 1.0, 0.0));
+    errors[i] |= select(0u, 4u, any(white != vec3(1.0)));
+    // An unlifted texel sheds no shading: scaled by exactly 1.
+    errors[i] |= select(0u, 8u, hdr_unshade(color, 0.0, 0.3) != 1.0);
     let boundary = (f32(i % 255u) + 0.5) / 255.0;
     for (var step = -1; step <= 1; step++) {
         let stored = unpack2x16float(pack2x16float(vec2(boundary + f32(step) / 65536.0))).x;
         let quantized = round(saturate(stored) * 255.0) / 255.0;
-        let want = pow(reference_lit(color, quantized, params.world > 0.5, false).light, vec3(1.0 / 2.2));
-        let got = hdr_written(color, stored, vec4(params.peak, params.scene, params.world, params.debug), gains);
+        let want = pow(reference_lit(color, quantized, params.world > 0.5).light, vec3(1.0 / 2.2));
+        let got = hdr_written(color, stored, settings);
         errors[i] |= select(0u, 2u, any(abs(want - got) > vec3(1e-6)));
     }
 }
@@ -1147,7 +1239,7 @@ var<private> params: ReferenceParams;
             compilation_options: Default::default(),
             cache: None,
         });
-        let count = 256 * 128;
+        let count = 256 * 32;
         let output = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: &vec![0; count * 4],
@@ -1190,12 +1282,8 @@ var<private> params: ReferenceParams;
 
     #[test]
     fn coverage_target_resizes_resets_and_shows_in_the_debug_view() {
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            return;
-        };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default()))
-        else {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
         for enabled in [false, true] {
@@ -1217,7 +1305,7 @@ var<private> params: ReferenceParams;
                     color_attachments: &[Some(color)],
                     ..Default::default()
                 });
-                hdr.keep_world(&mut encoder, None);
+                hdr.hud_backdrop(&mut encoder, None);
                 if let Some(view) = hdr.coverage_view() {
                     super::super::hud_coverage::clear(&mut encoder, &view);
                     let mut color = super::super::hud_coverage::attachment(&view);
@@ -1227,7 +1315,7 @@ var<private> params: ReferenceParams;
                         ..Default::default()
                     });
                 }
-                let capture = hdr.capture(&device, &queue, &mut encoder, false).unwrap();
+                let capture = hdr.capture(&device, &queue, &mut encoder).unwrap();
                 let buffer = super::super::copy_frame(&device, &mut encoder, &capture, [4, 2]);
                 queue.submit([encoder.finish()]);
                 buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
@@ -1275,16 +1363,9 @@ var<private> params: ReferenceParams;
     }
 
     pub(super) fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let adapter = crate::gfx::test_gpu::adapter()?;
         eprintln!("HDR GPU {:?}", adapter.get_info());
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features()
-                & (wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
-                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
-            ..Default::default()
-        }))
-        .ok()
+        crate::gfx::test_gpu::request_device(&adapter, &Default::default())
     }
 
     /// Clears all of `texture` to `color`.
@@ -1347,229 +1428,218 @@ var<private> params: ReferenceParams;
         std::array::from_fn(|i| half::f16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]).to_f32())
     }
 
-    // Independent pre-refactor light arithmetic applied to a compatibility attachment.
-    // Float targets in these tests only receive the resulting colour and coverage.
-    // `lift`: the reference's peak, HDR lighting gain, world and debug, then the tiers' shares
-    // of the headroom up to that peak (`writers_lift`, `display_lift`).
-    pub(super) fn legacy_light(
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        lift: [[f32; 4]; 2],
-        source: &wgpu::Texture,
-        target: &wgpu::Texture,
-    ) {
-        use wgpu::util::DeviceExt;
-        assert_eq!(source.format(), F::Rgba16Unorm);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("legacy non-float light oracle"),
-            source: wgpu::ShaderSource::Wgsl(
-                (r#"
-struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: vec4<f32> }
-@group(0) @binding(0) var<uniform> params: ReferenceParams;
-@group(0) @binding(1) var source: texture_2d<f32>;
-"#
-                .to_owned()
-                    + include_str!("hdr_light_reference.txt")
-                    + r#"
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    return vec4(vec2(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
-}
-@fragment fn fs() -> @location(0) vec4<f32> {
-    let c = textureLoad(source, vec2(0), 0);
-    let mark = round(saturate(c.a) * 255.0) / 255.0;
-    let light = reference_lit(c.rgb, mark, params.world > 0.5, false).light;
-    return vec4(pow(light, vec3(1.0 / 2.2)), 1.0);
-}
-"#)
-                .into(),
-            ),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(F::Rgba16Float.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&lift),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let view = source.create_view(&Default::default());
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        });
-        Hdr::draw(
-            encoder,
-            &pipeline,
-            &group,
-            &target.create_view(&Default::default()),
-            "legacy oracle",
-            None,
+    /// KWin's target primaries for a wide-gamut panel, from a trace of its events.
+    const KWIN: super::Primaries = [[0.690, 0.303], [0.241, 0.714], [0.144, 0.054]];
+
+    /// Color Boost at 0 is BT.709 to BT.2020 as the shader's constant (ITU-R BT.2087, 4
+    /// decimals) has it, and leaves the uniform's matrix and flag at zero: the shader's own path.
+    #[test]
+    fn no_color_boost_is_bt709_to_bt2020() {
+        let constant = [
+            [0.6274, 0.0691, 0.0164],
+            [0.3293, 0.9195, 0.0880],
+            [0.0433, 0.0114, 0.8956],
+        ];
+        let m = super::stretched_to_bt2020(0.0, KWIN);
+        for (got, want) in m.as_flattened().iter().zip(constant.as_flattened()) {
+            assert!((got - want).abs() < 1e-4, "{m:?}");
+        }
+        assert_eq!(super::gamut(0.0, KWIN), None);
+        assert_eq!(super::gamut_params(None), [0.0; 16]);
+        // Packed as WGSL takes a mat3x3: red's column first, each padded to 16 bytes.
+        let packed = super::gamut_params(Some(m));
+        let pad = [0.0];
+        assert_eq!(
+            packed,
+            [
+                &m[0][..],
+                &pad,
+                &m[1],
+                &pad,
+                &m[2],
+                &pad,
+                &[1.0, 0.0, 0.0, 0.0]
+            ]
+            .concat()[..]
         );
     }
 
-    /// The float frame's writers' light as `legacy_light` takes it: each tier's gain as a share
-    /// of the headroom up to the scene's peak.
-    pub(super) fn writers_lift(hdr: &Hdr) -> [[f32; 4]; 2] {
-        let (settings, gains) = hdr.draw_params(true);
-        [settings, gains.map(|g| (g - 1.0) / (settings[0] - 1.0))]
-    }
-
-    /// The compatibility frame's display pass's light (`fs_hdr`) as `legacy_light` takes it.
-    fn display_lift(hdr: &Hdr) -> [[f32; 4]; 2] {
-        let p = hdr.params(true, false);
-        [[p[1], p[7], p[2], p[3]], p[8..12].try_into().unwrap()]
-    }
-
+    /// Full Color Boost shows pure red, green and blue at the display's own primaries (through
+    /// ITU-R BT.2020's published RGB to XYZ), and white stays D65's white.
     #[test]
-    fn direct_light_matches_the_legacy_non_float_display_below_the_tone_knee() {
+    fn full_color_boost_reaches_the_display_primaries() {
+        let target = super::boost_target(Some(KWIN));
+        assert_eq!(target, KWIN);
+        let m = super::gamut(1.0, target).unwrap();
+        let bt2020_to_xyz = [
+            [0.636958, 0.144617, 0.168881],
+            [0.262700, 0.677998, 0.059302],
+            [0.000000, 0.028073, 1.060985],
+        ];
+        for (channel, want) in m.iter().zip(KWIN) {
+            let xyz: [f32; 3] =
+                std::array::from_fn(|r| (0..3).map(|k| bt2020_to_xyz[r][k] * channel[k]).sum());
+            let sum: f32 = xyz.iter().sum();
+            let xy = [xyz[0] / sum, xyz[1] / sum];
+            assert!(
+                (xy[0] - want[0]).abs() < 1e-4 && (xy[1] - want[1]).abs() < 1e-4,
+                "{xy:?} {want:?}"
+            );
+        }
+        let white: [f32; 3] = std::array::from_fn(|r| m.iter().map(|c| c[r]).sum());
+        assert!(white.iter().all(|w| (w - 1.0).abs() < 1e-5), "{white:?}");
+    }
+
+    /// What Color Boost stretches toward: the display's primaries; Display P3 for none, zeros,
+    /// or a gamut short of BT.709. Display P3 reported as DXGI quantises it holds BT.709's blue,
+    /// which it shares. A red past BT.2020, Display P3's own included, is moved onto its edge,
+    /// so no colour needs a negative BT.2020 channel.
+    #[test]
+    fn the_boost_target_stays_within_bt2020_and_falls_back_to_display_p3() {
+        use super::{BT2020, DISPLAY_P3, boost_target, inside, reported_primaries};
+        let fallback = boost_target(None);
+        assert_eq!(fallback[1..], DISPLAY_P3[1..]);
+        for reported in [
+            Some([[0.0; 2]; 3]),
+            Some([[0.600, 0.340], [0.320, 0.570], [0.160, 0.070]]),
+            reported_primaries([[f32::NAN, 0.3], [0.2, 0.7], [0.15, 0.06]]),
+        ] {
+            assert_eq!(boost_target(reported), fallback, "{reported:?}");
+        }
+        let quantised = [[0.6797, 0.3203], [0.2647, 0.6904], [0.1503, 0.0605]];
+        assert_eq!(boost_target(Some(quantised))[1..], quantised[1..]);
+        let wide = [[0.730, 0.265], KWIN[1], KWIN[2]];
+        let clamped = boost_target(Some(wide));
+        assert_eq!(clamped[1..], wide[1..]);
+        for target in [fallback, boost_target(Some(quantised)), clamped] {
+            assert!(inside(target[0], BT2020, 1e-6), "{target:?}");
+            let m = super::gamut(1.0, target).unwrap();
+            assert!(m.as_flattened().iter().all(|&c| c > -1e-6), "{m:?}");
+        }
+        assert_ne!(fallback[0], DISPLAY_P3[0]);
+        assert_ne!(clamped[0], wide[0]);
+    }
+
+    /// hdr.wgsl's `Params` is laid out as `params` writes it: `gamut` after `calibration`, its
+    /// columns 16 bytes apart, then `boost`, the whole as large as the buffer.
+    #[test]
+    fn the_params_struct_matches_the_floats_written() {
+        let module = naga::front::wgsl::parse_str(&super::shader()).unwrap();
+        let (_, ty) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("Params"))
+            .unwrap();
+        let naga::TypeInner::Struct { members, span } = &ty.inner else {
+            panic!("Params is a struct");
+        };
+        assert_eq!(*span as usize, 4 * super::PARAMS);
+        let offset = |name: &str| {
+            members
+                .iter()
+                .find(|m| m.name.as_deref() == Some(name))
+                .map(|m| m.offset as usize / 4)
+        };
+        assert_eq!(offset("calibration"), Some(8));
+        assert_eq!(offset("gamut"), Some(super::PARAMS - 16));
+        assert_eq!(offset("boost"), Some(super::PARAMS - 4));
+    }
+
+    /// Mesa's drivers (RADV, ANV, NVK on an NVIDIA card) leave a Wayland scRGB surface at the
+    /// protocol's reference white of 80 nits; NVIDIA's own driver declares 203.
+    #[test]
+    fn only_nvidias_own_driver_declares_its_scrgb_reference() {
+        for (vendor, driver, reference_80) in [
+            (0x1002, "radv", true),
+            (0x8086, "Intel open-source Mesa driver", true),
+            (0x10de, "NVK", true),
+            (0x10de, "NVIDIA", false),
+        ] {
+            assert_eq!(
+                super::scrgb_reference_80(vendor, driver),
+                reference_80,
+                "{driver}"
+            );
+        }
+    }
+
+    /// On a surface at 80 nits' reference, scRGB writes paper white's 203 nits as 1.0 and the
+    /// metadata's nits on that scale; HDR10, the screenshot's HDR10 copy and other surfaces
+    /// are untouched.
+    #[test]
+    fn scrgb_at_an_80_nit_reference_writes_203_nits_as_one() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             return;
         };
-        if !device.features().contains(
-            wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
-                | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
-        ) {
-            eprintln!("legacy display GPU skipped: 16-bit UNORM unavailable");
-            return;
-        }
-        // Compare the compatibility display lift with direct colour under the layered HUD:
-        // the frozen oracle turns the marks into the light that display gives them, and the
-        // layered display, whose curve is the identity at 1000 nits, must show it the same.
-        let shown = |layered: bool, world: [f64; 4]| {
-            let mut hdr = Hdr::with_debug(
-                &device,
-                &queue,
-                if layered {
-                    F::Rgba16Float
-                } else {
-                    F::Rgba16Unorm
-                },
-                Output::Pq,
-                layered,
-                None,
+        let gain = 80.0 / 203.0;
+        for output in [Output::Pq, Output::ScRgb] {
+            let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, output, true, None);
+            (hdr.peak, hdr.black) = (812.0, 0.5);
+            let plain = (
+                hdr.params(false, false),
+                hdr.params(false, true),
+                hdr.metadata(),
             );
-            let frame = hdr.frame(&device, [1, 1]);
-            let mut encoder = device.create_command_encoder(&Default::default());
-            if layered {
-                let mut legacy =
-                    Hdr::with_debug(&device, &queue, F::Rgba16Unorm, Output::Pq, false, None);
-                let marked = legacy.frame(&device, [1, 1]);
-                fill(&mut encoder, &marked, world);
-                if world[3] == 1.0 {
-                    fill(&mut encoder, &frame, world);
-                } else {
-                    // The light the compatibility frame shows: its own lift, not the writers'.
-                    legacy_light(
-                        &device,
-                        &mut encoder,
-                        display_lift(&legacy),
-                        &marked,
-                        &frame,
-                    );
-                }
-                hdr.begin(&queue, true);
-                hdr.tonemap(&mut encoder, None);
-                hdr.keep_world(&mut encoder, None);
-                super::super::hud_coverage::clear(&mut encoder, &hdr.coverage_view().unwrap());
+            assert_eq!(plain.0[6], 1.0);
+            assert_eq!(plain.2, (812.0, 0.5));
+            hdr.reference_80 = true;
+            let scrgb = output == Output::ScRgb;
+            let params = hdr.params(false, false);
+            assert_eq!(params[6], if scrgb { gain } else { 1.0 }, "{output:?}");
+            assert_eq!(params[..6], plain.0[..6]);
+            assert_eq!(params[7..], plain.0[7..]);
+            // The PQ pass (present on HDR10, capture always) reads exactly what it did.
+            assert_eq!(hdr.params(false, true), plain.1, "{output:?}");
+            let want = if scrgb {
+                (812.0 * gain, 0.5 * gain)
             } else {
-                fill(&mut encoder, &frame, world);
-                hdr.keep_world(&mut encoder, None);
-            }
-            let capture = hdr.capture(&device, &queue, &mut encoder, true).unwrap();
-            texel(&device, &queue, encoder, &capture)
-        };
-        // Unmarked, HDR lighting and light sources of each tier: all up to
-        // the tone curve's knee, which the curve leaves as they are.
-        for world in [
-            [0.5, 0.4, 0.3, 1.0],
-            [0.8, 0.7, 0.6, 0.88],
-            [0.9, 0.8, 0.4, 0.05],
-            [0.9, 0.8, 0.4, 0.2],
-            [0.9, 0.8, 0.4, 0.4],
-            [0.9, 0.8, 0.4, 0.6],
-        ] {
-            let (today, layered) = (shown(false, world), shown(true, world));
-            // Half floats round the light apart by a step at most.
-            assert!(
-                today.iter().zip(layered).all(|(a, b)| (a - b).abs() <= 1.0),
-                "{world:?}: {today:?} {layered:?}"
-            );
-            if world[3] < 1.0 {
-                assert!(layered[0] > shown(true, [world[0], world[1], world[2], 1.0])[0]);
-            }
+                (812.0, 0.5)
+            };
+            assert_eq!(hdr.metadata(), want, "{output:?}");
         }
-        // Above-white unmarked colour belongs to float storage, not the UNORM oracle.
-        let above = shown(true, [1.5, 1.2, 0.6, 1.0]);
-        let white = shown(true, [1.0, 1.0, 0.6, 1.0]);
-        assert!(above[0] > white[0] && above[1] > white[1]);
     }
 
-    /// The world's writers read nothing of the display: the same gains and the same scene peak
-    /// at any paper white and peak (docs/design/hdr-linear-light.md, step 6a).
+    /// The world's writers read no gain from the display (docs/design/hdr-linear-light.md, step
+    /// 6a). Of the display only its headroom reaches them, for the sun's disc's peak, and the
+    /// tone curve, which holds light at that peak: the look works both out of the headroom
+    /// (hdr_look.wgsl `hdr_sun_peak`), so the renderer says only whether the look is on.
     #[test]
-    fn the_writers_light_is_the_same_on_every_display() {
+    fn the_writers_light_is_the_same_on_every_display_but_the_suns_disc() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             return;
         };
         let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
-        let written = hdr.draw_params(true);
-        assert_eq!(
-            written,
-            (
-                [super::SCENE_PEAK, super::SUNLIT_GAIN, 1.0, 0.0],
-                [1.6, 2.4, 2.8, 4.0]
-            )
-        );
         for (paper, peak) in [
             (203.0, 300.0),
             (203.0, 600.0),
-            (203.0, 1500.0),
+            (203.0, 1000.0),
             (400.0, 600.0),
             (480.0, 200.0),
+            (203.0, 1500.0),
+            (203.0, 2000.0),
+            (203.0, 4000.0),
             (80.0, 10000.0),
         ] {
             (hdr.paper_white, hdr.peak) = (paper, peak);
-            assert_eq!(hdr.draw_params(true), written, "{paper}/{peak}");
             assert_eq!(
-                hdr.params(true, false)[16],
-                super::SCENE_PEAK,
+                hdr.draw_params(true),
+                [(peak / paper).max(1.0), 0.0, 1.0, 0.0],
+                "{paper}/{peak}"
+            );
+            let params = hdr.params(true, false);
+            assert_eq!(
+                (params[1], params[5]),
+                ((peak / paper).max(1.0), 1.0),
                 "{paper}/{peak}"
             );
         }
-        // The title, and frames Horizon doesn't light (HDR Lighting off, a pack drawing):
+        // The title, and frames Horizon doesn't light (the Vanilla look, a pack drawing):
         // nothing says where their light ends, so the curve's source follows the display.
-        assert_eq!(hdr.params(false, false)[16], 0.0);
+        assert_eq!(hdr.params(false, false)[5], 0.0);
         hdr.lighting = false;
-        assert_eq!(hdr.draw_params(true).0[1], 1.0);
-        assert_eq!(hdr.params(true, false)[16], 0.0);
+        assert_eq!(hdr.params(true, false)[5], 0.0);
     }
 
     /// The tone curve maps the scene's peak S onto the display's peak T with ITU-R BT.2390's
@@ -1577,6 +1647,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
     /// from the shader, in f64 from SMPTE ST 2084 and BT.2390.
     #[test]
     fn the_tone_curve_maps_the_scene_peak_onto_the_display() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             return;
         };
@@ -1611,18 +1682,30 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         };
         let near = |got: f32, want: f32| (got - want).abs() <= 0.005 * want.max(1.0);
         // A display at or above the mastering one (T >= S): every stored value up to S comes
-        // out exactly as it went in, grey or coloured, and light above S is held at S with its
-        // hue, so 1500 and 10 000 nits show what 1000 does; so do the settings' extremes (Paper
-        // White 10 to 480 nits, Peak up to 10 000) wherever T reaches S.
-        for (paper, peak) in [
+        // out exactly as it went in, grey or coloured, so 1500 and 10 000 nits show what 1000
+        // does; so do the settings' extremes (Paper White 10 to 480 nits, Peak up to 10 000)
+        // wherever T reaches S. Past S only the sun's disc is written, up to its peak (T, at
+        // most `SUN_CAP`): that too comes out as it went in, and light above it is held at it
+        // with its hue.
+        for (setting, (paper, peak)) in [
             (203.0, 1000.0),
             (203.0, 1500.0),
             (203.0, 10000.0),
             (480.0, 10000.0),
             (10.0, 200.0),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             (hdr.paper_white, hdr.peak) = (paper, peak);
-            for i in 0..=64 {
+            // The first setting is the identity curve, so it gets the whole ramp; the others
+            // sample it densely at the ends and the knee region.
+            let ramp: Vec<i32> = if setting == 0 {
+                (0..=64).collect()
+            } else {
+                vec![0, 1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 60, 62, 63, 64]
+            };
+            for i in ramp {
                 let g = f64::from((scene_peak * i as f32 / 64.0).powf(1.0 / 2.2));
                 let exact = i < 64;
                 assert!(unchanged(&mut hdr, [g, g, g, 1.0], exact), "{peak}: {i}");
@@ -1631,10 +1714,19 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
                     "{peak}: {i}"
                 );
             }
-            for light in [8.0f32, 50.0] {
+            let sun_peak = (peak / paper).clamp(scene_peak, super::SUN_CAP);
+            for i in 0..64 {
+                let light = scene_peak + (sun_peak - scene_peak) * i as f32 / 64.0;
+                let g = f64::from(light.powf(1.0 / 2.2));
+                assert!(
+                    unchanged(&mut hdr, [g, g * 0.6, g * 0.1, 1.0], light > scene_peak),
+                    "{peak}: {light}"
+                );
+            }
+            for light in [sun_peak, 8.0, 50.0] {
                 let [r, g, b] = mapped(&mut hdr, [light, light / 4.0, 0.0]);
                 assert!(
-                    near(r, scene_peak) && near(g * 4.0, r) && b == 0.0,
+                    near(r, light.min(sun_peak)) && near(g * 4.0, r) && b == 0.0,
                     "{peak}: {light}: {r} {g} {b}"
                 );
             }
@@ -1723,7 +1815,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
                 last = r;
             }
         }
-        // Light Horizon doesn't lift (HDR Lighting off, a 0.2 pack's own) has no known peak:
+        // Light Horizon doesn't lift (the Vanilla look, a 0.2 pack's own) has no known peak:
         // the curve's source follows the display, the knee at 60% of its peak and at least
         // white, as before one peak. At 300 nits the source's peak is 645 nits.
         hdr.lighting = false;
@@ -1754,6 +1846,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
     /// and the HDR10 picture after the switch back are the ones before it.
     #[test]
     fn a_switched_encoding_keeps_the_tuning_and_shows_the_same_light() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             eprintln!("HDR encoding switch GPU skipped: no adapter");
             return;
@@ -1762,7 +1855,6 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         (hdr.paper_white, hdr.peak, hdr.black) = (250.0, 800.0, 0.0);
         (hdr.ui, hdr.look, hdr.lighting) = (0.5, false, false);
         hdr.masks.parts = 0.4;
-        hdr.tiers[1].gain = 3.0;
         hdr.debug = true;
         hdr.calibration = Some(super::Calibration {
             step: 2,
@@ -1773,7 +1865,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
             (
                 [h.paper_white, h.peak, h.black, h.ui],
                 (h.look, h.lighting, h.debug, h.layered.is_some(), h.format),
-                (h.masks, h.tiers, h.calibration),
+                (h.masks, h.calibration),
             )
         };
         let switched = hdr.retargeted(&device, &queue, Output::ScRgb);
@@ -1789,10 +1881,10 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
             let g = 2f64.powf(1.0 / 2.2);
             fill(&mut encoder, &frame, [g, g, g, 1.0]);
             hdr.begin(&queue, true);
-            hdr.keep_world(&mut encoder, None);
+            hdr.hud_backdrop(&mut encoder, None);
             super::super::hud_coverage::clear(&mut encoder, &hdr.coverage_view().unwrap());
             let target = if capture {
-                hdr.capture(&device, &queue, &mut encoder, true).unwrap()
+                hdr.capture(&device, &queue, &mut encoder).unwrap()
             } else {
                 device.create_texture(&wgpu::TextureDescriptor {
                     label: None,
@@ -1803,10 +1895,11 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
                     format: hdr.output.format(),
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             if !capture {
-                hdr.present(&queue, &mut encoder, &target, true, None);
+                hdr.present(&queue, &mut encoder, &target, None);
             }
             texel(&device, &queue, encoder, &target)
         };
@@ -1836,11 +1929,14 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         );
     }
 
-    /// ITU-R BT.2390's black level lift on grey light, in HDR10 and in scRGB, against values
-    /// worked out apart from the shader, in f64 from SMPTE ST 2084: E3 = E2 + b (1 - E2)^4 on
-    /// the PQ signal, for a source from 0 to the peak and b the black level's share of it.
+    /// ITU-R BT.2390's black level lift, in HDR10 and in scRGB, against values worked out
+    /// apart from the shader, in f64 from SMPTE ST 2084: E3 = E2 + b (1 - E2)^4 on the PQ
+    /// signal of each BT.2020 channel, for a source from 0 to the peak and b the black level's
+    /// share of it. Both outputs show the same light, grey or coloured: scRGB's, decoded to
+    /// BT.2020, is HDR10's.
     #[test]
     fn the_black_level_lift_follows_bt2390_in_pq_and_scrgb() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             return;
         };
@@ -1853,6 +1949,14 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         let nits = |e: f64| {
             let p = e.powf(1.0 / m2);
             10_000.0 * ((p - c1).max(0.0) / (c2 - c3 * p)).powf(1.0 / m1)
+        };
+        // Linear BT.709 to BT.2020, ITU-R BT.2087's matrix as hdr.wgsl rounds it.
+        let to_bt2020 = |[r, g, b]: [f64; 3]| {
+            [
+                0.6274 * r + 0.3293 * g + 0.0433 * b,
+                0.0691 * r + 0.9195 * g + 0.0114 * b,
+                0.0164 * r + 0.0880 * g + 0.8956 * b,
+            ]
         };
         let (paper, peak) = (203.0, 1000.0);
         let lifted = |light: f64, black: f64| {
@@ -1876,29 +1980,45 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
                 format: output.format(),
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             for black in [0.0, 0.005, 0.05, 0.5] {
                 hdr.black = black as f32;
-                // Black, the shadows, paper white and the peak, in units of paper white.
-                for light in [0.0, 0.001, 0.01, 0.1, 1.0, peak / paper] {
-                    let g = half::f16::from_f64(f64::powf(light, 1.0 / 2.2)).to_f64();
-                    let shown = (g.powf(2.2) * paper).min(peak);
-                    let want = if black > 0.0 {
-                        lifted(shown, black)
-                    } else {
-                        shown
-                    };
+                // Black, the shadows, paper white and the peak, in units of paper white, grey
+                // and in BT.709's primaries and orange.
+                for (light, colour) in [0.0, 0.001, 0.01, 0.1, 1.0, peak / paper]
+                    .into_iter()
+                    .flat_map(|light| {
+                        // Black is the same in every colour: once.
+                        let colours = if light == 0.0 { 1 } else { 5 };
+                        [
+                            [1.0, 1.0, 1.0],
+                            [1.0, 0.0, 0.0],
+                            [0.0, 1.0, 0.0],
+                            [0.0, 0.0, 1.0],
+                            [1.0, 0.5, 0.1],
+                        ]
+                        .into_iter()
+                        .take(colours)
+                        .map(move |colour| (light, colour))
+                    })
+                {
+                    let [r, g, b] = colour.map(|c: f64| {
+                        half::f16::from_f64(f64::powf(light * c, 1.0 / 2.2)).to_f64()
+                    });
+                    let shown = to_bt2020([r, g, b].map(|g| (g.powf(2.2) * paper).min(peak)));
+                    let want = shown.map(|c| if black > 0.0 { lifted(c, black) } else { c });
                     let frame = hdr.frame(&device, [1, 1]);
                     let mut encoder = device.create_command_encoder(&Default::default());
-                    fill(&mut encoder, &frame, [g, g, g, 1.0]);
-                    hdr.keep_world(&mut encoder, None);
+                    fill(&mut encoder, &frame, [r, g, b, 1.0]);
+                    hdr.hud_backdrop(&mut encoder, None);
                     super::super::hud_coverage::clear(&mut encoder, &hdr.coverage_view().unwrap());
                     hdr.begin(&queue, true);
-                    hdr.present(&queue, &mut encoder, &target, true, None);
+                    hdr.present(&queue, &mut encoder, &target, None);
                     // HDR10's exact codes are a screenshot's copy: the swapchain's own get a
                     // code of dither either way.
                     let exact = (output == Output::Pq)
-                        .then(|| hdr.capture(&device, &queue, &mut encoder, true).unwrap());
+                        .then(|| hdr.capture(&device, &queue, &mut encoder).unwrap());
                     let presented = texel(&device, &queue, encoder, &target);
                     let exact = exact.map(|copy| {
                         let encoder = device.create_command_encoder(&Default::default());
@@ -1908,19 +2028,24 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
                         let Some(got) = got else {
                             continue;
                         };
-                        for c in &got[..3] {
-                            let c = f64::from(*c);
-                            let ok = match output {
-                                // 10-bit codes, a step either way for rounding.
-                                Output::Pq => (c - 1023.0 * pq(want)).abs() <= codes,
-                                // 80 nits a unit, in half floats.
-                                Output::ScRgb => (c * 80.0 - want).abs() <= 2e-3 * want + 1e-4,
-                            };
-                            assert!(
-                                ok,
-                                "{output:?} black {black}, light {light}: {got:?}, not {want} nits"
-                            );
-                        }
+                        let got = [got[0], got[1], got[2]].map(f64::from);
+                        let ok = match output {
+                            // 10-bit codes, a step either way for rounding.
+                            Output::Pq => {
+                                (0..3).all(|i| (got[i] - 1023.0 * pq(want[i])).abs() <= codes)
+                            }
+                            // 80 nits a unit, in half floats, which BT.2020 mixes.
+                            Output::ScRgb => {
+                                let top = want.into_iter().fold(0.0, f64::max);
+                                let shown = to_bt2020(got.map(|c| c * 80.0));
+                                (0..3).all(|i| (shown[i] - want[i]).abs() <= 2e-3 * top + 1e-4)
+                            }
+                        };
+                        assert!(
+                            ok,
+                            "{output:?} black {black}, {colour:?} at {light}: {got:?}, \
+                             not {want:?} BT.2020 nits"
+                        );
                     }
                 }
             }
@@ -1929,6 +2054,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
 
     #[test]
     fn a_scaled_screenshot_shoots_at_its_size_and_leaves_the_window_its_own_targets() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             eprintln!("scaled screenshot GPU unavailable");
             return;
@@ -1943,7 +2069,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         let sdr = hdr
             .sdr_screenshot(&device, &mut encoder, F::Bgra8Unorm, false)
             .unwrap();
-        let pq = hdr.capture(&device, &queue, &mut encoder, true).unwrap();
+        let pq = hdr.capture(&device, &queue, &mut encoder).unwrap();
         queue.submit([encoder.finish()]);
         assert_eq!((extent(&sdr), extent(&pq)), ([8, 4], [8, 4]));
         hdr.release_targets();
@@ -1953,8 +2079,32 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         assert_eq!(extent(hdr.hud().unwrap()), [4, 2]);
     }
 
+    /// A window frame without the room for its targets (#13624): `ready` says to skip it, the
+    /// old targets are let go and no failed one is kept; the next frame with room makes them.
     #[test]
-    fn sdr_screenshots_roll_off_the_world_and_keep_the_hud_as_drawn() {
+    #[ignore = "requires a Vulkan/Metal/DX12 adapter"]
+    fn a_frame_without_room_keeps_no_targets_and_the_next_makes_them() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+        assert!(hdr.ready(&device, [4, 2]));
+        // The window grew while video memory was full.
+        crate::gfx::frame_targets::NO_ROOM.set(1);
+        assert!(!hdr.ready(&device, [8, 4]));
+        assert!(hdr.targets.is_none() && hdr.hud().is_none() && hdr.coverage_view().is_none());
+        assert!(hdr.ready(&device, [8, 4]));
+        let frame = hdr.targets.as_ref().unwrap().frame.clone();
+        assert_eq!([frame.width(), frame.height()], [8, 4]);
+        // What the frame draws into is the one `ready` made.
+        assert_eq!(hdr.frame(&device, [8, 4]), frame);
+        assert!(hdr.hud().is_some());
+    }
+
+    #[test]
+    fn sdr_screenshots_keep_the_world_up_to_white_and_the_hud_as_drawn() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             eprintln!("SDR screenshot GPU unavailable");
             return;
@@ -1979,28 +2129,8 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
                 .unwrap();
             texel(&device, &queue, encoder, &copy)
         };
-        // Below the linear knee, through the last half-float below it, the stored
-        // channels survive exactly. All inputs here are exactly representable.
-        for gamma in [0.0f32, 0.25, 0.5, 0.75, 0.79248047] {
-            let w = [gamma, gamma / 2.0, 0.0];
-            let got = shoot(&mut hdr, w.map(f64::from), w.map(f64::from), 0.0, false);
-            assert_eq!(got[..3], w.map(|v| half::f16::from_f32(v).to_f32()));
-        }
-        // Independent numeric checkpoints in linear light, not a CPU copy of the shader.
-        for (light, expected) in [
-            (1.0f32, 0.8),
-            (2.0, 0.9111111),
-            (4.0, 0.9578947),
-            (8.0, 0.9794872),
-        ] {
-            let g = f64::from(light.powf(1.0 / 2.2));
-            let got = shoot(&mut hdr, [g; 3], [1.0; 3], 0.0, false);
-            assert!(
-                (got[0].powf(2.2) - expected).abs() < 0.002,
-                "{light}: {got:?}"
-            );
-            assert!(got[0] < 1.0);
-        }
+        // The world rises to white and stays there (within the division's rounding), its
+        // channels in step.
         let mut last = 0.0;
         for i in 0..65 {
             let g = f64::from(i) / 16.0;
@@ -2011,7 +2141,8 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
                 0.0,
                 false,
             );
-            assert!(got[0] >= last && got[0] <= 1.0, "{g}: {got:?}");
+            assert!(got[0] >= last - 0.001 && got[0] <= 1.0, "{g}: {got:?}");
+            assert_eq!(got[0] > 0.999, g >= 1.0, "{g}: {got:?}");
             assert!((got[0] - 2.0 * got[1]).abs() < 0.002 && got[2] == 0.0);
             last = got[0];
         }
@@ -2025,8 +2156,8 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         // At zero coverage the mapped world; the icon also ignores a fully opaque HUD.
         for (hud, c, icon) in [([1.0, 1.0, 0.5], 0.0, false), ([0.25; 3], 1.0, true)] {
             let got = shoot(&mut hdr, [2.0, 1.0, 0.5], hud, c, icon);
-            for (g, expected) in got.into_iter().zip([0.983284, 0.491642, 0.245821, 1.0]) {
-                assert!((g - expected).abs() < 0.002, "{got:?}");
+            for (g, expected) in got.into_iter().zip([1.0, 0.5, 0.25, 1.0]) {
+                assert!((g - expected).abs() < 0.001, "{got:?}");
             }
         }
         // R8's 128/255 coverage: recover the HUD against the clipped backdrop, then
@@ -2038,7 +2169,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
             128.0 / 255.0,
             false,
         );
-        for (g, expected) in got.into_iter().zip([0.741675, 0.62182, 0.31091, 1.0]) {
+        for (g, expected) in got.into_iter().zip([0.75, 0.626961, 0.31348, 1.0]) {
             assert!((g - expected).abs() < 0.002, "{got:?}");
         }
         let t = hdr.targets.as_ref().unwrap();
@@ -2052,11 +2183,14 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         let stored = [191.0, 223.0, 112.0, 0.0].map(|v| v / 255.0);
         let hud = t.hud.as_ref().unwrap();
         assert_eq!(texel(&device, &queue, encoder, hud), stored);
-        // With HDR Lighting off or under a pack, Horizon lifts nothing: the screenshot is the
+        // With the Vanilla look or under a pack, Horizon lifts nothing: the screenshot is the
         // SDR picture, clipped at white.
         hdr.lighting = false;
         for gamma in [0.5f32, 0.9, 1.0] {
-            let w = [gamma, gamma / 2.0, 0.0];
+            // fs_keep reads the stored half-float world before writing the 8-bit HUD
+            // backdrop. Quantize first here too: 0.9 rounds to a half-float below
+            // the 8-bit rounding boundary; the original f32 can round to a different code.
+            let w = [gamma, gamma / 2.0, 0.0].map(|v| half::f16::from_f32(v).to_f32());
             // Uncovered, the HUD's target holds the world as drawn; the icon ignores the HUD.
             let got = shoot(&mut hdr, w.map(f64::from), w.map(f64::from), 0.0, false);
             assert_eq!(got[..3], w.map(|v| half::f16::from_f32(v).to_f32()));
@@ -2077,8 +2211,80 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         );
     }
 
+    /// The SDR screenshot's world for `world` in the frame, with nothing of the HUD over it,
+    /// read as half-floats so 8 bits can't hide a difference.
+    fn sdr_world(
+        hdr: &mut Hdr,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        world: [f32; 3],
+    ) -> [f32; 4] {
+        let [r, g, b] = world.map(f64::from);
+        let frame = hdr.frame(device, [1, 1]);
+        let t = hdr.targets.as_ref().unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        fill(&mut encoder, &frame, [r, g, b, 1.0]);
+        fill(
+            &mut encoder,
+            t.hud.as_ref().unwrap(),
+            [r.min(1.0), g.min(1.0), b.min(1.0), 0.0],
+        );
+        fill(&mut encoder, t.coverage.as_ref().unwrap(), [0.0; 4]);
+        let copy = hdr
+            .sdr_screenshot(device, &mut encoder, F::Rgba16Float, false)
+            .unwrap();
+        texel(device, queue, encoder, &copy)
+    }
+
+    #[test]
+    fn an_sdr_screenshot_returns_white_and_below_exactly() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("SDR screenshot GPU unavailable");
+            return;
+        };
+        let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+        // Every half-float the frame can hold from 0.99 to white, and every 8-bit step below:
+        // each comes back bit for bit, on every channel.
+        let white = half::f16::from_f32(1.0).to_bits();
+        let near = (half::f16::from_f32(0.99).to_bits()..=white).map(half::f16::from_bits);
+        let below = (0..=252u16).map(|i| half::f16::from_f32(f32::from(i) / 255.0));
+        for top in near.chain(below).map(half::f16::to_f32) {
+            for w in [[top; 3], [top / 4.0, top, top / 2.0]] {
+                let got = sdr_world(&mut hdr, &device, &queue, w);
+                assert_eq!(got[..3], w, "{w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_sdr_screenshot_keeps_the_hue_of_light_above_white_within_0_to_1() {
+        let Some((device, queue)) = gpu() else {
+            eprintln!("SDR screenshot GPU unavailable");
+            return;
+        };
+        let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, None);
+        // Stored colours with their brightest channel from just above white to far above the
+        // scene's peak: the brightest lands on white and the others keep their share of it,
+        // which is the hue in gamma as in linear light.
+        for shares in [
+            [1.0f32, 0.5, 0.0],
+            [0.3, 1.0, 0.6],
+            [0.05, 0.2, 1.0],
+            [1.0; 3],
+        ] {
+            for top in [1.001f32, 1.25, 2.0, 4.0, 16.0, 64.0] {
+                let got = sdr_world(&mut hdr, &device, &queue, shares.map(|s| s * top));
+                assert!(got.iter().all(|c| (0.0..=1.0).contains(c)), "{got:?}");
+                for (g, share) in got.iter().zip(shares) {
+                    assert!((g - share).abs() < 0.001, "{shares:?} at {top}: {got:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_hud_lays_over_the_worlds_light_by_its_coverage() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             return;
         };
@@ -2096,6 +2302,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
             format: F::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // The world's light, the HUD's target over it (on the world clipped to white), its
         // coverage, UI Brightness, and the composite, all in gamma as the frame stores them.
@@ -2131,15 +2338,16 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         }
     }
 
-    /// On the frame without the HUD's layer, the HUD at UI Brightness reaches its nits, and
-    /// above the peak stops there, as on the layered frame.
+    /// The frame without the HUD's layer, a `shaders/` pack's SDR picture: all of it shows at
+    /// paper white, the HUD it drew included, whatever its alpha and UI Brightness.
     #[test]
-    fn the_hud_at_ui_brightness_stops_at_the_peak() {
+    fn a_frame_without_the_huds_layer_shows_at_paper_white() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             return;
         };
         let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba8Unorm, Output::ScRgb, false, None);
-        (hdr.paper_white, hdr.peak) = (200.0, 300.0);
+        (hdr.paper_white, hdr.peak, hdr.ui) = (200.0, 300.0, 2.0);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -2153,30 +2361,30 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
             format: Output::ScRgb.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
-        // UI Brightness (a share of paper white) and the white HUD's nits.
-        for (ui, want) in [(0.5, 100.0), (1.25, 250.0), (2.0, 300.0)] {
-            hdr.ui = ui;
-            let frame = hdr.frame(&device, [1, 1]);
-            let mut encoder = device.create_command_encoder(&Default::default());
-            fill(&mut encoder, &frame, [0.2, 0.2, 0.2, 1.0]);
-            hdr.keep_world(&mut encoder, None);
-            // Opaque white HUD over the world: alpha 1 is full coverage.
-            fill(&mut encoder, &frame, [1.0; 4]);
-            hdr.begin(&queue, true);
-            hdr.present(&queue, &mut encoder, &target, true, None);
-            let got = texel(&device, &queue, encoder, &target);
-            for c in &got[..3] {
-                assert!(
-                    (c * 80.0 - want).abs() < 0.5,
-                    "UI {ui}: {got:?}, not {want} nits"
-                );
+        // White and a mid grey (128 of 255), in nits.
+        let grey = 128.0 / 255.0;
+        for (colour, want) in [(1.0, 200.0), (grey, 200.0 * f64::powf(grey, 2.2))] {
+            for alpha in [0.0, 0.3, 1.0] {
+                let frame = hdr.frame(&device, [1, 1]);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                fill(&mut encoder, &frame, [colour, colour, colour, alpha]);
+                hdr.present(&queue, &mut encoder, &target, None);
+                let got = texel(&device, &queue, encoder, &target);
+                for c in &got[..3] {
+                    assert!(
+                        (f64::from(*c) * 80.0 - want).abs() < 0.5,
+                        "{colour} alpha {alpha}: {got:?}, not {want} nits"
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn the_menu_blur_keeps_the_light_it_blurs() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((device, queue)) = gpu() else {
             return;
         };
@@ -2185,7 +2393,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         let frame = hdr.frame(&device, size);
         let mut encoder = device.create_command_encoder(&Default::default());
         fill(&mut encoder, &frame, [4.0, 4.0, 4.0, 1.0]);
-        hdr.keep_world(&mut encoder, None);
+        hdr.hud_backdrop(&mut encoder, None);
         super::super::hud_coverage::clear(&mut encoder, &hdr.coverage_view().unwrap());
         let mut blur = crate::menu_blur::MenuBlur::new(&device, F::Rgba16Float, false);
         let (_, source) = blur.source(&device, size);
@@ -2193,7 +2401,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
         hdr.composite(&mut encoder, &source, None);
         let view = frame.create_view(&Default::default());
         blur.blur(&device, &queue, &mut encoder, &view, size, 3.0, None);
-        hdr.keep_world(&mut encoder, None);
+        hdr.hud_backdrop(&mut encoder, None);
         let hud = hdr.hud().unwrap().clone();
         // The blurred world keeps its light, and the HUD's backdrop starts again from it.
         let [r, ..] = texel(&device, &queue, encoder, &frame);
@@ -2204,12 +2412,13 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
 
     #[test]
     fn hdr_shaders_validate() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let entity = super::super::entity_shader();
         for source in [
             &super::shader(),
             &super::super::terrain_shader(),
-            include_str!("../hdr_stats.wgsl"),
-            &(include_str!("../hdr_light.wgsl").to_owned() + include_str!("stars.wgsl")),
+            &super::super::hdr_stats::shader(),
+            &(super::super::wgsl_prefix::HDR_LIGHT.to_owned() + include_str!("stars.wgsl")),
             &entity,
         ] {
             let module = naga::front::wgsl::parse_str(source).unwrap();
@@ -2237,6 +2446,7 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
 
     #[test]
     fn hdr10_first_then_scrgb() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let both = caps(&[
             (F::Bgra8UnormSrgb, S::SRGB),
             (F::Rgb10a2Unorm, S::BT2100_PQ | S::BT2100_HLG),
@@ -2252,25 +2462,11 @@ struct ReferenceParams { peak: f32, scene: f32, world: f32, debug: f32, share: v
 
     #[test]
     fn offscreen_offers_only_the_named_output() {
+        let _gpu = crate::gfx::test_gpu::lock();
         assert_eq!(named(Some("pq")), Some(Output::Pq));
         assert_eq!(named(Some("scrgb")), Some(Output::ScRgb));
         assert_eq!(named(Some("hdr10")), None);
         assert_eq!(named(None), None);
-    }
-}
-
-#[cfg(test)]
-mod lighting_tests {
-    use super::scene_gain;
-
-    #[test]
-    fn the_lighting_scales_with_the_headroom() {
-        // Enough headroom: the full strength, whatever the paper white.
-        assert_eq!(scene_gain(1000.0, 430.0), 4.0);
-        assert_eq!(scene_gain(1060.0, 203.0), 4.0);
-        // Little headroom, and none.
-        assert_eq!(scene_gain(600.0, 400.0), 2.625);
-        assert_eq!(scene_gain(200.0, 480.0), 1.0);
     }
 }
 

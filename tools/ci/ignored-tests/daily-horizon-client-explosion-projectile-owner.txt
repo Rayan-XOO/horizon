@@ -1,0 +1,2 @@
+# A blast hands its redirectable projectiles to its causing entity; the fixture boots a game with prepared resources.
+horizon-client game::explosion::explosion_mob_source_tests::a_blast_hands_redirectable_projectiles_to_its_causing_entity lib daily resources

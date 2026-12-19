@@ -6,6 +6,7 @@
 //! ENDS-WHEN: the landing registry covers a mob's whole fall and this adapter is merged into crate::landing.
 use super::{DamageKind, Mob, MobEvent, MobWorld};
 use crate::collisions::SceneCollisions;
+use crate::health::DamageLevel;
 use horizon_core::{
     geometry::{Aabb, Vec3, VoxelShape},
     position::BlockPos,
@@ -21,19 +22,20 @@ use horizon_world::{
 };
 
 /// A mob mid-landing: the block under it is at `pos`, the fall was `distance`.
-pub(super) struct MobLanding<'a, 'w> {
+pub(super) struct MobLanding<'a, 'w, 'l> {
     pub mob: &'a mut Mob,
     pub w: &'a MobWorld<'w>,
+    pub level: &'a mut DamageLevel<'l>,
     pub events: &'a mut Vec<MobEvent>,
     pub pos: [i32; 3],
 }
-impl MobLanding<'_, '_> {
+impl MobLanding<'_, '_, '_> {
     fn at(&self) -> [f64; 3] {
         let p = self.mob.position;
         [p.x, p.y, p.z]
     }
 }
-impl BlockPushWorld for MobLanding<'_, '_> {
+impl BlockPushWorld for MobLanding<'_, '_, '_> {
     type Error = String;
     fn collision_shape(&mut self, state: BlockStateId, p: BlockPos) -> Result<VoxelShape, String> {
         let mut scene = SceneCollisions {
@@ -58,15 +60,18 @@ impl BlockPushWorld for MobLanding<'_, '_> {
         self.mob.bounds()
     }
     fn teleport_relative(&mut self, _: EntityIdentity, m: Vec3) -> Result<(), String> {
-        self.mob.position = Vec3::new(
-            self.mob.position.x + m.x,
-            self.mob.position.y + m.y,
-            self.mob.position.z + m.z,
+        // The lift is a position update of its own after the walk: the walk's destination is
+        // kept first, so a section crossing the walk made is told before the lift's.
+        let walked = self.mob.position;
+        super::living::teleports::set_pos(self.mob, walked);
+        super::living::teleports::set_pos(
+            self.mob,
+            Vec3::new(walked.x + m.x, walked.y + m.y, walked.z + m.z),
         );
         Ok(())
     }
 }
-impl BlockLandingWorld for MobLanding<'_, '_> {
+impl BlockLandingWorld for MobLanding<'_, '_, '_> {
     type DamageSource = DamageKind;
     /// The sound event, or none for a sound a mob's landing never makes.
     type Sound = Option<&'static str>;
@@ -76,29 +81,52 @@ impl BlockLandingWorld for MobLanding<'_, '_> {
     fn is_client_side(&mut self) -> Result<bool, String> {
         Ok(false)
     }
+    // `FarmlandBlock.fallOn` and `TurtleEggBlock.destroyEgg`/`decreaseEggs`
+    // roll from the level's random (`level.getRandom()`), not the landing
+    // entity's own: the `DamageLevel` threaded through `do_move` to
+    // `fall_on_block` carries it, as the player's adapter already draws it.
     fn random_float(&mut self) -> Result<f32, String> {
-        Ok(self.mob.random.next_float())
+        Ok(self.level.random().next_float())
     }
     fn random_int(&mut self, bound: i32) -> Result<i32, String> {
-        self.mob
-            .random
+        self.level
+            .random()
             .next_int_bound(bound)
             .map_err(|e| e.to_string())
     }
+    // Spawn protection holds back only a player (`block_landing` asks
+    // this only for the player kind, and a mob's landing is gated on
+    // mob griefing instead): a mob is never held back by it.
     fn under_spawn_protection(&mut self, _: BlockPos) -> Result<bool, String> {
         Ok(false)
     }
     fn mob_griefing(&mut self) -> Result<bool, String> {
-        Ok(self.w.mob_griefing)
-    }
-    fn trample_allowed(&mut self, position: BlockPos, distance: f64) -> Result<bool, String> {
-        let (id, kind) = (self.mob.id as i32, &self.mob.kind.id);
-        Ok(crate::block_contact::trample_allowed(
-            id, kind, position, distance,
-        ))
+        Ok(self.w.can_grief(self.mob.id))
     }
     fn entity_dimensions(&self) -> (f32, f32) {
         (self.mob.width(), self.mob.height())
+    }
+    fn cancel_farmland_trample(
+        &mut self,
+        position: BlockPos,
+        state: BlockStateId,
+        distance: f64,
+    ) -> bool {
+        let mut cancel = false;
+        crate::landing::native_farmland_trample(
+            self.w.loop_context,
+            self.mob.id,
+            [position.x, position.y, position.z],
+            state.0,
+            distance,
+            &mut cancel,
+        );
+        cancel
+    }
+    /// Only a server loop's switch counts: a client replays its server.
+    fn template_suppressed(&self, state: BlockStateId) -> bool {
+        self.w.loop_context.side() != horizon_world::native_load_context::LoopSide::Client
+            && crate::block_contact::template_suppressed(self.w.registry, state)
     }
     // A mob never sneaks, so nothing suppresses a slime block's bounce.
     fn suppressing_bounce(&mut self) -> Result<bool, String> {
@@ -121,9 +149,15 @@ impl BlockLandingWorld for MobLanding<'_, '_> {
         source: DamageKind,
     ) -> Result<bool, String> {
         let contact = Some((self.w, self.pos));
-        Ok(self
-            .mob
-            .cause_fall_damage_at(distance, multiplier, self.events, contact, source))
+        Ok(self.mob.cause_fall_damage_at(
+            self.w.loop_context,
+            self.level,
+            distance,
+            multiplier,
+            self.events,
+            contact,
+            source,
+        ))
     }
     fn known_sound(&self, sound: LandingSound) -> Option<&'static str> {
         match sound {
@@ -149,11 +183,14 @@ impl BlockLandingWorld for MobLanding<'_, '_> {
         volume: f32,
         pitch: f32,
     ) -> Result<(), String> {
+        // `ClientLevel.playSeededSound` plays a mob's `playSound` nowhere: the
+        // server's broadcast is the one the rider hears, so the copy a client
+        // drives keeps quiet.
         if let Some(name) = sound
             && !self.mob.silent
+            && !self.mob.extra.client_side
         {
-            let at = self.at();
-            self.events.push(MobEvent::Sound(name, at, volume, pitch));
+            self.events.push(self.mob.played_sound(name, volume, pitch));
         }
         Ok(())
     }
@@ -164,7 +201,9 @@ impl BlockLandingWorld for MobLanding<'_, '_> {
         volume: f32,
         pitch: f32,
     ) -> Result<(), String> {
-        if let Some(name) = sound {
+        if let Some(name) = sound
+            && !self.mob.extra.client_side
+        {
             let at = [
                 f64::from(position.x) + 0.5,
                 f64::from(position.y) + 0.5,

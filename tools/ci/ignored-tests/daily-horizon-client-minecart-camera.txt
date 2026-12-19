@@ -1,0 +1,2 @@
+# A ridden cart's MoveMinecartAlongTrack steps play the curve for the rider's camera on the window (needs prepared resources for the client fixture).
+horizon-client game::remote::player_state::tests::a_ridden_carts_packet_steps_play_the_curve_for_the_riders_camera lib daily resources

@@ -97,7 +97,10 @@ import net.minecraft.world.phys.Vec3;
  * players on|off} (whether each player also records the other players added
  * to and removed from its level, and its own respawns into a dimension),
  * {@code chat on|off} (whether the system chat each player receives is
- * recorded too, as component JSON), {@code state on|off} (whether each player
+ * recorded too, as component JSON), {@code disconnects on|off} (whether the
+ * disconnect component is also recorded as JSON, which keeps a translatable's
+ * key and parameters and an empty literal distinct from the rendered text),
+ * {@code state on|off} (whether each player
  * also records what the server changes about it: its game mode, teleports,
  * motion, inventory slots, effects and death) and {@code end}, which writes each
  * player's lines to OUT. {@code boats on|off} records boat paddle metadata;
@@ -106,7 +109,9 @@ import net.minecraft.world.phys.Vec3;
  * {@code sounds on|off} records typed sound packets and their complete payloads;
  * {@code events on|off} records each level event: its id, block and data;
  * {@code spawns on|off} records each entity other than a player added to the
- * level, by type and position.
+ * level, by type and position; {@code damage on|off} records each
+ * ClientboundDamageEventPacket's entity id, so a harness can tell a hit
+ * from a miss by its presence in a step.
  */
 public final class LocatorBarClient {
     private static volatile boolean tickSteps;
@@ -117,6 +122,7 @@ public final class LocatorBarClient {
     private static volatile String step = "start";
     private static volatile boolean players;
     private static volatile boolean chat;
+    private static volatile boolean disconnects;
     private static volatile boolean flatChat;
     private static volatile boolean advancements;
     private static volatile boolean listSyncs;
@@ -128,6 +134,7 @@ public final class LocatorBarClient {
     private static volatile boolean sounds;
     private static volatile boolean events;
     private static volatile boolean spawns;
+    private static volatile boolean damage;
     private static volatile boolean menus;
     private static volatile boolean components;
     private static com.google.gson.JsonArray spans(net.minecraft.network.chat.Component message) {
@@ -208,6 +215,10 @@ public final class LocatorBarClient {
                     case "selfmetadata" -> selfMetadata = w[1].equals("on");
                     case "trackposes" -> trackPoses = w[1].equals("on");
                     case "still" -> players.get(w[1]).still();
+                    case "fallmove" -> {
+                        String[] a = w[2].split(" ");
+                        players.get(w[1]).fallmove(Double.parseDouble(a[0]), Double.parseDouble(a[1]), Double.parseDouble(a[2]), Boolean.parseBoolean(a[3]));
+                    }
                     case "respawn" -> players.get(w[1]).send(new net.minecraft.network.protocol.game.ServerboundClientCommandPacket(
                         net.minecraft.network.protocol.game.ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
                     case "use-on" -> {
@@ -255,6 +266,7 @@ public final class LocatorBarClient {
                     case "quit" -> players.get(w[1]).close();
                     case "players" -> LocatorBarClient.players = w[1].equals("on");
                     case "chat" -> chat = w[1].equals("on");
+                    case "disconnects" -> disconnects = w[1].equals("on");
                     case "flat-chat" -> flatChat = w[1].equals("on");
                     case "advancements" -> advancements = w[1].equals("on");
                     case "list-syncs" -> listSyncs = w[1].equals("on");
@@ -278,6 +290,7 @@ public final class LocatorBarClient {
                     case "sounds" -> sounds = w[1].equals("on");
                     case "events" -> events = w[1].equals("on");
                     case "spawns" -> spawns = w[1].equals("on");
+                    case "damage" -> damage = w[1].equals("on");
                     case "end" -> {
                         writeSessions(output, sessions);
                         for (Player p : sessions) p.close();
@@ -603,6 +616,17 @@ public final class LocatorBarClient {
             position = new PositionMoveRotation(new Vec3(start.x, y, z), Vec3.ZERO, at.yRot(), at.xRot());
         }
 
+        /** One position in a client tick of its own: the server takes one position per client tick. */
+        void fallmove(double x, double y, double z, boolean ground) throws Exception {
+            PositionMoveRotation before = position;
+            Vec3 to = new Vec3(x, y, z);
+            send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+            send(new ServerboundMovePlayerPacket.PosRot(to, before.yRot(), before.xRot(), ground, false));
+            send(net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+            position = new PositionMoveRotation(to, Vec3.ZERO, before.yRot(), before.xRot());
+            record("fallmove " + x + " " + y + " " + z + " " + ground);
+        }
+
         void still() throws Exception {
             PositionMoveRotation at = position;
             // A tick of its own: the server takes one position per client tick (receivedPositionThisTick).
@@ -907,6 +931,9 @@ if (ownPoses && p instanceof net.minecraft.network.protocol.game.ClientboundSetE
                         record(String.format(java.util.Locale.ROOT, "spawn %s %.4f %.4f %.4f",
                             net.minecraft.world.entity.EntityType.getKey(a.getType()), a.getX(), a.getY(), a.getZ()));
                     }
+                    if (damage && p instanceof net.minecraft.network.protocol.game.ClientboundDamageEventPacket d) {
+                        record("damage " + d.entityId());
+                    }
                     if (p instanceof net.minecraft.network.protocol.game.ClientboundAddEntityPacket a
                         && a.getType() == net.minecraft.world.entity.EntityTypes.PLAYER) {
                         String who = NAMES.getOrDefault(a.getUUID(), "uuid?");
@@ -985,6 +1012,11 @@ if (ownPoses && p instanceof net.minecraft.network.protocol.game.ClientboundSetE
                         send(new ServerboundChunkBatchReceivedPacket(64.0F));
                     } else if (p instanceof ClientboundDisconnectPacket d) {
                         record("disconnected " + d.reason().getString());
+                        if (disconnects) {
+                            record("disconnected-json " + net.minecraft.network.chat.ComponentSerialization.CODEC.encodeStart(
+                                ParityData.access.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE),
+                                d.reason()).getOrThrow());
+                        }
                         return;
                     }
                 }

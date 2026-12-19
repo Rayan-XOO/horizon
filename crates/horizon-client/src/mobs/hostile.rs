@@ -9,6 +9,14 @@ use super::{
 };
 use horizon_core::random::RandomSource;
 
+#[cfg(test)]
+#[path = "monster_no_action_tests.rs"]
+mod monster_no_action_tests;
+
+#[cfg(test)]
+#[path = "spider_armadillo_tests.rs"]
+mod spider_armadillo_tests;
+
 pub fn register(m: &mut Mob) {
     use Species as S;
     match m.species() {
@@ -36,9 +44,12 @@ pub fn register(m: &mut Mob) {
         S::Spider | S::CaveSpider => {
             let g = &mut m.ai.goals;
             g.add(1, Float);
+            // `Spider.registerGoals`: an `AvoidEntityGoal` on armadillos whose
+            // predicate is `!isScared()`, so a rolled-up one is no deterrent.
             g.add(
                 2,
-                AvoidEntity::new(Avoid::Species(vec![S::Armadillo]), 6.0, 1.0, 1.2),
+                AvoidEntity::new(Avoid::Species(vec![S::Armadillo]), 6.0, 1.0, 1.2)
+                    .seen_when(|s| !s.armadillo_scared),
             );
             g.add(3, LeapAtTarget::new(0.4));
             g.add(4, SpiderAttack(MeleeAttack::new(1.0, true)));
@@ -141,8 +152,13 @@ impl Goal for SilverfishWakeUpFriends {
                     {
                         continue;
                     }
-                    if cx.w.mob_griefing {
-                        cx.events.push(MobEvent::BreakBlock { pos, drop: true });
+                    if cx.w.can_grief(m.id) {
+                        cx.events.push(MobEvent::BreakBlock {
+                            pos,
+                            drop: true,
+                            by: Some(m.id),
+                            breaker: None,
+                        });
                     } else {
                         cx.events.push(MobEvent::Infest {
                             pos,
@@ -185,7 +201,7 @@ impl Goal for SilverfishMergeWithStone {
         if m.ai.target.is_some() || !m.ai.nav.is_done() {
             return false;
         }
-        if cx.w.mob_griefing
+        if cx.w.can_grief(m.id)
             && m.random
                 .next_int_bound(super::goals::reduced(10))
                 .unwrap_or(1)
@@ -242,6 +258,15 @@ pub fn mob_brightness(m: &Mob, w: &MobWorld) -> f32 {
         m.position.z.floor() as i32,
     )
 }
+/// The same with the override a mob can give it: `Blaze` and `Vex` report a
+/// constant 1.0 whatever the light.
+pub fn magic_value(m: &Mob, w: &MobWorld) -> f32 {
+    if matches!(m.species(), Species::Blaze | Species::Vex) {
+        1.0
+    } else {
+        mob_brightness(m, w)
+    }
+}
 fn dark_enough(m: &Mob, w: &MobWorld) -> bool {
     mob_brightness(m, w) < 0.5
 }
@@ -260,7 +285,7 @@ impl Goal for SpiderAttack {
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         if mob_brightness(m, cx.w) >= 0.5 && m.random.next_int_bound(100).unwrap_or(1) == 0 {
-            m.ai.target = None;
+            m.set_ai_target(cx.w, None);
             return false;
         }
         self.0.can_continue(m, cx)
@@ -289,9 +314,9 @@ impl Goal for Swell {
         MOVE
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        let close = m
-            .target_info(cx.w)
-            .is_some_and(|t| t.alive && m.distance_sqr(t.position) < 9.0);
+        let close = m.target_info(cx.w).is_some_and(|t| {
+            t.alive && (!t.is_player || t.can_be_seen_as_enemy) && m.distance_sqr(t.position) < 9.0
+        });
         m.extra.counter > 0 || close
     }
     fn start(&mut self, m: &mut Mob, _: &mut Cx) {
@@ -309,7 +334,7 @@ impl Goal for Swell {
             .target
             .and_then(|t| cx.w.target_info(t).map(|i| (t, i)))
         {
-            Some((who, t)) if t.alive => {
+            Some((who, t)) if t.alive && (!t.is_player || t.can_be_seen_as_enemy) => {
                 if m.distance_sqr(t.position) > 49.0 || !m.sees(cx.w, who) {
                     -1
                 } else {
@@ -345,12 +370,7 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
     }
     let dir = m.extra.counter;
     if dir > 0 && m.swell == 0 {
-        events.push(MobEvent::Sound(
-            "entity.creeper.primed",
-            m.center(),
-            1.0,
-            0.5,
-        ));
+        events.extend(m.play_sound("entity.creeper.primed", 1.0, 0.5));
         // Creeper.tick: `gameEvent(GameEvent.PRIME_FUSE)` with the sound.
         events.push(MobEvent::GameEvent {
             event: "minecraft:prime_fuse",
@@ -377,6 +397,7 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
             name,
             in_water: m.fluids.in_water,
             kind: m.kind.id.clone(),
+            bounds: m.bounds(),
         });
         events.push(MobEvent::Explode(
             [m.position.x, m.position.y, m.position.z],
@@ -392,7 +413,13 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
                 .extra
                 .effects
                 .iter()
-                .map(|(id, ticks, amp)| (id.strip_prefix("minecraft:").unwrap_or(id), *ticks, *amp))
+                .map(|e| {
+                    (
+                        e.id.strip_prefix("minecraft:").unwrap_or(e.id),
+                        e.duration,
+                        e.amplifier,
+                    )
+                })
                 .collect();
             let color = horizon_client_core::potions::effects_color(
                 effects
@@ -444,16 +471,59 @@ pub(super) fn endermite_lifetime(m: &mut Mob) {
 }
 
 #[cfg(test)]
+mod silent_sound_tests {
+    use super::*;
+    use horizon_core::geometry::Vec3;
+    use std::sync::Arc;
+
+    /// `Creeper.tick` plays the fuse through `Entity.playSound`, which does
+    /// nothing for a silent entity (#20950); the `PRIME_FUSE` game event still
+    /// goes out.
+    #[test]
+    fn a_silent_creeper_lights_its_fuse_without_the_primed_sound() {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let ty = Arc::make_mut(&mut kind);
+        ty.id = "minecraft:creeper".into();
+        ty.species = Species::Creeper;
+        for silent in [false, true] {
+            let mut m = Mob::new(1, kind.clone(), Vec3::new(0.5, 64.0, 0.5), 0.0);
+            m.silent = silent;
+            m.extra.counter = 1;
+            let mut events = Vec::new();
+            creeper_tick(&mut m, &mut events);
+            let fuse = events
+                .iter()
+                .filter(|e| {
+                    matches!(e, MobEvent::Sound("entity.creeper.primed", at, 1.0, 0.5)
+                        if *at == [0.5, 64.0, 0.5])
+                })
+                .count();
+            assert_eq!(fuse, usize::from(!silent), "silent: {silent}");
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    MobEvent::GameEvent {
+                        event: "minecraft:prime_fuse",
+                        ..
+                    }
+                )),
+                "silent: {silent}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod spider_vehicle_tests {
     use super::*;
     use crate::mobs::world::{test_player, with_test_world};
     use horizon_core::geometry::Vec3;
-    use horizon_core::random::LegacyRandom;
     use std::sync::Arc;
 
     /// `SpiderAttackGoal.canUse` is `super.canUse() && !isVehicle()`: a spider
     /// with a player (or a mob) on its back does not start the attack goal.
     #[test]
+    #[ignore = "daily"]
     fn a_spider_carrying_a_player_does_not_start_its_attack() {
         let mut outcomes = None;
         if !with_test_world(&[], |w, types| {
@@ -468,11 +538,11 @@ mod spider_vehicle_tests {
                     m.rider = Some(super::super::equine::Rider::default());
                 }
                 m.ai.goals.add(4, SpiderAttack(MeleeAttack::new(1.0, true)));
-                let mut lr = LegacyRandom::new(0);
+                let mut lr = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
                 let mut cx = Cx {
                     w: &world,
-                    lr: &mut lr,
+                    level: &mut lr.level(),
                     events: &mut events,
                 };
                 let mut goals = std::mem::take(&mut m.ai.goals);

@@ -116,6 +116,7 @@ message Start {
   uint32 players = 14;
   uint64 world_fs_used_mb = 15;
   uint64 world_fs_total_mb = 16;
+  ClientSettings client_settings = 17;
 }
 
 enum Symbols {
@@ -212,12 +213,28 @@ message HorizonOptions {
   optional bool anticheat = 3;
 }
 
+// Client choices at capture start, not the server's limits. Distances are in chunks.
+message ClientSettings {
+  optional uint32 render_distance = 1;
+  optional uint32 simulation_distance = 2;
+  // Far-terrain range; 0 when off.
+  optional uint32 lod_distance = 3;
+  // "full" or "reduced".
+  optional string far_detail = 4;
+  // Vanilla graphicsPreset: "fast", "fancy", "fabulous" or "custom".
+  optional string graphics_preset = 5;
+  // Horizon preset: "full_performance", "performance", "balanced", "quality", "ultra" or "custom".
+  optional string horizon_preset = 6;
+}
+
 enum ModKind {
   MOD_KIND_UNSPECIFIED = 0;
   // A .hmod content mod.
   MOD_KIND_CONTENT = 1;
   // A native code mod.
   MOD_KIND_NATIVE = 2;
+  // A wasm code mod (the fork supports the same mod API on both targets).
+  MOD_KIND_WASM = 3;
 }
 
 message Mod {
@@ -312,6 +329,8 @@ message SlowEvent {
   float cpu_ms = 6;
   // The 8 largest spans.
   repeated SpanCost top = 7;
+  // True when cpu_ms was not measured (absent/false in older captures).
+  bool cpu_unmeasured = 8;
 }
 
 message SpanCost {
@@ -320,6 +339,8 @@ message SpanCost {
   float wall_ms = 2;
   float cpu_ms = 3;
   uint32 depth = 4;
+  // True when cpu_ms was not measured (absent/false in older captures).
+  bool cpu_unmeasured = 5;
 }
 
 // The only free text in a capture: profile mark NAME.
@@ -387,6 +408,9 @@ message Overhead {
   uint64 heap_samples = 10;
   // Time the allocating threads spent recording them.
   uint64 heap_sample_ns = 11;
+  // Delivered CPU signals per CPU second, measured between each thread's first and last signal.
+  // Includes signals whose records were dropped; excludes wall signals. Absent in older captures.
+  optional double effective_cpu_hz = 12;
 }
 
 // Per thread, per block of block_s (default 5 s); span[i] ran under parent[i] (string ids, 0 for a root).
@@ -406,6 +430,9 @@ message SpanBlock {
   repeated float cpu_ms = 10;
   // Units of the block in which the span ran.
   repeated uint32 seen = 11;
+  // Parallel to span/cpu_ms when present; true when cpu_ms[i] was not measured.
+  // Empty in older captures and when every row was measured.
+  repeated bool cpu_unmeasured = 12;
 }
 
 // Columnar spans of one thread over about one second, in start order; the arrays are parallel.
@@ -433,6 +460,8 @@ message SpanTotal {
   double cpu_ms = 5;
   // Units in which the span ran.
   uint64 seen = 6;
+  // True when cpu_ms was not measured (absent/false in older captures).
+  bool cpu_unmeasured = 7;
 }
 
 // counts[i] holds the units with a wall time in [edges_ms[i-1], edges_ms[i]), the first from 0; the last bucket is open.
@@ -448,6 +477,8 @@ message WorstUnit {
   float wall_ms = 3;
   float cpu_ms = 4;
   repeated SpanCost spans = 5;
+  // True when cpu_ms was not measured (absent/false in older captures).
+  bool cpu_unmeasured = 6;
 }
 
 message TimingSummary {
@@ -471,6 +502,8 @@ message SpanSummary {
   double wall_ms_total = 8;
   double cpu_ms_total = 9;
   TimingSummary timing = 10;
+  // True when cpu_ms_total was not measured (absent/false in older captures).
+  bool cpu_unmeasured = 11;
 }
 
 // Chunk-worker CPU by job kind.

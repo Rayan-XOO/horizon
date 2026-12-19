@@ -75,22 +75,22 @@ REGISTRIES = [
 # Only ids interpreted directly by translators; the remaining entries use generated remap tables.
 PINNED_NAMES = {
     "entity_type": """
-        acacia_boat acacia_chest_boat allay area_effect_cloud armadillo armor_stand axolotl
+        acacia_boat acacia_chest_boat allay area_effect_cloud armadillo armor_stand arrow axolotl
         bamboo_chest_raft bamboo_raft bat bee birch_boat birch_chest_boat blaze breeze camel camel_husk cat
         cave_spider cherry_boat cherry_chest_boat chest_minecart chicken cod command_block_minecart cow
-        creeper dark_oak_boat dark_oak_chest_boat dolphin donkey drowned elder_guardian ender_dragon
+        creaking creeper dark_oak_boat dark_oak_chest_boat dolphin donkey drowned elder_guardian ender_dragon
         enderman endermite evoker experience_orb falling_block fox frog furnace_minecart ghast giant
         glow_item_frame glow_squid goat guardian happy_ghast hoglin hopper_minecart horse husk illusioner
         iron_golem item_frame jungle_boat jungle_chest_boat llama magma_cube mangrove_boat
         mangrove_chest_boat mannequin minecart mooshroom mule nautilus oak_boat oak_chest_boat ocelot
         painting panda parrot phantom pig piglin piglin_brute pillager player polar_bear pufferfish rabbit
         ravager salmon sheep shulker silverfish skeleton skeleton_horse slime sniffer snow_golem
-        spawner_minecart spider spruce_boat spruce_chest_boat squid stray strider tadpole tnt_minecart
-        trader_llama tropical_fish turtle vex villager vindicator wandering_trader warden witch wither
+        spawner_minecart spectral_arrow spider spruce_boat spruce_chest_boat squid stray strider tadpole tnt_minecart
+        trader_llama trident tropical_fish turtle vex villager vindicator wandering_trader warden witch wither
         wither_skeleton wolf zoglin zombie zombie_horse zombie_nautilus zombie_villager zombified_piglin
     """.split(),
     "item": """
-        blast_furnace bolt_armor_trim_smithing_template campfire coast_armor_trim_smithing_template
+        barrier blast_furnace bolt_armor_trim_smithing_template campfire coast_armor_trim_smithing_template
         crafting_table dune_armor_trim_smithing_template eye_armor_trim_smithing_template
         flow_armor_trim_smithing_template furnace host_armor_trim_smithing_template
         raiser_armor_trim_smithing_template rib_armor_trim_smithing_template saddle
@@ -101,8 +101,11 @@ PINNED_NAMES = {
         wayfinder_armor_trim_smithing_template wild_armor_trim_smithing_template
     """.split(),
     "particle_type": """
-        entity_effect explosion explosion_emitter
+        dragon_breath effect entity_effect explosion explosion_emitter flash instant_effect
     """.split(),
+    # None selects every entry of the registry, in id order: the whole data component table, so a
+    # version that registers more components needs no edit here.
+    "data_component_type": None,
 }
 
 # What stands in for a pinned entry an older client lacks: (registries, pattern, replacement), the pattern matched
@@ -170,6 +173,10 @@ def state_substitutes(old_blocks, new_blocks):
             continue
         candidates = [s for s in new_blocks[found]["states"]
                       if (found, tuple(sorted(s.get("properties", {}).items()))) in old_states]
+        # The substitute block can exist in both versions with disjoint state properties, leaving no
+        # candidate state to carry the mapping. That is a normal "no counterpart" case: keep NONE.
+        if not candidates:
+            continue
         for state in block["states"]:
             props = state.get("properties", {})
             best = max(candidates, key=lambda c: (sum(props.get(k) == v for k, v in c.get("properties", {}).items()),
@@ -278,17 +285,42 @@ def const_name(registry):
     return registry.split(":", 1)[1].upper()
 
 
+def rust_identifier(name):
+    """A registry path (e.g. `villager/variant`) as a Rust constant name (`VILLAGER_VARIANT`)."""
+    return re.sub(r"[^0-9A-Za-z_]", "_", name).upper()
+
+
 def pinned_constants(report, names):
-    """Named ids for the translators; a removed or renamed entry must stop regeneration."""
+    """Named ids for the translators; a removed or renamed entry must stop regeneration.
+
+    A registry selected with None emits every entry in id order, plus its NAMES table of the
+    full identifiers in the same order.
+    """
     lines = []
     for registry, selected in names.items():
         ids = entries(report, f"minecraft:{registry}")
+        whole = selected is None
+        if whole:
+            selected = [name.split(":", 1)[1] for name, _ in sorted(ids.items(), key=lambda kv: kv[1])]
         lines.append(f"pub mod {registry} {{")
+        seen = set()
         for name in selected:
             key = f"minecraft:{name}"
             if key not in ids:
                 raise ValueError(f"pinned registry entry is absent: minecraft:{registry} / {key}")
-            lines.append(f"    pub const {name.upper()}: i32 = {ids[key]};")
+            identifier = rust_identifier(name)
+            if identifier in seen:
+                raise ValueError(f"pinned registry names collide as constants: minecraft:{registry} / {key}")
+            seen.add(identifier)
+            lines.append(f"    pub const {identifier}: i32 = {ids[key]};")
+        if whole:
+            lines.append(f"    /// `minecraft:{registry}` identifiers, indexed by id.")
+            lines.append("    #[rustfmt::skip]")
+            lines.append("    pub const NAMES: &[&str] = &[")
+            ordered = [name for name, _ in sorted(ids.items(), key=lambda kv: kv[1])]
+            for i in range(0, len(ordered), 4):
+                lines.append("        " + ", ".join(json.dumps(name) for name in ordered[i:i + 4]) + ",")
+            lines.append("    ];")
         lines.append("}")
     return lines
 

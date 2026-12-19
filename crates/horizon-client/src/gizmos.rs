@@ -33,6 +33,8 @@ pub const MAJOR_LINES: u32 = 0xFF3F_3FFF;
 pub const OUTER_COLUMNS: u32 = 0x7FFF_0000;
 /// `ARGB.colorFromFloat(1.0F, 0.25F, 1.0F, 0.0F)`: dragon parts.
 pub const DRAGON_PART: u32 = 0xFF3F_FF00;
+/// `-16711936`: a server entity's box and centre point in `showHitboxes`.
+pub const SERVER_ENTITY: u32 = 0xFF00_FF00;
 /// `BlockEntityWithBoundingBoxRenderer.InvisibleBlockType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvisibleBlock {
@@ -57,6 +59,26 @@ impl InvisibleBlock {
 pub const BOUNDING_BOX: u32 = 0xFFE5_E5E5;
 /// `GizmoStyle.stroke(argb)` and `Gizmos.arrow(start, end, argb)`.
 pub const STROKE_WIDTH: f32 = 2.5;
+
+/// One entity for [`Gizmos::show_hitboxes`]: its interpolated box and
+/// position, and what that branch of vanilla's draws besides the box.
+#[derive(Clone, Copy)]
+pub struct HitboxView<'a> {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub position: [f64; 3],
+    pub eye_height: f32,
+    pub living: bool,
+    pub view: (f32, f32),
+    /// The server entity: the green main colour and the delta arrow.
+    pub server_entity: bool,
+    pub delta_movement: [f64; 3],
+    /// A rider's slab: the riding position and the vehicle's and the
+    /// entity's widths.
+    pub vehicle_slab: Option<([f64; 3], f32, f32)>,
+    /// An ender dragon's parts (`EnderDragon.getSubEntities`).
+    pub dragon_parts: &'a [([f64; 3], [f64; 3])],
+}
 
 impl Gizmos {
     /// `DebugCrosshairRenderer`: the world axes one block in front of the
@@ -87,6 +109,18 @@ impl Gizmos {
                 color,
                 width: 2.0,
             });
+        }
+    }
+    /// The on-top lines turned by `turn` about `camera`: `turn` takes a camera-relative point
+    /// to where it is drawn (the debug crosshair rolled with a mod's camera roll, whose pass
+    /// draws without the frame's pose).
+    pub fn turn_on_top(&mut self, camera: [f64; 3], turn: glam::DMat4) {
+        let turned = |p: [f64; 3]| {
+            let rel = glam::DVec3::from_array(p) - glam::DVec3::from_array(camera);
+            (turn.transform_point3(rel) + glam::DVec3::from_array(camera)).to_array()
+        };
+        for line in &mut self.on_top {
+            (line.start, line.end) = (turned(line.start), turned(line.end));
         }
     }
     /// `Gizmos.line`.
@@ -295,8 +329,9 @@ impl Gizmos {
         ];
         self.entity_box(min, max, position, eye_height, living, view);
     }
-    /// The same for an entity whose box is not centred on its position
-    /// (a painting or an item frame): `min` and `max` are the box.
+    /// `EntityHitboxDebugRenderer.showHitboxes` for an entity whose box is
+    /// not centred on its position (a painting or an item frame): `min` and
+    /// `max` are the box. The client-entity slice of [`Self::show_hitboxes`].
     pub fn entity_box(
         &mut self,
         min: [f64; 3],
@@ -306,29 +341,77 @@ impl Gizmos {
         living: bool,
         view: (f32, f32),
     ) {
-        self.cuboid(min, max, WHITE, STROKE_WIDTH);
-        if living {
-            let eye = min[1] + f64::from(eye_height);
+        self.show_hitboxes(&HitboxView {
+            min,
+            max,
+            position,
+            eye_height,
+            living,
+            view,
+            server_entity: false,
+            delta_movement: [0.0; 3],
+            vehicle_slab: None,
+            dragon_parts: &[],
+        });
+    }
+    /// `EntityHitboxDebugRenderer.showHitboxes` whole, for the client entity
+    /// (`-1`) or its server entity (`-16711936`, drawn only under
+    /// `MC_DEBUG_SHOW_LOCAL_SERVER_ENTITY_HIT_BOXES`): the box in the main
+    /// colour, the yellow (`-256`), 0.0625-high slab under a rider, the red
+    /// eye slab of a living entity, every dragon part, the blue view arrow
+    /// and, for a server entity, the yellow delta-movement arrow. The centre
+    /// point (`Gizmos.point`) has no primitive in this line pipeline and is
+    /// skipped.
+    pub fn show_hitboxes(&mut self, h: &HitboxView<'_>) {
+        let main = if h.server_entity {
+            SERVER_ENTITY
+        } else {
+            WHITE
+        };
+        self.cuboid(h.min, h.max, main, STROKE_WIDTH);
+        if let Some((riding, vehicle_width, entity_width)) = h.vehicle_slab {
+            // Half the narrower width either side, 0.0625 high, `-256`.
+            let half = f64::from(vehicle_width.min(entity_width) / 2.0);
+            self.cuboid(
+                [riding[0] - half, riding[1], riding[2] - half],
+                [riding[0] + half, riding[1] + 0.0625, riding[2] + half],
+                YELLOW,
+                STROKE_WIDTH,
+            );
+        }
+        if h.living {
+            let eye = h.min[1] + f64::from(h.eye_height);
             let d = 0.009999999776482582;
             self.cuboid(
-                [min[0], eye - d, min[2]],
-                [max[0], eye + d, max[2]],
+                [h.min[0], eye - d, h.min[2]],
+                [h.max[0], eye + d, h.max[2]],
                 RED,
                 STROKE_WIDTH,
             );
         }
+        for &(min, max) in h.dragon_parts {
+            self.cuboid(min, max, DRAGON_PART, STROKE_WIDTH);
+        }
         let eye = [
-            position[0],
-            position[1] + f64::from(eye_height),
-            position[2],
+            h.position[0],
+            h.position[1] + f64::from(h.eye_height),
+            h.position[2],
         ];
-        let v = view_vector(view.0, view.1);
+        let v = view_vector(h.view.0, h.view.1);
         let end = [
             eye[0] + v[0] * 2.0,
             eye[1] + v[1] * 2.0,
             eye[2] + v[2] * 2.0,
         ];
         self.arrow(eye, end, BLUE, STROKE_WIDTH);
+        if h.server_entity && h.delta_movement != [0.0; 3] {
+            let end = [
+                h.position[0] + h.delta_movement[0],
+                h.position[1] + h.delta_movement[1],
+                h.position[2] + h.delta_movement[2],
+            ];
+            self.arrow(h.position, end, YELLOW, STROKE_WIDTH);
+        }
     }
 }
 
@@ -405,8 +488,20 @@ pub fn view_vector(x_rot: f32, y_rot: f32) -> [f64; 3] {
 
 /// `GizmoFeatureRenderer.buildLines`: camera-relative ends, clipped at the
 /// near plane in view space (z = -0.05), as (start, end, colour, width).
+#[horizon_mod_api_macros::replaceable]
 pub fn camera_relative(lines: &[Line], camera: [f64; 3], view: glam::Mat4) -> Vec<[f32; 8]> {
     let mut out = Vec::with_capacity(lines.len());
+    camera_relative_to(lines, camera, view, |line| out.push(line));
+    out
+}
+
+/// Append clipped, camera-relative lines without allocating a temporary batch.
+pub(crate) fn camera_relative_to(
+    lines: &[Line],
+    camera: [f64; 3],
+    view: glam::Mat4,
+    mut append: impl FnMut([f32; 8]),
+) {
     for l in lines {
         let rel = |p: [f64; 3]| {
             glam::Vec3::new(
@@ -433,7 +528,7 @@ pub fn camera_relative(lines: &[Line], camera: [f64; 3], view: glam::Mat4) -> Ve
                 }
             }
         }
-        out.push([
+        append([
             start.x,
             start.y,
             start.z,
@@ -444,7 +539,6 @@ pub fn camera_relative(lines: &[Line], camera: [f64; 3], view: glam::Mat4) -> Ve
             l.width,
         ]);
     }
-    out
 }
 
 #[cfg(test)]
@@ -506,6 +600,30 @@ mod tests {
         );
     }
 
+    /// A rolled camera turns the crosshair with the world: drawn through the unrolled view,
+    /// at +90 the green +Y axis points to the screen's left, as the world's up does.
+    #[test]
+    fn a_rolled_crosshair_turns_with_the_world() {
+        let camera = [0.5, 64.0, 0.5];
+        let view = crate::camera::view_matrix(0.0, 0.0);
+        let roll = crate::camera::view_roll(90.0);
+        let mut g = Gizmos::default();
+        g.debug_crosshair(camera, 0.0, 0.0, 2.0);
+        g.turn_on_top(camera, (view.inverse() * roll * view).as_dmat4());
+        let green = g.on_top[4];
+        assert_eq!(green.color, 0xFF00_FF00);
+        let rel =
+            |p: [f64; 3]| (glam::DVec3::from_array(p) - glam::DVec3::from_array(camera)).as_vec3();
+        let (start, end) = (
+            view.transform_point3(rel(green.start)),
+            view.transform_point3(rel(green.end)),
+        );
+        let axis = end - start;
+        assert!(axis.x < 0.0 && axis.y.abs() < 1e-4 * axis.x.abs(), "{axis}");
+        // Its centre, straight ahead, stays where it was.
+        assert!(rel(green.start).distance(glam::Vec3::Z) < 1e-6, "{start}");
+    }
+
     #[test]
     fn chunk_borders_match_the_renderer() {
         let mut g = Gizmos::default();
@@ -550,6 +668,82 @@ mod tests {
         let mut g = Gizmos::default();
         g.hitbox([0.0, 0.0, 0.0], (0.25, 0.25), 0.2125, false, (0.0, 0.0));
         assert_eq!(g.lines.len(), 12 + 5);
+    }
+
+    #[test]
+    fn show_hitboxes_draws_the_server_branch_and_the_rider_slab() {
+        // The client slice (`entity_box`): white box, eye slab, view arrow,
+        // and neither the delta arrow nor a slab.
+        let slab = ([0.5, 64.7, 0.5], 1.4, 0.6);
+        let parts = [([0.0, 64.0, 0.0], [1.0, 65.0, 1.0])];
+        let view = |server_entity: bool| HitboxView {
+            min: [0.2, 64.0, 0.2],
+            max: [0.8, 65.8, 0.8],
+            position: [0.5, 64.0, 0.5],
+            eye_height: 1.62,
+            living: true,
+            view: (0.0, 0.0),
+            server_entity,
+            delta_movement: [0.0, 0.0, 0.25],
+            vehicle_slab: Some(slab),
+            dragon_parts: &parts,
+        };
+        let mut g = Gizmos::default();
+        g.show_hitboxes(&view(true));
+        // Box, slab, eye slab, dragon part, view arrow, delta arrow.
+        assert_eq!(g.lines.len(), 12 + 12 + 12 + 12 + 5 + 5);
+        assert_eq!(g.lines[0].color, 0xFF00_FF00, "-16711936");
+        assert_eq!(g.lines[12].color, YELLOW, "-256 slab");
+        assert_eq!(g.lines[24].color, RED);
+        assert_eq!(g.lines[36].color, DRAGON_PART);
+        assert_eq!(g.lines[48].color, BLUE);
+        let delta = g.lines[53];
+        assert_eq!(delta.color, YELLOW, "-256 delta arrow");
+        assert_eq!(delta.start, [0.5, 64.0, 0.5]);
+        assert_eq!(delta.end, [0.5, 64.0, 0.75]);
+        // The client entity: white main colour and no delta arrow.
+        let mut g = Gizmos::default();
+        g.show_hitboxes(&view(false));
+        assert_eq!(g.lines.len(), 12 + 12 + 12 + 12 + 5);
+        assert_eq!(g.lines[0].color, WHITE);
+        assert!(g.lines[48..].iter().filter(|l| l.color == YELLOW).count() == 0);
+    }
+
+    #[test]
+    fn a_riders_slab_is_half_the_narrower_width_and_0_0625_high() {
+        // `min(vehicle.getBbWidth(), entity.getBbWidth()) / 2`, 0.0625 high:
+        // the slab's first edge runs corner to corner at its base.
+        let slab_lines = |vehicle_width: f32, entity_width: f32| {
+            let mut g = Gizmos::default();
+            g.show_hitboxes(&HitboxView {
+                min: [0.0; 3],
+                max: [1.0; 3],
+                position: [0.0; 3],
+                eye_height: 0.0,
+                living: false,
+                view: (0.0, 0.0),
+                server_entity: false,
+                delta_movement: [0.0; 3],
+                vehicle_slab: Some(([1.0, 2.0, 3.0], vehicle_width, entity_width)),
+                dragon_parts: &[],
+            });
+            g.lines[12..24].to_vec()
+        };
+        let lines = slab_lines(1.4, 0.6);
+        let half = f64::from(0.6f32 / 2.0);
+        assert!((lines[0].start[0] - (1.0 - half)).abs() < 1e-9);
+        assert!((lines[0].end[0] - (1.0 + half)).abs() < 1e-9);
+        assert_eq!(lines[0].start[1], 2.0);
+        assert!(
+            lines
+                .iter()
+                .all(|l| (l.start[1] - 2.0).abs() < 1e-9 || (l.start[1] - 2.0625).abs() < 1e-9)
+        );
+        // The vehicle the narrower of the two.
+        let lines = slab_lines(0.5, 1.8);
+        let half = f64::from(0.5f32 / 2.0);
+        assert!((lines[0].start[0] - (1.0 - half)).abs() < 1e-9);
+        assert!((lines[0].end[0] - (1.0 + half)).abs() < 1e-9);
     }
 
     #[test]

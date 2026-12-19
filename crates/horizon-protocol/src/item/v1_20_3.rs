@@ -2,83 +2,731 @@
 //! Saved NBT upgrades use Horizon's vanilla datafix implementation; values stored here are pinned.
 use super::*;
 use crate::Error;
+use horizon_core::fast_hash::FxHashMap;
 use horizon_world::datafix::{self, dynamic as d, schema::Ty};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 const CACHE_ENTRIES: usize = 1024;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_ENTRY_BYTES: usize = 256 * 1024;
+/// Fixed per-entry accounting slack for the key, the stored stack's own
+/// headers and the map node: the variable part is the exact
+/// [`crate::retained::OwnedHeap`] size of the stored stack plus the original
+/// tag, so the FIFO byte budget bounds retained heap, not serialized size.
+const CACHE_ENTRY_OVERHEAD: usize = 64;
+/// Lookup key: the item plus a deterministic 128-bit signature of the
+/// normalized stack (see [`Cache::key`]). Fixed-size and `Copy`, so a lookup
+/// builds no heap buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StackKey {
+    item: i32,
+    lo: u64,
+    hi: u64,
+}
 #[derive(Debug)]
 struct Original {
     tag: Option<Tag>,
+    /// The normalized stack this entry answers for, kept so a hit verifies
+    /// exact equality instead of trusting the signature alone.
+    stack: Stack,
+    stack_bytes: usize,
     bytes: usize,
 }
 /// Original NBT for unchanged stacks. Two old encodings that normalize to the same value are
 /// ambiguous: neither original is reused. Every session owns its cache; nothing is persisted.
 #[derive(Debug, Default)]
 pub(crate) struct Cache {
-    entries: HashMap<Vec<u8>, Original>,
-    order: VecDeque<Vec<u8>>,
+    entries: FxHashMap<StackKey, Original>,
+    order: VecDeque<StackKey>,
     bytes: usize,
 }
 impl Cache {
-    fn key(stack: &Stack) -> Option<Vec<u8>> {
+    /// The signature of `stack` normalized as the old serialized key was:
+    /// top-level `count` and `wire` excluded, `added`/`removed` combined
+    /// order-independently (duplicates still counted). Hashing reads the
+    /// stack's stored fields directly and never calls `ids::*`, so id
+    /// renumbering on this thread cannot change the key and no pinning is
+    /// needed. Walks references only: no clone, no sort, no serialized
+    /// buffer, and the result is computed once per call.
+    fn key(stack: &Stack) -> Option<StackKey> {
         if stack.item < 0 {
             return None;
         }
-        let _pinned = ids::unrenumbered();
-        let mut value = stack.clone();
-        value.count = 1;
-        value.wire = WirePatch::default();
-        value.added.sort_by_key(|(kind, _)| *kind);
-        value.removed.sort_unstable();
-        let mut w = Writer::new();
-        Slot::write(&Some(value), &mut w);
-        (w.data.len() <= CACHE_ENTRY_BYTES).then_some(w.data)
+        let mut hasher = SigHasher::new();
+        hasher.add(0x4c45_4741_4359_4b45);
+        hash_stack(stack, false, &mut hasher);
+        let (lo, hi) = hasher.finish();
+        Some(StackKey {
+            item: stack.item,
+            lo,
+            hi,
+        })
     }
     fn remember(&mut self, stack: &Stack, tag: Tag) {
         let Some(key) = Self::key(stack) else {
             return;
         };
         if let Some(original) = self.entries.get_mut(&key) {
+            // Same signature, different stack: a collision. Leave the stored
+            // entry untouched rather than poisoning or overwriting it; the
+            // other stack simply never hits.
+            if !normalized_equal(&original.stack, stack) {
+                return;
+            }
             if original.tag.as_ref().is_some_and(|old| *old != tag) {
-                self.bytes -= original.bytes;
+                self.bytes = self.bytes.saturating_sub(original.bytes);
                 original.tag = None;
-                original.bytes = key.len() * 2;
-                self.bytes += original.bytes;
+                original.bytes = original.stack_bytes.saturating_add(CACHE_ENTRY_OVERHEAD);
+                self.bytes = self.bytes.saturating_add(original.bytes);
             }
             return;
         }
-        let mut w = Writer::new();
-        w.nbt(&tag);
-        // Count both copies of the FIFO key, conservatively, in the serialized byte budget.
-        let bytes = key.len() * 2 + w.data.len();
-        if bytes > CACHE_ENTRY_BYTES {
+        // Exact heap accounting, mirroring the crate's retained-memory
+        // policy: serialized sizes undercount values like a long `Tag::List`
+        // (one byte on the wire per ~32-byte heap element). Pre-check the
+        // incoming stack so an oversized one is rejected without cloning it;
+        // the stored copy is then charged exactly after normalization
+        // (its heap is no larger: cloning keeps capacities and clearing the
+        // wire patch only drops storage).
+        if crate::retained::OwnedHeap::owned_heap_bytes(stack) > CACHE_ENTRY_BYTES {
             return;
         }
-        while self.entries.len() >= CACHE_ENTRIES || self.bytes + bytes > CACHE_BYTES {
+        let tag_bytes = crate::retained::OwnedHeap::owned_heap_bytes(&tag);
+        if tag_bytes > CACHE_ENTRY_BYTES {
+            return;
+        }
+        // The one clone on this path, made only for a stack that may be
+        // stored: drops the wire patch so later hits verify against the
+        // normalized value without retaining read-side bytes.
+        let mut stored = stack.clone();
+        stored.count = 1;
+        clear_wire(&mut stored);
+        let stack_bytes = crate::retained::OwnedHeap::owned_heap_bytes(&stored);
+        let entry_bytes = stack_bytes
+            .saturating_add(tag_bytes)
+            .saturating_add(CACHE_ENTRY_OVERHEAD);
+        if entry_bytes > CACHE_ENTRY_BYTES {
+            return;
+        }
+        while self.entries.len() >= CACHE_ENTRIES
+            || self.bytes.saturating_add(entry_bytes) > CACHE_BYTES
+        {
             let Some(old) = self.order.pop_front() else {
                 break;
             };
             if let Some(old) = self.entries.remove(&old) {
-                self.bytes -= old.bytes;
+                self.bytes = self.bytes.saturating_sub(old.bytes);
             }
         }
-        self.bytes += bytes;
-        self.order.push_back(key.clone());
+        self.bytes = self.bytes.saturating_add(entry_bytes);
+        self.order.push_back(key);
         self.entries.insert(
             key,
             Original {
                 tag: Some(tag),
-                bytes,
+                stack: stored,
+                stack_bytes,
+                bytes: entry_bytes,
             },
         );
     }
     fn original(&self, stack: &Stack) -> Option<Tag> {
-        self.entries.get(&Self::key(stack)?)?.tag.clone()
+        let entry = self.entries.get(&Self::key(stack)?)?;
+        // The signature only selects a candidate: a hit additionally requires
+        // exact normalized equality, so a signature collision (however
+        // produced) misses instead of returning a foreign tag. On a miss the
+        // signature computed above is simply dropped, never recomputed.
+        if !normalized_equal(&entry.stack, stack) {
+            return None;
+        }
+        entry.tag.clone()
     }
 }
 
+/// Two independently seeded Fx-style accumulators hashed together, giving a
+/// deterministic 128-bit signature. Not cryptographic; the exact-equality
+/// check on a hit is the safety anchor, this only keeps candidates apart.
+#[derive(Clone, Copy)]
+struct SigHasher {
+    lo: u64,
+    hi: u64,
+}
+impl SigHasher {
+    fn new() -> Self {
+        Self {
+            lo: 0,
+            hi: 0x9e37_79b9_7f4a_7c15,
+        }
+    }
+    fn add(&mut self, word: u64) {
+        self.lo = self
+            .lo
+            .wrapping_add(word)
+            .wrapping_mul(0xf135_7aea_2e62_a9c5);
+        self.hi = self
+            .hi
+            .wrapping_add(word.rotate_left(23) ^ 0xa5a5_a5a5_a5a5_a5a5)
+            .wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.add(bytes.len() as u64);
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.add(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+    fn text(&mut self, value: &str) {
+        self.bytes(value.as_bytes());
+    }
+    fn finish(&self) -> (u64, u64) {
+        (self.lo.rotate_left(26), self.hi.rotate_left(29))
+    }
+}
+fn entry_signature(kind: i32, component: &Component) -> (u64, u64) {
+    let mut hasher = SigHasher::new();
+    hasher.add(0xa11c_e000_0000_0001);
+    hasher.add(u64::from(kind as u32));
+    hash_component(component, &mut hasher);
+    hasher.finish()
+}
+fn removed_signature(kind: i32) -> (u64, u64) {
+    let mut hasher = SigHasher::new();
+    hasher.add(0xa11c_e000_0000_0002);
+    hasher.add(u64::from(kind as u32));
+    hasher.finish()
+}
+/// Order-independent sums over the added/removed entries: reordering changes
+/// nothing, but a duplicated entry is hashed twice and does not cancel out.
+fn stack_sums(stack: &Stack) -> ((u64, u64), (u64, u64)) {
+    let mut added = (0u64, 0u64);
+    for (kind, component) in &stack.added {
+        let (lo, hi) = entry_signature(*kind, component);
+        added.0 = added.0.wrapping_add(lo);
+        added.1 = added.1.wrapping_add(hi);
+    }
+    let mut removed = (0u64, 0u64);
+    for kind in &stack.removed {
+        let (lo, hi) = removed_signature(*kind);
+        removed.0 = removed.0.wrapping_add(lo);
+        removed.1 = removed.1.wrapping_add(hi);
+    }
+    (added, removed)
+}
+fn hash_stack(stack: &Stack, include_count: bool, hasher: &mut SigHasher) {
+    hasher.add(u64::from(stack.item as u32));
+    if include_count {
+        hasher.add(u64::from(stack.count as u32));
+    }
+    hasher.add(stack.added.len() as u64);
+    hasher.add(stack.removed.len() as u64);
+    let (added, removed) = stack_sums(stack);
+    hasher.add(added.0);
+    hasher.add(added.1);
+    hasher.add(removed.0);
+    hasher.add(removed.1);
+}
+fn hash_tag(tag: &Tag, hasher: &mut SigHasher) {
+    hasher.add(u64::from(tag.id()));
+    match tag {
+        Tag::End => {}
+        Tag::Byte(value) => hasher.add(u64::from(*value as u32)),
+        Tag::Short(value) => hasher.add(u64::from(*value as u32)),
+        Tag::Int(value) => hasher.add(u64::from(*value as u32)),
+        Tag::Long(value) => hasher.add(*value as u64),
+        Tag::Float(bits) => hasher.add(u64::from(*bits)),
+        Tag::Double(bits) => hasher.add(*bits),
+        Tag::ByteArray(bytes) => hasher.bytes(bytes),
+        Tag::String(value) => {
+            hasher.add(value.0.len() as u64);
+            for unit in &value.0 {
+                hasher.add(u64::from(*unit));
+            }
+        }
+        Tag::List(values) => {
+            hasher.add(values.len() as u64);
+            for value in values {
+                hash_tag(value, hasher);
+            }
+        }
+        Tag::Compound(entries) => {
+            hasher.add(entries.len() as u64);
+            for (name, value) in entries {
+                hasher.add(name.0.len() as u64);
+                for unit in &name.0 {
+                    hasher.add(u64::from(*unit));
+                }
+                hash_tag(value, hasher);
+            }
+        }
+        Tag::IntArray(values) => {
+            hasher.add(values.len() as u64);
+            for value in values {
+                hasher.add(u64::from(*value as u32));
+            }
+        }
+        Tag::LongArray(values) => {
+            hasher.add(values.len() as u64);
+            for value in values {
+                hasher.add(*value as u64);
+            }
+        }
+    }
+}
+fn hash_explosion(value: &FireworkExplosion, hasher: &mut SigHasher) {
+    hasher.add(u64::from(value.shape as u32));
+    hasher.add(value.colors.len() as u64);
+    for color in &value.colors {
+        hasher.add(u64::from(*color as u32));
+    }
+    hasher.add(value.fade.len() as u64);
+    for color in &value.fade {
+        hasher.add(u64::from(*color as u32));
+    }
+    hasher.add(u64::from(u8::from(value.trail)));
+    hasher.add(u64::from(u8::from(value.twinkle)));
+}
+fn hash_optional_text(value: &Option<String>, hasher: &mut SigHasher) {
+    hasher.add(u64::from(u8::from(value.is_some())));
+    if let Some(value) = value {
+        hasher.text(value);
+    }
+}
+fn hash_component(component: &Component, hasher: &mut SigHasher) {
+    match component {
+        Component::Int(value) => {
+            hasher.add(1);
+            hasher.add(u64::from(*value as u32));
+        }
+        Component::Unit => hasher.add(2),
+        Component::Bool(value) => {
+            hasher.add(3);
+            hasher.add(u64::from(u8::from(*value)));
+        }
+        Component::Text(tag) => {
+            hasher.add(4);
+            hash_tag(tag, hasher);
+        }
+        Component::Nbt(tag) => {
+            hasher.add(5);
+            hash_tag(tag, hasher);
+        }
+        Component::Ident(value) => {
+            hasher.add(6);
+            hasher.text(value);
+        }
+        Component::Lore(lines) => {
+            hasher.add(7);
+            hasher.add(lines.len() as u64);
+            for line in lines {
+                hash_tag(line, hasher);
+            }
+        }
+        Component::Enchantments(list) => {
+            hasher.add(8);
+            hasher.add(list.len() as u64);
+            for (id, level) in list {
+                hasher.add(u64::from(*id as u32));
+                hasher.add(u64::from(*level as u32));
+            }
+        }
+        Component::AttackRange(values) => {
+            hasher.add(9);
+            for value in values {
+                hasher.add(u64::from(value.to_bits()));
+            }
+        }
+        Component::Potion {
+            potion,
+            color,
+            rest,
+        } => {
+            hasher.add(10);
+            hasher.add(u64::from(u8::from(potion.is_some())));
+            if let Some(id) = potion {
+                hasher.add(u64::from(*id as u32));
+            }
+            hasher.add(u64::from(u8::from(color.is_some())));
+            if let Some(value) = color {
+                hasher.add(u64::from(*value as u32));
+            }
+            hasher.bytes(rest);
+        }
+        Component::Profile(profile) => {
+            hasher.add(11);
+            hash_optional_text(&profile.name, hasher);
+            hasher.add(u64::from(u8::from(profile.id.is_some())));
+            if let Some(id) = profile.id {
+                hasher.add(id as u64);
+                hasher.add((id >> 64) as u64);
+            }
+            hasher.add(profile.properties.len() as u64);
+            for (name, value, signature) in &profile.properties {
+                hasher.text(name);
+                hasher.text(value);
+                hash_optional_text(signature, hasher);
+            }
+            hash_optional_text(&profile.skin.body, hasher);
+            hash_optional_text(&profile.skin.cape, hasher);
+            hash_optional_text(&profile.skin.elytra, hasher);
+            hasher.add(u64::from(u8::from(profile.skin.slim.is_some())));
+            if let Some(slim) = profile.skin.slim {
+                hasher.add(u64::from(u8::from(slim)));
+            }
+        }
+        Component::CustomModelData {
+            floats,
+            flags,
+            strings,
+            colors,
+        } => {
+            hasher.add(12);
+            hasher.add(floats.len() as u64);
+            for value in floats {
+                hasher.add(u64::from(value.to_bits()));
+            }
+            hasher.add(flags.len() as u64);
+            for value in flags {
+                hasher.add(u64::from(u8::from(*value)));
+            }
+            hasher.add(strings.len() as u64);
+            for value in strings {
+                hasher.text(value);
+            }
+            hasher.add(colors.len() as u64);
+            for value in colors {
+                hasher.add(u64::from(*value as u32));
+            }
+        }
+        Component::TooltipDisplay { hide, hidden } => {
+            hasher.add(13);
+            hasher.add(u64::from(u8::from(*hide)));
+            hasher.add(hidden.len() as u64);
+            for kind in hidden {
+                hasher.add(u64::from(*kind as u32));
+            }
+        }
+        Component::WritableBook { pages, filtered } => {
+            hasher.add(14);
+            hasher.add(pages.len() as u64);
+            for page in pages {
+                hasher.text(page);
+            }
+            hasher.add(filtered.len() as u64);
+            for page in filtered {
+                hash_optional_text(page, hasher);
+            }
+        }
+        Component::WrittenBook(book) => {
+            hasher.add(15);
+            hasher.text(&book.title);
+            hash_optional_text(&book.title_filtered, hasher);
+            hasher.text(&book.author);
+            hasher.add(u64::from(book.generation as u32));
+            hasher.add(u64::from(u8::from(book.resolved)));
+            hasher.add(book.pages.len() as u64);
+            for page in &book.pages {
+                hash_tag(page, hasher);
+            }
+            hasher.add(book.pages_filtered.len() as u64);
+            for page in &book.pages_filtered {
+                hasher.add(u64::from(u8::from(page.is_some())));
+                if let Some(page) = page {
+                    hash_tag(page, hasher);
+                }
+            }
+        }
+        Component::Stacks(stacks) => {
+            hasher.add(16);
+            hasher.add(stacks.len() as u64);
+            for stack in stacks {
+                hash_stack(stack, true, hasher);
+            }
+        }
+        Component::Fireworks { flight, explosions } => {
+            hasher.add(17);
+            hasher.add(u64::from(*flight as u32));
+            hasher.add(explosions.len() as u64);
+            for explosion in explosions {
+                hash_explosion(explosion, hasher);
+            }
+        }
+        Component::FireworkExplosion(value) => {
+            hasher.add(18);
+            hash_explosion(value, hasher);
+        }
+        Component::LodestoneTracker { target, tracked } => {
+            hasher.add(19);
+            hasher.add(u64::from(u8::from(target.is_some())));
+            if let Some((dimension, pos)) = target {
+                hasher.text(dimension);
+                for value in pos {
+                    hasher.add(u64::from(*value as u32));
+                }
+            }
+            hasher.add(u64::from(u8::from(*tracked)));
+        }
+        Component::Trim { material, pattern } => {
+            hasher.add(20);
+            hasher.add(u64::from(*material as u32));
+            hasher.add(u64::from(*pattern as u32));
+        }
+        Component::TrimDirect { material, pattern } => {
+            hasher.add(21);
+            match material {
+                TrimHolder::Id(id) => {
+                    hasher.add(0);
+                    hasher.add(u64::from(*id as u32));
+                }
+                TrimHolder::Direct(value) => {
+                    hasher.add(1);
+                    hasher.text(&value.palette_id);
+                    hash_tag(&value.description, hasher);
+                }
+            }
+            match pattern {
+                TrimHolder::Id(id) => {
+                    hasher.add(0);
+                    hasher.add(u64::from(*id as u32));
+                }
+                TrimHolder::Direct(value) => {
+                    hasher.add(1);
+                    hasher.text(&value.asset_id);
+                    hash_tag(&value.description, hasher);
+                    hasher.add(u64::from(u8::from(value.decal)));
+                }
+            }
+        }
+        Component::StewEffects(list) => {
+            hasher.add(22);
+            hasher.add(list.len() as u64);
+            for (id, duration) in list {
+                hasher.add(u64::from(*id as u32));
+                hasher.add(u64::from(*duration as u32));
+            }
+        }
+        Component::Instrument(id) => {
+            hasher.add(23);
+            hasher.add(u64::from(*id as u32));
+        }
+        Component::BannerPatterns(layers) => {
+            hasher.add(24);
+            hasher.add(layers.len() as u64);
+            for (pattern, color) in layers {
+                hasher.add(u64::from(*pattern as u32));
+                hasher.add(u64::from(*color as u32));
+            }
+        }
+        Component::PaintingVariant(id) => {
+            hasher.add(25);
+            hasher.add(u64::from(*id as u32));
+        }
+        Component::Raw(bytes) => {
+            hasher.add(26);
+            hasher.bytes(bytes);
+        }
+    }
+}
+/// Exact normalized equality: the same normalization the signature uses
+/// (top-level `count`/`wire` aside, `added`/`removed` as multisets), followed
+/// recursively into nested stacks, whose counts do take part as written.
+fn normalized_equal(a: &Stack, b: &Stack) -> bool {
+    stacks_equal(a, b, false)
+}
+fn stacks_equal(a: &Stack, b: &Stack, include_count: bool) -> bool {
+    a.item == b.item
+        && (!include_count || a.count == b.count)
+        && added_equal(&a.added, &b.added)
+        && removed_equal(&a.removed, &b.removed)
+}
+fn entry_equal(a: &(i32, Component), b: &(i32, Component)) -> bool {
+    a.0 == b.0 && components_equal(&a.1, &b.1)
+}
+fn added_equal(a: &[(i32, Component)], b: &[(i32, Component)]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.iter().zip(b).all(|(x, y)| entry_equal(x, y)) {
+        return true;
+    }
+    // Allocation-free multiset check: compare the multiplicity of each entry
+    // at its first occurrence in `a`. Component lists are short; the
+    // elementwise pass above already took the common same-order case.
+    for (index, entry) in a.iter().enumerate() {
+        if a[..index].iter().any(|other| entry_equal(other, entry)) {
+            continue;
+        }
+        let in_a = a.iter().filter(|other| entry_equal(other, entry)).count();
+        let in_b = b.iter().filter(|other| entry_equal(other, entry)).count();
+        if in_a != in_b {
+            return false;
+        }
+    }
+    true
+}
+fn removed_equal(a: &[i32], b: &[i32]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    for (index, kind) in a.iter().enumerate() {
+        if a[..index].contains(kind) {
+            continue;
+        }
+        if a.iter().filter(|other| *other == kind).count()
+            != b.iter().filter(|other| *other == kind).count()
+        {
+            return false;
+        }
+    }
+    true
+}
+fn components_equal(a: &Component, b: &Component) -> bool {
+    // Every variant is listed explicitly, with no wildcard fallback: matching
+    // on `a` alone means a new `Component` variant fails to compile here
+    // until it is handled (with bit-pattern comparison if it bears floats).
+    // Floats compare by bit pattern, as written, not by `==` (which equates
+    // -0.0 with 0.0 and distinguishes nothing between NaNs).
+    match a {
+        Component::Int(x) => matches!(b, Component::Int(y) if x == y),
+        Component::Unit => matches!(b, Component::Unit),
+        Component::Bool(x) => matches!(b, Component::Bool(y) if x == y),
+        Component::Text(x) => matches!(b, Component::Text(y) if x == y),
+        Component::Nbt(x) => matches!(b, Component::Nbt(y) if x == y),
+        Component::Ident(x) => matches!(b, Component::Ident(y) if x == y),
+        Component::Lore(x) => matches!(b, Component::Lore(y) if x == y),
+        Component::Enchantments(x) => matches!(b, Component::Enchantments(y) if x == y),
+        Component::AttackRange(x) => matches!(
+            b,
+            Component::AttackRange(y)
+            if x.iter().zip(y.iter()).all(|(p, q)| p.to_bits() == q.to_bits())
+        ),
+        Component::Potion {
+            potion: xp,
+            color: xc,
+            rest: xr,
+        } => matches!(
+            b,
+            Component::Potion {
+                potion: yp,
+                color: yc,
+                rest: yr,
+            } if xp == yp && xc == yc && xr == yr
+        ),
+        Component::Profile(x) => matches!(b, Component::Profile(y) if x == y),
+        Component::CustomModelData {
+            floats: x,
+            flags: xf,
+            strings: xs,
+            colors: xc,
+        } => matches!(
+            b,
+            Component::CustomModelData {
+                floats: y,
+                flags: yf,
+                strings: ys,
+                colors: yc,
+            } if xf == yf
+                && xs == ys
+                && xc == yc
+                && x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|(p, q)| p.to_bits() == q.to_bits())
+        ),
+        Component::TooltipDisplay {
+            hide: xh,
+            hidden: xd,
+        } => matches!(
+            b,
+            Component::TooltipDisplay {
+                hide: yh,
+                hidden: yd,
+            } if xh == yh && xd == yd
+        ),
+        Component::WritableBook {
+            pages: x,
+            filtered: xf,
+        } => matches!(
+            b,
+            Component::WritableBook {
+                pages: y,
+                filtered: yf,
+            } if x == y && xf == yf
+        ),
+        Component::WrittenBook(x) => matches!(b, Component::WrittenBook(y) if x == y),
+        Component::Stacks(x) => matches!(
+            b,
+            Component::Stacks(y)
+            if x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|(p, q)| stacks_equal(p, q, true))
+        ),
+        Component::Fireworks {
+            flight: xf,
+            explosions: xe,
+        } => matches!(
+            b,
+            Component::Fireworks {
+                flight: yf,
+                explosions: ye,
+            } if xf == yf && xe == ye
+        ),
+        Component::FireworkExplosion(x) => {
+            matches!(b, Component::FireworkExplosion(y) if x == y)
+        }
+        Component::LodestoneTracker {
+            target: xt,
+            tracked: xk,
+        } => matches!(
+            b,
+            Component::LodestoneTracker {
+                target: yt,
+                tracked: yk,
+            } if xt == yt && xk == yk
+        ),
+        Component::Trim {
+            material: xm,
+            pattern: xp,
+        } => matches!(
+            b,
+            Component::Trim {
+                material: ym,
+                pattern: yp,
+            } if xm == ym && xp == yp
+        ),
+        Component::TrimDirect {
+            material: xm,
+            pattern: xp,
+        } => matches!(
+            b,
+            Component::TrimDirect {
+                material: ym,
+                pattern: yp,
+            } if xm == ym && xp == yp
+        ),
+        Component::StewEffects(x) => matches!(b, Component::StewEffects(y) if x == y),
+        Component::Instrument(x) => matches!(b, Component::Instrument(y) if x == y),
+        Component::BannerPatterns(x) => matches!(b, Component::BannerPatterns(y) if x == y),
+        Component::PaintingVariant(x) => {
+            matches!(b, Component::PaintingVariant(y) if x == y)
+        }
+        Component::Raw(x) => matches!(b, Component::Raw(y) if x == y),
+    }
+}
+fn clear_wire(stack: &mut Stack) {
+    stack.wire = WirePatch::default();
+    for (_, component) in &mut stack.added {
+        if let Component::Stacks(stacks) = component {
+            for nested in stacks {
+                clear_wire(nested);
+            }
+        }
+    }
+}
 const DYES: &[&str] = &[
     "white",
     "orange",
@@ -101,51 +749,57 @@ const SLOTS: &[&str] = &[
     "any", "mainhand", "offhand", "hand", "feet", "legs", "chest", "head", "armor", "body",
 ];
 const KINDS: &[(&str, i32)] = &[
-    ("custom_data", 0),
-    ("max_stack_size", 1),
-    ("max_damage", 2),
-    ("damage", 3),
-    ("unbreakable", 4),
-    ("custom_name", 6),
-    ("item_name", 9),
-    ("lore", 11),
-    ("enchantments", 13),
-    ("can_place_on", 14),
-    ("can_break", 15),
-    ("attribute_modifiers", 16),
-    ("custom_model_data", 17),
-    ("tooltip_display", 18),
-    ("repair_cost", 19),
-    ("enchantment_glint_override", 21),
-    ("stored_enchantments", 45),
-    ("dyed_color", 47),
-    ("map_id", 48),
-    ("map_decorations", 49),
-    ("charged_projectiles", 51),
-    ("bundle_contents", 52),
-    ("potion_contents", 53),
-    ("suspicious_stew_effects", 55),
-    ("writable_book_content", 56),
-    ("written_book_content", 57),
-    ("trim", 58),
-    ("debug_stick_state", 59),
-    ("entity_data", 60),
-    ("bucket_entity_data", 61),
-    ("block_entity_data", 62),
-    ("instrument", 63),
-    ("recipes", 68),
-    ("lodestone_tracker", 69),
-    ("firework_explosion", 70),
-    ("fireworks", 71),
-    ("profile", 72),
-    ("banner_patterns", 74),
-    ("base_color", 75),
-    ("pot_decorations", 76),
-    ("container", 77),
-    ("block_state", 78),
-    ("bees", 79),
-    ("lock", 81),
-    ("container_loot", 82),
+    ("custom_data", component::CUSTOM_DATA),
+    ("max_stack_size", component::MAX_STACK_SIZE),
+    ("max_damage", component::MAX_DAMAGE),
+    ("damage", component::DAMAGE),
+    ("unbreakable", component::UNBREAKABLE),
+    ("custom_name", component::CUSTOM_NAME),
+    ("item_name", component::ITEM_NAME),
+    ("lore", component::LORE),
+    ("enchantments", component::ENCHANTMENTS),
+    ("can_place_on", component::CAN_PLACE_ON),
+    ("can_break", component::CAN_BREAK),
+    ("attribute_modifiers", component::ATTRIBUTE_MODIFIERS),
+    ("custom_model_data", component::CUSTOM_MODEL_DATA),
+    ("tooltip_display", component::TOOLTIP_DISPLAY),
+    ("repair_cost", component::REPAIR_COST),
+    (
+        "enchantment_glint_override",
+        component::ENCHANTMENT_GLINT_OVERRIDE,
+    ),
+    ("stored_enchantments", component::STORED_ENCHANTMENTS),
+    ("dyed_color", component::DYED_COLOR),
+    ("map_id", component::MAP_ID),
+    ("map_decorations", component::MAP_DECORATIONS),
+    ("charged_projectiles", component::CHARGED_PROJECTILES),
+    ("bundle_contents", component::BUNDLE_CONTENTS),
+    ("potion_contents", component::POTION_CONTENTS),
+    (
+        "suspicious_stew_effects",
+        component::SUSPICIOUS_STEW_EFFECTS,
+    ),
+    ("writable_book_content", component::WRITABLE_BOOK_CONTENT),
+    ("written_book_content", component::WRITTEN_BOOK_CONTENT),
+    ("trim", component::TRIM),
+    ("debug_stick_state", component::DEBUG_STICK_STATE),
+    ("entity_data", component::ENTITY_DATA),
+    ("bucket_entity_data", component::BUCKET_ENTITY_DATA),
+    ("block_entity_data", component::BLOCK_ENTITY_DATA),
+    ("instrument", component::INSTRUMENT),
+    ("recipes", component::RECIPES),
+    ("lodestone_tracker", component::LODESTONE_TRACKER),
+    ("firework_explosion", component::FIREWORK_EXPLOSION),
+    ("fireworks", component::FIREWORKS),
+    ("profile", component::PROFILE),
+    ("banner_patterns", component::BANNER_PATTERNS),
+    ("base_color", component::BASE_COLOR),
+    ("pot_decorations", component::POT_DECORATIONS),
+    ("container", component::CONTAINER),
+    ("block_state", component::BLOCK_STATE),
+    ("bees", component::BEES),
+    ("lock", component::LOCK),
+    ("container_loot", component::CONTAINER_LOOT),
 ];
 pub(super) fn reading() -> bool {
     matches!(ids::active(),Some((ids,ids::Way::Up)) if ids.quirks.legacy_item_nbt)
@@ -253,12 +907,16 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
             continue;
         };
         let value = match kind {
-            0 => Component::Nbt(value.clone()),
-            1..=3 | 19 | 48 => Component::Int(number(Some(value), 0)),
-            4 => Component::Unit,
-            6 | 9 => Component::Text(text_component(value)),
-            11 => Component::Lore(list(Some(value)).iter().map(text_component).collect()),
-            13 | 45 => {
+            component::CUSTOM_DATA => Component::Nbt(value.clone()),
+            component::MAX_STACK_SIZE..=component::DAMAGE
+            | component::REPAIR_COST
+            | component::MAP_ID => Component::Int(number(Some(value), 0)),
+            component::UNBREAKABLE => Component::Unit,
+            component::CUSTOM_NAME | component::ITEM_NAME => Component::Text(text_component(value)),
+            component::LORE => {
+                Component::Lore(list(Some(value)).iter().map(text_component).collect())
+            }
+            component::ENCHANTMENTS | component::STORED_ENCHANTMENTS => {
                 let levels = value.get("levels").unwrap_or(value);
                 let mut out = Vec::new();
                 if let Tag::Compound(levels) = levels {
@@ -273,9 +931,9 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                 }
                 Component::Enchantments(out)
             }
-            14 | 15 => predicates(value)?,
-            16 => attributes(value)?,
-            17 => Component::CustomModelData {
+            component::CAN_PLACE_ON | component::CAN_BREAK => predicates(value)?,
+            component::ATTRIBUTE_MODIFIERS => attributes(value)?,
+            component::CUSTOM_MODEL_DATA => Component::CustomModelData {
                 floats: list(value.get("floats"))
                     .iter()
                     .map(|v| d::as_number(v).map_or(0.0, |v| v.float_value()))
@@ -290,16 +948,18 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                     .collect(),
                 colors: int_array(value.get("colors")),
             },
-            18 => Component::TooltipDisplay {
+            component::TOOLTIP_DISPLAY => Component::TooltipDisplay {
                 hide: d::as_bool(value.get("hide_tooltip"), false),
                 hidden: list(value.get("hidden_components"))
                     .iter()
                     .filter_map(|v| component_id(&text(Some(v))?))
                     .collect(),
             },
-            21 => Component::Bool(d::as_bool(Some(value), false)),
-            47 => Component::Int(number(Some(value), 0)),
-            49 => {
+            component::ENCHANTMENT_GLINT_OVERRIDE => {
+                Component::Bool(d::as_bool(Some(value), false))
+            }
+            component::DYED_COLOR => Component::Int(number(Some(value), 0)),
+            component::MAP_DECORATIONS => {
                 let mut value = value.clone();
                 if let Tag::Compound(entries) = &mut value {
                     for entry in entries.values_mut() {
@@ -310,15 +970,19 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                 }
                 raw_nbt(&value)
             }
-            59 | 61 | 68 | 81 | 82 => raw_nbt(value),
-            51 | 52 => Component::Stacks(
+            component::DEBUG_STICK_STATE
+            | component::BUCKET_ENTITY_DATA
+            | component::RECIPES
+            | component::LOCK
+            | component::CONTAINER_LOOT => raw_nbt(value),
+            component::CHARGED_PROJECTILES | component::BUNDLE_CONTENTS => Component::Stacks(
                 list(Some(value))
                     .iter()
                     .map(|v| from_tag(v, None))
                     .collect::<Result<_>>()?,
             ),
-            53 => potion(value)?,
-            55 => Component::StewEffects(
+            component::POTION_CONTENTS => potion(value)?,
+            component::SUSPICIOUS_STEW_EFFECTS => Component::StewEffects(
                 list(Some(value))
                     .iter()
                     .map(|v| {
@@ -329,7 +993,7 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                     })
                     .collect::<Result<_>>()?,
             ),
-            56 => {
+            component::WRITABLE_BOOK_CONTENT => {
                 let pages = list(value.get("pages"));
                 let filtered = pages.iter().any(|p| p.get("filtered").is_some());
                 Component::WritableBook {
@@ -344,7 +1008,7 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                     },
                 }
             }
-            57 => {
+            component::WRITTEN_BOOK_CONTENT => {
                 let title = value.get("title").unwrap_or(&Tag::End);
                 let pages = list(value.get("pages"));
                 let filtered = pages.iter().any(|p| p.get("filtered").is_some());
@@ -368,14 +1032,16 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                     },
                 })
             }
-            58 => Component::Trim {
+            component::TRIM => Component::Trim {
                 material: id_tag("minecraft:trim_material", value.get("material"))?,
                 pattern: id_tag("minecraft:trim_pattern", value.get("pattern"))?,
             },
-            60 => typed_data(value, "minecraft:entity_type")?,
-            62 => typed_data(value, "minecraft:block_entity_type")?,
-            63 => Component::Instrument(id_tag("minecraft:instrument", Some(value))?),
-            69 => {
+            component::ENTITY_DATA => typed_data(value, "minecraft:entity_type")?,
+            component::BLOCK_ENTITY_DATA => typed_data(value, "minecraft:block_entity_type")?,
+            component::INSTRUMENT => {
+                Component::Instrument(id_tag("minecraft:instrument", Some(value))?)
+            }
+            component::LODESTONE_TRACKER => {
                 let target = if let Some(target) = value.get("target") {
                     let coords = int_array(target.get("pos"));
                     if coords.len() == 3 {
@@ -395,16 +1061,16 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                     tracked: d::as_bool(value.get("tracked"), true),
                 }
             }
-            70 => Component::FireworkExplosion(explosion(value)),
-            71 => Component::Fireworks {
+            component::FIREWORK_EXPLOSION => Component::FireworkExplosion(explosion(value)),
+            component::FIREWORKS => Component::Fireworks {
                 flight: number(value.get("flight_duration"), 0),
                 explosions: list(value.get("explosions"))
                     .iter()
                     .map(explosion)
                     .collect(),
             },
-            72 => Component::Profile(profile(value)),
-            74 => Component::BannerPatterns(
+            component::PROFILE => Component::Profile(profile(value)),
+            component::BANNER_PATTERNS => Component::BannerPatterns(
                 list(Some(value))
                     .iter()
                     .map(|v| {
@@ -415,10 +1081,10 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                     })
                     .collect::<Result<_>>()?,
             ),
-            75 => Component::Int(dye(Some(value))),
-            76 => decorations(value)?,
-            77 => container(value)?,
-            78 => {
+            component::BASE_COLOR => Component::Int(dye(Some(value))),
+            component::POT_DECORATIONS => decorations(value)?,
+            component::CONTAINER => container(value)?,
+            component::BLOCK_STATE => {
                 let mut w = Writer::new();
                 let Tag::Compound(map) = value else {
                     return Err(Error::new("block state is not a map"));
@@ -430,7 +1096,7 @@ fn from_tag(saved: &Tag, known: Option<(i32, i32)>) -> Result<Stack> {
                 }
                 Component::Raw(w.data)
             }
-            79 => bees(value)?,
+            component::BEES => bees(value)?,
             _ => continue,
         };
         stack.added.push((kind, value));
@@ -615,7 +1281,7 @@ fn predicates(value: &Tag) -> Result<Component> {
         if let Some(nbt) = nbt {
             let parsed;
             let nbt = if let Some(snbt) = text(Some(nbt)) {
-                let (value, used) = horizon_world::nbt::parse_snbt(&snbt).map_err(Error::new)?;
+                let (value, used) = horizon_core::nbt::parse_snbt(&snbt).map_err(Error::new)?;
                 if used != snbt.len() {
                     return Err(Error::new("trailing predicate SNBT"));
                 }
@@ -737,9 +1403,12 @@ fn json_text(value: &Tag) -> Tag {
             _ => {}
         }
     }
-    let mut json = datafix::json::from_nbt(value);
+    // The legacy JSON spelling of the events, as everything else written here.
+    let mut value = value.clone();
+    crate::adapter::client_session::text_down::component_down(&mut value);
+    let mut json = datafix::json::from_nbt(&value);
     fix(&mut json);
-    Tag::String(horizon_world::nbt::JavaString(
+    Tag::String(horizon_core::nbt::JavaString(
         datafix::json::to_stable_string(&json),
     ))
 }
@@ -769,19 +1438,28 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
     let mut hide = 0;
     for (kind, value) in &stack.added {
         match (*kind, value) {
-            (3, Component::Int(value)) => d::set(&mut tag, "Damage", Tag::Int(*value)),
-            (19, Component::Int(value)) => d::set(&mut tag, "RepairCost", Tag::Int(*value)),
-            (4, Component::Unit) => d::set(&mut tag, "Unbreakable", Tag::Byte(1)),
-            (6 | 9, Component::Text(value)) => {
+            (component::DAMAGE, Component::Int(value)) => {
+                d::set(&mut tag, "Damage", Tag::Int(*value))
+            }
+            (component::REPAIR_COST, Component::Int(value)) => {
+                d::set(&mut tag, "RepairCost", Tag::Int(*value))
+            }
+            (component::UNBREAKABLE, Component::Unit) => {
+                d::set(&mut tag, "Unbreakable", Tag::Byte(1))
+            }
+            (component::CUSTOM_NAME | component::ITEM_NAME, Component::Text(value)) => {
                 set_sub(&mut tag, "display", "Name", json_text(value))
             }
-            (11, Component::Lore(values)) => set_sub(
+            (component::LORE, Component::Lore(values)) => set_sub(
                 &mut tag,
                 "display",
                 "Lore",
                 Tag::List(values.iter().map(json_text).collect()),
             ),
-            (13 | 45, Component::Enchantments(values)) => {
+            (
+                component::ENCHANTMENTS | component::STORED_ENCHANTMENTS,
+                Component::Enchantments(values),
+            ) => {
                 let values = values
                     .iter()
                     .map(|(id, level)| {
@@ -796,7 +1474,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     .collect::<Result<Vec<_>>>()?;
                 d::set(
                     &mut tag,
-                    if *kind == 13 {
+                    if *kind == component::ENCHANTMENTS {
                         "Enchantments"
                     } else {
                         "StoredEnchantments"
@@ -804,53 +1482,58 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     Tag::List(values),
                 );
             }
-            (17, Component::CustomModelData { floats, .. }) => {
+            (component::CUSTOM_MODEL_DATA, Component::CustomModelData { floats, .. }) => {
                 if let Some(value) = floats.first() {
                     d::set(&mut tag, "CustomModelData", Tag::Int(*value as i32));
                 }
             }
-            (18, Component::TooltipDisplay { hide: all, hidden }) => {
+            (component::TOOLTIP_DISPLAY, Component::TooltipDisplay { hide: all, hidden }) => {
                 if *all {
                     hide |= 255;
                 }
                 for kind in hidden {
-                    hide |= match kind {
-                        13 => 1,
-                        16 => 2,
-                        4 => 4,
-                        15 => 8,
-                        14 => 16,
-                        45 => 32,
-                        47 => 64,
-                        58 => 128,
-                        k if v1_21_4::ADDITIONAL.contains(k) => 32,
+                    hide |= match *kind {
+                        component::ENCHANTMENTS => 1,
+                        component::ATTRIBUTE_MODIFIERS => 2,
+                        component::UNBREAKABLE => 4,
+                        component::CAN_BREAK => 8,
+                        component::CAN_PLACE_ON => 16,
+                        component::STORED_ENCHANTMENTS => 32,
+                        component::DYED_COLOR => 64,
+                        component::TRIM => 128,
+                        k if v1_21_4::ADDITIONAL.contains(&k) => 32,
                         _ => 0,
                     };
                 }
             }
-            (21, Component::Bool(true)) => {
+            (component::ENCHANTMENT_GLINT_OVERRIDE, Component::Bool(true)) => {
                 if stack.component(component::ENCHANTMENTS).is_none() {
                     d::set(&mut tag, "Enchantments", Tag::List(Vec::new()));
                 }
             }
-            (47, Component::Int(value)) => set_sub(&mut tag, "display", "color", Tag::Int(*value)),
-            (48, Component::Int(value)) => d::set(&mut tag, "map", Tag::Int(*value)),
-            (51 | 52, Component::Stacks(values)) => {
+            (component::DYED_COLOR, Component::Int(value)) => {
+                set_sub(&mut tag, "display", "color", Tag::Int(*value))
+            }
+            (component::MAP_ID, Component::Int(value)) => d::set(&mut tag, "map", Tag::Int(*value)),
+            (
+                component::CHARGED_PROJECTILES | component::BUNDLE_CONTENTS,
+                Component::Stacks(values),
+            ) => {
                 d::set(
                     &mut tag,
-                    if *kind == 51 {
+                    if *kind == component::CHARGED_PROJECTILES {
                         "ChargedProjectiles"
                     } else {
                         "Items"
                     },
                     Tag::List(values.iter().map(legacy_saved).collect::<Result<_>>()?),
                 );
-                if *kind == 51 {
+                if *kind == component::CHARGED_PROJECTILES {
                     d::set(&mut tag, "Charged", Tag::Byte(i8::from(!values.is_empty())));
                 }
             }
             (
-                53,
+                component::POTION_CONTENTS,
                 Component::Potion {
                     potion,
                     color,
@@ -881,7 +1564,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     } // New custom potion names have no old field.
                 }
             }
-            (55, Component::StewEffects(values)) => d::set(
+            (component::SUSPICIOUS_STEW_EFFECTS, Component::StewEffects(values)) => d::set(
                 &mut tag,
                 "effects",
                 Tag::List(
@@ -899,7 +1582,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                         .collect::<Result<_>>()?,
                 ),
             ),
-            (56, Component::WritableBook { pages, filtered }) => {
+            (component::WRITABLE_BOOK_CONTENT, Component::WritableBook { pages, filtered }) => {
                 d::set(
                     &mut tag,
                     "pages",
@@ -915,7 +1598,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     d::set(&mut tag, "filtered_pages", filtered_pages);
                 }
             }
-            (57, Component::WrittenBook(book)) => {
+            (component::WRITTEN_BOOK_CONTENT, Component::WrittenBook(book)) => {
                 d::set(&mut tag, "title", d::string(&book.title));
                 d::set(&mut tag, "author", d::string(&book.author));
                 d::set(&mut tag, "generation", Tag::Int(book.generation));
@@ -938,7 +1621,7 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     d::set(&mut tag, "filtered_pages", filtered_pages);
                 }
             }
-            (58, Component::Trim { material, pattern }) => d::set(
+            (component::TRIM, Component::Trim { material, pattern }) => d::set(
                 &mut tag,
                 "Trim",
                 Tag::compound([
@@ -952,12 +1635,12 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     ),
                 ]),
             ),
-            (63, Component::Instrument(id)) => d::set(
+            (component::INSTRUMENT, Component::Instrument(id)) => d::set(
                 &mut tag,
                 "instrument",
                 d::string(&registry_name("minecraft:instrument", *id)?),
             ),
-            (69, Component::LodestoneTracker { target, tracked }) => {
+            (component::LODESTONE_TRACKER, Component::LodestoneTracker { target, tracked }) => {
                 if let Some((dimension, [x, y, z])) = target {
                     d::set(&mut tag, "LodestoneDimension", d::string(dimension));
                     d::set(
@@ -972,16 +1655,16 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                 }
                 d::set(&mut tag, "LodestoneTracked", Tag::Byte(i8::from(*tracked)));
             }
-            (70, Component::FireworkExplosion(value)) => {
+            (component::FIREWORK_EXPLOSION, Component::FireworkExplosion(value)) => {
                 d::set(&mut tag, "Explosion", legacy_explosion(value))
             }
-            (71, Component::Fireworks { flight, .. }) => {
+            (component::FIREWORKS, Component::Fireworks { flight, .. }) => {
                 set_sub(&mut tag, "Fireworks", "Flight", Tag::Byte(*flight as i8))
             }
-            (72, Component::Profile(profile)) => {
+            (component::PROFILE, Component::Profile(profile)) => {
                 d::set(&mut tag, "SkullOwner", legacy_profile(profile))
             }
-            (74, Component::BannerPatterns(layers)) => {
+            (component::BANNER_PATTERNS, Component::BannerPatterns(layers)) => {
                 let layers = layers
                     .iter()
                     .map(|(id, color)| {
@@ -999,13 +1682,13 @@ fn legacy_tag(stack: &Stack) -> Result<Tag> {
                     .collect::<Result<Vec<_>>>()?;
                 set_sub(&mut tag, "BlockEntityTag", "Patterns", Tag::List(layers));
             }
-            (75, Component::Int(color)) => {
+            (component::BASE_COLOR, Component::Int(color)) => {
                 set_sub(&mut tag, "BlockEntityTag", "Base", Tag::Int(*color))
             }
             (kind, Component::Raw(bytes)) => legacy_raw(&mut tag, kind, bytes)?,
             _ => {}
         }
-        if let (71, Component::Fireworks { explosions, .. }) = (*kind, value)
+        if let (component::FIREWORKS, Component::Fireworks { explosions, .. }) = (*kind, value)
             && !explosions.is_empty()
         {
             set_sub(
@@ -1116,7 +1799,7 @@ fn bees(value: &Tag) -> Result<Component> {
 fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
     let mut r = Reader::new(bytes);
     match kind {
-        49 => {
+        component::MAP_DECORATIONS => {
             const ICONS: &[&str] = &[
                 "player",
                 "frame",
@@ -1183,9 +1866,9 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             d::set(tag, "Decorations", Tag::List(entries));
         }
-        14 | 15 => d::set(
+        component::CAN_PLACE_ON | component::CAN_BREAK => d::set(
             tag,
-            if kind == 14 {
+            if kind == component::CAN_PLACE_ON {
                 "CanPlaceOn"
             } else {
                 "CanDestroy"
@@ -1197,13 +1880,13 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
                     .collect(),
             ),
         ),
-        16 => d::set(
+        component::ATTRIBUTE_MODIFIERS => d::set(
             tag,
             "AttributeModifiers",
             Tag::List(legacy_attributes(&mut r)?),
         ),
-        59 => d::set(tag, "DebugProperty", r.nbt()?),
-        60 | 62 => {
+        component::DEBUG_STICK_STATE => d::set(tag, "DebugProperty", r.nbt()?),
+        component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => {
             let id = r.varint()?;
             let mut data = r.nbt()?;
             if let Some(name) = data.get("CustomName").cloned() {
@@ -1213,7 +1896,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
                 &mut data,
                 "id",
                 d::string(&registry_name(
-                    if kind == 60 {
+                    if kind == component::ENTITY_DATA {
                         "minecraft:entity_type"
                     } else {
                         "minecraft:block_entity_type"
@@ -1223,7 +1906,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             );
             d::set(
                 tag,
-                if kind == 60 {
+                if kind == component::ENTITY_DATA {
                     "EntityTag"
                 } else {
                     "BlockEntityTag"
@@ -1231,15 +1914,15 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
                 data,
             );
         }
-        61 => {
+        component::BUCKET_ENTITY_DATA => {
             if let Tag::Compound(data) = r.nbt()? {
                 for (key, value) in data {
                     d::set(tag, &key.to_string_lossy(), value);
                 }
             }
         }
-        68 => d::set(tag, "Recipes", r.nbt()?),
-        76 => {
+        component::RECIPES => d::set(tag, "Recipes", r.nbt()?),
+        component::POT_DECORATIONS => {
             let mut sherds = Vec::new();
             for _ in 0..4 {
                 sherds.push(if r.bool()? {
@@ -1253,7 +1936,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             set_sub(tag, "BlockEntityTag", "sherds", Tag::List(sherds));
         }
-        77 => {
+        component::CONTAINER => {
             let mut items = Vec::new();
             for slot in 0..r.count(256)? {
                 if r.bool()? {
@@ -1264,7 +1947,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             set_sub(tag, "BlockEntityTag", "Items", Tag::List(items));
         }
-        78 => {
+        component::BLOCK_STATE => {
             let mut state = d::empty_map();
             for _ in 0..r.count(65536)? {
                 let key = r.string(32767)?;
@@ -1272,7 +1955,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             d::set(tag, "BlockStateTag", state);
         }
-        79 => {
+        component::BEES => {
             let mut bees = Vec::new();
             for _ in 0..r.count(65536)? {
                 let id = r.varint()?;
@@ -1293,7 +1976,7 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
             }
             set_sub(tag, "BlockEntityTag", "Bees", Tag::List(bees));
         }
-        81 => {
+        component::LOCK => {
             let value = r.nbt()?;
             if let Some(Tag::String(value)) = value
                 .get("components")
@@ -1304,11 +1987,11 @@ fn legacy_raw(tag: &mut Tag, kind: i32, bytes: &[u8]) -> Result<()> {
                     tag,
                     "BlockEntityTag",
                     "Lock",
-                    Tag::String(horizon_world::nbt::JavaString(name)),
+                    Tag::String(horizon_core::nbt::JavaString(name)),
                 );
             }
         }
-        82 => {
+        component::CONTAINER_LOOT => {
             let value = r.nbt()?;
             if let Some(table) = value.get("loot_table") {
                 set_sub(tag, "BlockEntityTag", "LootTable", table.clone());
@@ -1461,871 +2144,4 @@ fn banner_code(name: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn original_nbt_cache_preserves_json_and_opaque_entity_fields_and_rejects_collisions() {
-        let mut stack = Stack::new(1, 64);
-        stack.added.push((
-            component::CUSTOM_NAME,
-            Component::Text(Tag::compound([("text", d::string("Fixture"))])),
-        ));
-        let first = Tag::compound([
-            (
-                "display",
-                Tag::compound([("Name", d::string("{ \"text\" : \"Fixture\" }"))]),
-            ),
-            (
-                "EntityTag",
-                Tag::compound([("HorizonFixture", Tag::Int(42))]),
-            ),
-        ]);
-        let mut cache = Cache::default();
-        cache.remember(&stack, first.clone());
-        stack.count = 1;
-        stack.added.reverse();
-        assert_eq!(cache.original(&stack), Some(first.clone()));
-        stack.added.push((component::DAMAGE, Component::Int(7)));
-        assert_eq!(cache.original(&stack), None);
-        stack.added.pop();
-        let second = Tag::compound([(
-            "display",
-            Tag::compound([("Name", d::string("{\"text\":\"Fixture\"}"))]),
-        )]);
-        cache.remember(&stack, second);
-        assert_eq!(cache.original(&stack), None); // Two old tags share one semantic key.
-        cache.remember(&stack, first);
-        assert_eq!(cache.original(&stack), None); // An ambiguous key stays ambiguous.
-    }
-
-    #[test]
-    fn original_nbt_cache_obeys_entry_size_total_size_and_fifo_bounds() {
-        let mut cache = Cache::default();
-        for item in 0..=CACHE_ENTRIES {
-            cache.remember(&Stack::new(item as i32, 1), Tag::End);
-        }
-        assert_eq!(cache.entries.len(), CACHE_ENTRIES);
-        assert_eq!(cache.original(&Stack::new(0, 1)), None);
-        assert_eq!(
-            cache.original(&Stack::new(CACHE_ENTRIES as i32, 1)),
-            Some(Tag::End)
-        );
-        let mut cache = Cache::default();
-        let oversized = Tag::compound([("data", Tag::ByteArray(vec![0; CACHE_ENTRY_BYTES]))]);
-        cache.remember(&Stack::new(1, 1), oversized);
-        assert!(cache.entries.is_empty());
-        let large = Tag::compound([("data", Tag::ByteArray(vec![0; 200 * 1024]))]);
-        for item in 0..64 {
-            cache.remember(&Stack::new(item, 1), large.clone());
-        }
-        assert!(cache.bytes <= CACHE_BYTES);
-        assert!(cache.entries.len() < 64);
-        assert_eq!(cache.original(&Stack::new(0, 1)), None);
-        assert_eq!(cache.original(&Stack::new(63, 1)), Some(large));
-    }
-    fn bytes(hex: &str) -> Vec<u8> {
-        (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-            .collect()
-    }
-    fn context() -> ids::LegacyRegistries {
-        let mut out = ids::LegacyRegistries::new();
-        type Entry = (i32, &'static str, &'static str);
-        let registries: &[(&str, &[Entry])] = &[
-            (
-                "minecraft:item",
-                &[
-                    (1, "minecraft:stone", "minecraft:stone"),
-                    (163, "minecraft:oak_log", "minecraft:oak_log"),
-                    (392, "minecraft:decorated_pot", "minecraft:decorated_pot"),
-                    (404, "minecraft:chest", "minecraft:chest"),
-                    (656, "minecraft:shulker_box", "minecraft:shulker_box"),
-                    (1009, "minecraft:arrow", "minecraft:arrow"),
-                    (1012, "minecraft:diamond", "minecraft:diamond"),
-                    (1050, "minecraft:diamond_sword", "minecraft:diamond_sword"),
-                    (
-                        1052,
-                        "minecraft:diamond_pickaxe",
-                        "minecraft:diamond_pickaxe",
-                    ),
-                    (1060, "minecraft:stick", "minecraft:stick"),
-                    (
-                        1069,
-                        "minecraft:leather_chestplate",
-                        "minecraft:leather_chestplate",
-                    ),
-                    (
-                        1085,
-                        "minecraft:diamond_chestplate",
-                        "minecraft:diamond_chestplate",
-                    ),
-                    (1142, "minecraft:brick", "minecraft:brick"),
-                    (1151, "minecraft:compass", "minecraft:compass"),
-                    (1153, "minecraft:bundle", "minecraft:bundle"),
-                    (1238, "minecraft:filled_map", "minecraft:filled_map"),
-                    (1271, "minecraft:potion", "minecraft:potion"),
-                    (1282, "minecraft:pig_spawn_egg", "minecraft:pig_spawn_egg"),
-                    (1371, "minecraft:writable_book", "minecraft:writable_book"),
-                    (1372, "minecraft:written_book", "minecraft:written_book"),
-                    (1386, "minecraft:player_head", "minecraft:player_head"),
-                    (
-                        1393,
-                        "minecraft:firework_rocket",
-                        "minecraft:firework_rocket",
-                    ),
-                    (1394, "minecraft:firework_star", "minecraft:firework_star"),
-                    (1395, "minecraft:enchanted_book", "minecraft:enchanted_book"),
-                    (1417, "minecraft:white_banner", "minecraft:white_banner"),
-                    (1491, "minecraft:crossbow", "minecraft:crossbow"),
-                    (
-                        1492,
-                        "minecraft:suspicious_stew",
-                        "minecraft:suspicious_stew",
-                    ),
-                    (1504, "minecraft:goat_horn", "minecraft:goat_horn"),
-                    (1532, "minecraft:beehive", "minecraft:beehive"),
-                    (
-                        1598,
-                        "minecraft:angler_pottery_sherd",
-                        "minecraft:angler_pottery_sherd",
-                    ),
-                ],
-            ),
-            (
-                "minecraft:block",
-                &[
-                    (1, "minecraft:stone", "minecraft:stone"),
-                    (51, "minecraft:oak_log", "minecraft:oak_log"),
-                    (245, "minecraft:chest", "minecraft:chest"),
-                    (512, "minecraft:player_head", "minecraft:player_head"),
-                    (617, "minecraft:white_banner", "minecraft:white_banner"),
-                    (735, "minecraft:shulker_box", "minecraft:shulker_box"),
-                    (1002, "minecraft:beehive", "minecraft:beehive"),
-                    (1273, "minecraft:decorated_pot", "minecraft:decorated_pot"),
-                ],
-            ),
-            (
-                "minecraft:attribute",
-                &[(
-                    3,
-                    "minecraft:generic.attack_damage",
-                    "minecraft:attack_damage",
-                )],
-            ),
-            (
-                "minecraft:entity_type",
-                &[
-                    (6, "minecraft:arrow", "minecraft:arrow"),
-                    (11, "minecraft:bee", "minecraft:bee"),
-                    (54, "minecraft:firework_rocket", "minecraft:firework_rocket"),
-                    (101, "minecraft:pig", "minecraft:pig"),
-                ],
-            ),
-            (
-                "minecraft:block_entity_type",
-                &[
-                    (1, "minecraft:chest", "minecraft:chest"),
-                    (24, "minecraft:shulker_box", "minecraft:shulker_box"),
-                    (33, "minecraft:beehive", "minecraft:beehive"),
-                    (41, "minecraft:decorated_pot", "minecraft:decorated_pot"),
-                ],
-            ),
-            (
-                "minecraft:potion",
-                &[
-                    (25, "minecraft:strong_healing", "minecraft:strong_healing"),
-                    (28, "minecraft:poison", "minecraft:poison"),
-                ],
-            ),
-            (
-                "minecraft:mob_effect",
-                &[
-                    (0, "minecraft:speed", "minecraft:speed"),
-                    (18, "minecraft:poison", "minecraft:poison"),
-                ],
-            ),
-            (
-                "minecraft:trim_pattern",
-                &[(1, "minecraft:coast", "minecraft:coast")],
-            ),
-            (
-                "minecraft:enchantment",
-                &[
-                    (23, "minecraft:mending", "minecraft:mending"),
-                    (33, "minecraft:sharpness", "minecraft:sharpness"),
-                ],
-            ),
-            (
-                "minecraft:banner_pattern",
-                &[
-                    (31, "minecraft:stripe_bottom", "minecraft:stripe_bottom"),
-                    (38, "minecraft:stripe_top", "minecraft:stripe_top"),
-                ],
-            ),
-            (
-                "minecraft:instrument",
-                &[(
-                    4,
-                    "minecraft:ponder_goat_horn",
-                    "minecraft:ponder_goat_horn",
-                )],
-            ),
-            (
-                "minecraft:trim_material",
-                &[
-                    (2, "minecraft:diamond", "minecraft:diamond"),
-                    (4, "minecraft:gold", "minecraft:gold"),
-                ],
-            ),
-        ];
-        for &(registry, values) in registries {
-            let mut table = crate::registry::Ids::default();
-            for &(id, old, current) in values {
-                table
-                    .names
-                    .resize(table.names.len().max(id as usize + 1), String::new());
-                table.names[id as usize] = old.into();
-                table.ids.insert(old.into(), id);
-                table.ids.insert(current.into(), id);
-            }
-            out.insert(registry.into(), table);
-        }
-        out
-    }
-    fn context_764() -> ids::LegacyRegistries {
-        let mut out = context();
-        for (registry, id, old, current) in [
-            (
-                "minecraft:item",
-                238,
-                "minecraft:grass",
-                "minecraft:short_grass",
-            ),
-            (
-                "minecraft:block",
-                140,
-                "minecraft:grass",
-                "minecraft:short_grass",
-            ),
-            (
-                "minecraft:item",
-                1444,
-                "minecraft:tipped_arrow",
-                "minecraft:tipped_arrow",
-            ),
-            (
-                "minecraft:entity_type",
-                136,
-                "minecraft:tnt",
-                "minecraft:tnt",
-            ),
-        ] {
-            let table = out.get_mut(registry).unwrap();
-            table
-                .names
-                .resize(table.names.len().max(id as usize + 1), String::new());
-            table.names[id as usize] = old.into();
-            table.ids.insert(old.into(), id);
-            table.ids.insert(current.into(), id);
-        }
-        out
-    }
-    fn normalized(mut stack: Option<Stack>) -> Option<Stack> {
-        fn normalize(stack: &mut Stack) {
-            stack.added.sort_by_key(|(kind, _)| *kind);
-            stack.removed.sort_unstable();
-            stack.wire = WirePatch::default();
-            for (kind, value) in &mut stack.added {
-                match value {
-                    Component::Stacks(stacks) => stacks.iter_mut().for_each(normalize),
-                    Component::Enchantments(levels) => levels.sort_unstable(),
-                    Component::TooltipDisplay { hidden, .. } => hidden.sort_unstable(),
-                    Component::Raw(data)
-                        if matches!(
-                            *kind,
-                            49 | 59 | 60 | 61 | 62 | 68 | 76 | 77 | 79 | 81 | 82
-                        ) =>
-                    {
-                        let mut r = Reader::new(data);
-                        let mut w = Writer::new();
-                        match *kind {
-                            60 | 62 => {
-                                w.varint(r.varint().unwrap());
-                                w.nbt(&r.nbt().unwrap());
-                            }
-                            76 | 77 => {
-                                let n = if *kind == 76 {
-                                    4
-                                } else {
-                                    let n = r.varint().unwrap();
-                                    w.varint(n);
-                                    n
-                                };
-                                for _ in 0..n {
-                                    let present = r.bool().unwrap();
-                                    w.bool(present);
-                                    if present {
-                                        let mut item = Template::read(&mut r).unwrap();
-                                        normalize(&mut item);
-                                        Template::write(&item, &mut w);
-                                    }
-                                }
-                            }
-                            79 => {
-                                let n = r.varint().unwrap();
-                                w.varint(n);
-                                for _ in 0..n {
-                                    w.varint(r.varint().unwrap());
-                                    w.nbt(&r.nbt().unwrap());
-                                    w.varint(r.varint().unwrap());
-                                    w.varint(r.varint().unwrap());
-                                }
-                            }
-                            _ => w.nbt(&r.nbt().unwrap()),
-                        }
-                        assert_eq!(r.remaining(), 0);
-                        *data = w.data;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Some(stack) = &mut stack {
-            normalize(stack);
-        }
-        stack
-    }
-    fn legacy_parts(data: &[u8]) -> Option<(i32, i8, Tag)> {
-        let mut r = Reader::new(data);
-        let result = if r.bool().unwrap() {
-            Some((r.varint().unwrap(), r.i8().unwrap(), r.nbt().unwrap()))
-        } else {
-            None
-        };
-        assert_eq!(r.remaining(), 0);
-        result
-    }
-    #[test]
-    fn legacy_count_boundaries_consume_nbt_and_unmapped_items_encode_empty() {
-        use crate::adapter::{ServerVersion, ids::Way};
-        for count in [0, 255] {
-            let data = [1, 1, count, 0, 42];
-            let mut r = Reader::new(&data);
-            let _up = ids::renumbering(ServerVersion::V1_20_3.ids().unwrap(), Way::Up);
-            assert_eq!(Slot::read(&mut r).unwrap(), None);
-            assert_eq!(r.varint().unwrap(), 42);
-            assert_eq!(r.remaining(), 0);
-        }
-        for stack in [Stack::new(i32::MAX, 1), Stack::new(1, 128)] {
-            let mut w = Writer::new();
-            let _down = ids::renumbering(ServerVersion::V1_20_3.ids().unwrap(), Way::Down);
-            Slot::write(&Some(stack), &mut w);
-            assert_eq!(w.data, [0]);
-        }
-    }
-    #[test]
-    fn modified_stack_reconstructs_nbt_without_reusing_the_original() {
-        use crate::adapter::{ServerVersion, ids::Way};
-        let _registries = ids::legacy_registries(Arc::new(context()));
-        let _cache = ids::legacy_items(Arc::new(std::sync::Mutex::new(Cache::default())));
-        let mut old = Writer::new();
-        old.bool(true);
-        old.varint(1);
-        old.i8(1);
-        old.nbt(&Tag::compound([("HorizonFixture", Tag::Int(42))]));
-        let mut stack = {
-            let _up = ids::renumbering(ServerVersion::V1_20_3.ids().unwrap(), Way::Up);
-            Slot::read(&mut Reader::new(&old.data)).unwrap().unwrap()
-        };
-        stack.added.push((component::DAMAGE, Component::Int(7)));
-        let mut w = Writer::new();
-        {
-            let _down = ids::renumbering(ServerVersion::V1_20_3.ids().unwrap(), Way::Down);
-            Slot::write(&Some(stack), &mut w);
-        }
-        let (_, _, tag) = legacy_parts(&w.data).unwrap();
-        assert_eq!(tag.get("Damage"), Some(&Tag::Int(7)));
-        assert_eq!(tag.get("HorizonFixture"), Some(&Tag::Int(42)));
-    }
-    #[test]
-    fn modified_764_grass_nested_stacks_and_predicates_keep_the_old_names() {
-        use crate::adapter::{ServerVersion, ids::Way};
-        let _registries = ids::legacy_registries(Arc::new(context_764()));
-        let _cache = ids::legacy_items(Arc::new(std::sync::Mutex::new(Cache::default())));
-        let read = |wire: &[u8]| {
-            let _up = ids::renumbering(ServerVersion::V1_20_2.ids().unwrap(), Way::Up);
-            Slot::read(&mut Reader::new(wire)).unwrap().unwrap()
-        };
-        let write = |stack: &Stack| {
-            let _down = ids::renumbering(ServerVersion::V1_20_2.ids().unwrap(), Way::Down);
-            let mut w = Writer::new();
-            Slot::write(&Some(stack.clone()), &mut w);
-            w.data
-        };
-        let mut grass = read(&bytes("01ad010100"));
-        grass.added.push((component::DAMAGE, Component::Int(7)));
-        let wire = write(&grass);
-        let (id, _, tag) = legacy_parts(&wire).unwrap();
-        assert_eq!(id, 173); // The old grass item id, rather than the pinned short_grass id.
-        assert_eq!(tag.get("Damage"), Some(&Tag::Int(7)));
-        assert_eq!(normalized(Some(read(&wire))), normalized(Some(grass)));
-
-        let mut bundle = read(&bytes(
-            "01fa06010a0900054974656d730a000000010800026964000f6d696e6563726166743a6772617373010005436f756e74020000",
-        ));
-        let Component::Stacks(items) =
-            &mut bundle.added.iter_mut().find(|(id, _)| *id == 52).unwrap().1
-        else {
-            panic!("bundle")
-        };
-        items[0].count = 3;
-        let wire = write(&bundle);
-        let (_, _, tag) = legacy_parts(&wire).unwrap();
-        let Tag::List(items) = tag.get("Items").unwrap() else {
-            panic!("items")
-        };
-        assert_eq!(items[0].get("id"), Some(&d::string("minecraft:grass")));
-        assert_eq!(items[0].get("Count"), Some(&Tag::Byte(3)));
-        assert_eq!(normalized(Some(read(&wire))), normalized(Some(bundle)));
-
-        let mut pickaxe = read(&bytes(
-            "019f06010a03000644616d6167650000000009000a43616e506c6163654f6e0800000001000f6d696e6563726166743a677261737309000a43616e44657374726f790800000001000f6d696e6563726166743a677261737300",
-        ));
-        pickaxe.added.push((component::DAMAGE, Component::Int(7)));
-        let wire = write(&pickaxe);
-        let (_, _, tag) = legacy_parts(&wire).unwrap();
-        for field in ["CanDestroy", "CanPlaceOn"] {
-            assert_eq!(
-                tag.get(field),
-                Some(&Tag::List(vec![d::string("minecraft:grass")]))
-            );
-        }
-        assert_eq!(normalized(Some(read(&wire))), normalized(Some(pickaxe)));
-    }
-
-    #[test]
-    fn modified_764_projectile_entity_data_exposes_the_reverse_schema_limit() {
-        use crate::adapter::{ServerVersion, ids::Way};
-        let _registries = ids::legacy_registries(Arc::new(context_764()));
-        let cache = Arc::new(std::sync::Mutex::new(Cache::default()));
-        let _cache = ids::legacy_items(cache.clone());
-        let old = bytes(
-            "0101010a0a0009456e74697479546167080006506f74696f6e00106d696e6563726166743a706f69736f6e0800026964000f6d696e6563726166743a6172726f770000",
-        );
-        let mut stack = {
-            let _up = ids::renumbering(ServerVersion::V1_20_2.ids().unwrap(), Way::Up);
-            Slot::read(&mut Reader::new(&old)).unwrap().unwrap()
-        };
-        assert!(cache.lock().unwrap().original(&stack).is_some());
-        let Component::Raw(data) = &mut stack.added.iter_mut().find(|(id, _)| *id == 60).unwrap().1
-        else {
-            panic!("entity data")
-        };
-        let mut r = Reader::new(data);
-        let kind = r.varint().unwrap();
-        let mut entity = r.nbt().unwrap();
-        d::set(entity.get_mut("item").unwrap(), "count", Tag::Int(2));
-        let mut w = Writer::new();
-        w.varint(kind);
-        w.nbt(&entity);
-        *data = w.data;
-        assert_eq!(cache.lock().unwrap().original(&stack), None);
-        let mut w = Writer::new();
-        {
-            let _down = ids::renumbering(ServerVersion::V1_20_2.ids().unwrap(), Way::Down);
-            Slot::write(&Some(stack), &mut w);
-        }
-        let (_, _, tag) = legacy_parts(&w.data).unwrap();
-        let entity = tag.get("EntityTag").unwrap();
-        assert_eq!(entity.get("id"), Some(&d::string("minecraft:arrow")));
-        assert_eq!(entity.get("item").unwrap().get("count"), Some(&Tag::Int(2)));
-        // Semantic fallback retains the edited raw data, but does not fabricate an old Potion.
-        // 764 reads Potion instead of the modern item field: this is not gameplay parity.
-        assert!(entity.get("Potion").is_none());
-    }
-
-    fn check_legacy_fixture(
-        version: crate::adapter::ServerVersion,
-        label: &str,
-        old: &str,
-        pinned: &str,
-        semantic_downgrade: bool,
-    ) {
-        use crate::adapter::ids::Way;
-        let old = bytes(old);
-        let pinned = bytes(pinned);
-        let mut r = Reader::new(&old);
-        let stack = {
-            let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
-            Slot::read(&mut r).unwrap_or_else(|e| panic!("{label}: {e}"))
-        };
-        assert_eq!(r.remaining(), 0, "{label}");
-        let expected =
-            Slot::read(&mut Reader::new(&pinned)).unwrap_or_else(|e| panic!("{label} pinned: {e}"));
-        assert_eq!(normalized(stack.clone()), normalized(expected), "{label}");
-        if semantic_downgrade {
-            let mut w = Writer::new();
-            {
-                let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
-                Slot::write(&stack, &mut w);
-            }
-            let returned = {
-                let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
-                Slot::read(&mut Reader::new(&w.data))
-                    .unwrap_or_else(|e| panic!("{label} returned: {e}"))
-            };
-            assert_eq!(
-                normalized(returned),
-                normalized(stack),
-                "{label} semantic downgrade"
-            );
-        }
-        let _cache = ids::legacy_items(Arc::new(std::sync::Mutex::new(Cache::default())));
-        let cached = {
-            let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
-            Slot::read(&mut Reader::new(&old)).unwrap()
-        };
-        let mut w = Writer::new();
-        {
-            let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
-            DelimitedSlot::write(&cached, &mut w);
-        }
-        assert_eq!(
-            legacy_parts(&w.data),
-            legacy_parts(&old),
-            "{label} original tag identity"
-        );
-    }
-    #[test]
-    fn vanilla_legacy_slots_match_current_datafix_and_component_encoder() {
-        use crate::adapter::ServerVersion;
-        let _registries = ids::legacy_registries(Arc::new(context()));
-        // Actual FriendlyByteBuf.writeItem output is identical in 1.20.3/1.20.4. The pinned
-        // fixture is vanilla26.3 DataFixer.update(ITEM_STACK,3698,CURRENT), parsed by its
-        // DataComponentPatch.CODEC and encoded by its real STREAM_CODEC. Test registry ids
-        // use that oracle's vanilla registries; connections instead retain their own ids.
-        for (label, old, pinned) in [
-            ("empty", "00", "00"),
-            ("plain", "01010100", "01010000"),
-            ("count64", "01014000", "40010000"),
-            ("count127", "01017f00", "7f010000"),
-            ("zero", "00", "00"),
-            ("negative", "00", "00"),
-            (
-                "ordinary",
-                "01c206010a03000a526570616972436f73740000000301000b556e627265616b61626c650103000f437573746f6d4d6f64656c446174610000000703000644616d616765000000110a0007646973706c61790900044c6f72650800000001000f7b2274657874223a224c6f7265227d0800044e616d6500257b2274657874223a22486f72697a6f6e46697874757265222c22626f6c64223a747275657d000a000e486f72697a6f6e4669787475726503000576616c75650000002a0000",
-                "019a080700110140e000000000000b010800044c6f7265031104060a08000474657874000e486f72697a6f6e46697874757265010004626f6c640100000a0a000e486f72697a6f6e4669787475726503000576616c75650000002a00001303",
-            ),
-            (
-                "enchants",
-                "01d308010a09001253746f726564456e6368616e746d656e74730a000000010200036c766c0001080002696400116d696e6563726166743a6d656e64696e670003000948696465466c6167730000002109000c456e6368616e746d656e74730a000000010200036c766c0003080002696400136d696e6563726166743a73686172706e6573730000",
-                "01f30a03002d0117011200020d2d0d012103",
-            ),
-            (
-                "potion",
-                "01e307010a090015637573746f6d5f706f74696f6e5f656666656374730a000000010300086475726174696f6e00000028010009616d706c696669657202010007616d6269656e740101000973686f775f69636f6e00080002696400106d696e6563726166743a706f69736f6e01000e73686f775f7061727469636c65730000080006506f74696f6e00186d696e6563726166743a7374726f6e675f6865616c696e67030011437573746f6d506f74696f6e436f6c6f720001e24000",
-                "01f7090100350119010001e240011202280100000000",
-            ),
-            (
-                "attributes",
-                "01cc06010a03000948696465466c616773000000020900124174747269627574654d6f646966696572730a00000001080004536c6f7400086d61696e68616e6408000d4174747269627574654e616d65001f6d696e6563726166743a67656e657269632e61747461636b5f64616d6167650300094f7065726174696f6e000000000b00045555494400000004cb3f55d3645c4f38a4979c13a33db5cf060006416d6f756e743ff80000000000000800044e616d65000f576561706f6e206d6f6469666965720000",
-                "01a4080200120001101001031c6d696e6563726166743a626173655f61747461636b5f64616d6167653ff8000000000000000100",
-            ),
-            (
-                "predicate",
-                "01c406010a03000644616d6167650000000003000948696465466c6167730000001809000a43616e506c6163654f6e0800000001000f6d696e6563726166743a73746f6e6509000a43616e44657374726f790800000003000f6d696e6563726166743a73746f6e65000f236d696e6563726166743a6c6f677300196d696e6563726166743a6f616b5f6c6f675b617869733d795d00",
-                "019c0803000e01010201000000001200020e0f0f030102010000000001000e6d696e6563726166743a6c6f67730000000001023301010461786973010179000000",
-            ),
-            (
-                "profile",
-                "01ca08010a0a000a536b756c6c4f776e65720a000a50726f7065727469657309000874657874757265730a0000000108000556616c75650007666978747572650800095369676e6174757265000973796e74686574696300000b0002496400000004000000000000000000000000000000010800044e616d65000e486f72697a6f6e466978747572650000",
-                "01ea0a01004801000000000000000000000000000000010e486f72697a6f6e46697874757265010874657874757265730766697874757265010973796e74686574696300000000",
-            ),
-            (
-                "fireworks",
-                "01d108030a0a000946697265776f726b73010006466c696768740209000a4578706c6f73696f6e730a0000000101000454797065010b0006436f6c6f72730000000200ff0000000000ff010005547261696c010b000a46616465436f6c6f7273000000010000ff00010007466c69636b657201000000",
-                "03f10a0100470201010200ff0000000000ff010000ff000101",
-            ),
-            (
-                "firework_star",
-                "01d208010a0a00094578706c6f73696f6e01000454797065020b0006436f6c6f72730000000100ff0000010005547261696c010000",
-                "01f20a010046020100ff0000000100",
-            ),
-            (
-                "written_book",
-                "01be08010a03000a67656e65726174696f6e0000000109000570616765730800000001001e7b2274657874223a2250616765222c22636f6c6f72223a22676f6c64227d0800057469746c65000746697874757265080006617574686f72000e486f72697a6f6e466978747572650a000e66696c74657265645f70616765730800013000137b2274657874223a2246696c7465726564227d000100087265736f6c7665640100",
-                "01dc0a0100390746697874757265000e486f72697a6f6e4669787475726501010a080005636f6c6f720004676f6c6408000474657874000450616765000108000846696c746572656401",
-            ),
-            (
-                "writable_book",
-                "01bd08010a090005706167657308000000020005466972737400065365636f6e640a000e66696c74657265645f706167657308000131000846696c74657265640000",
-                "01db0a0100380205466972737400065365636f6e64010846696c7465726564",
-            ),
-            (
-                "crossbow",
-                "019e09010a03000644616d616765000000000900124368617267656450726f6a656374696c65730a000000020800026964000f6d696e6563726166743a6172726f77010005436f756e740100080002696400196d696e6563726166743a66697265776f726b5f726f636b6574010005436f756e74010a00037461670a000946697265776f726b73010006466c6967687402000000010007436861726765640100",
-                "01d30b01003302f107010000f10a010100470200",
-            ),
-            (
-                "bundle",
-                "019f07010a0900054974656d730a000000020800026964000f6d696e6563726166743a73746f6e65010005436f756e740200080002696400176d696e6563726166743a6469616d6f6e645f73776f7264010005436f756e74010a000374616703000644616d61676500000009000000",
-                "01810901003402010200009a080101000309",
-            ),
-            (
-                "container",
-                "018904010a0a000e426c6f636b456e7469747954616708000a437573746f6d4e616d65000e7b2274657874223a22426f78227d0900054974656d730a00000001010004536c6f7402080002696400116d696e6563726166743a6469616d6f6e64010005436f756e740300080002696400156d696e6563726166743a7368756c6b65725f626f780000",
-                "01900502004d03000001f4070300003e180a0a000a437573746f6d4e616d65080004746578740003426f780000",
-            ),
-            (
-                "block_state",
-                "018301010a0a000d426c6f636b5374617465546167080004617869730001790000",
-                "01a30101004e0104617869730179",
-            ),
-            (
-                "compass",
-                "019d07010a0800124c6f646573746f6e6544696d656e73696f6e00136d696e6563726166743a6f766572776f726c640a000c4c6f646573746f6e65506f73030001580000000a03000159000000400300015afffffffe000100104c6f646573746f6e65547261636b65640000",
-                "01ff0801004501136d696e6563726166743a6f766572776f726c64000002bfffffe04000",
-            ),
-            (
-                "goat_horn",
-                "01a709010a08000a696e737472756d656e74001a6d696e6563726166743a706f6e6465725f676f61745f686f726e00",
-                "01e00b01003f05",
-            ),
-            (
-                "banner",
-                "01e608010a03000948696465466c616773000000200a000e426c6f636b456e746974795461670900085061747465726e730a000000020800075061747465726e00026273030005436f6c6f720000000e000800075061747465726e00027473030005436f6c6f720000000b000000",
-                "01890b02004a02200e270b1200014a",
-            ),
-            (
-                "dyed",
-                "01d606010a03000644616d6167650000000003000948696465466c616773000000400a0007646973706c6179030005636f6c6f7200ff00000000",
-                "01ad0802001200012f2f00ff0000",
-            ),
-            ("map", "01d307010a0300036d61700000001100", "01d60901003011"),
-            (
-                "stew",
-                "019f09010a090007656666656374730a000000010300086475726174696f6e000000140800026964000f6d696e6563726166743a73706565640000",
-                "01d40b010037010014",
-            ),
-            (
-                "pot",
-                "019f02010a0a000e426c6f636b456e746974795461670900067368657264730800000004000f6d696e6563726166743a627269636b001e6d696e6563726166743a616e676c65725f706f74746572795f7368657264000f6d696e6563726166743a627269636b000f6d696e6563726166743a627269636b0000",
-                "01880301004c01f60801000001be0c01000001f60801000001f608010000",
-            ),
-            (
-                "trim",
-                "01e206010a03000644616d616765000000000a00045472696d0800086d6174657269616c000e6d696e6563726166743a676f6c640800077061747465726e000f6d696e6563726166743a636f6173740003000948696465466c6167730000008000",
-                "01bd0802003a05021200013a",
-            ),
-            ("empty_tag", "0101010a00", "01010000"),
-            (
-                "entity",
-                "019408010a0a0009456e7469747954616708000a437573746f6d4e616d6500197b2274657874223a22486f72697a6f6e46697874757265227d0100044e6f41490103000e486f72697a6f6e46697874757265000000070000",
-                "01820a01003c650a0a000a437573746f6d4e616d6508000474657874000e486f72697a6f6e466978747572650003000e486f72697a6f6e46697874757265000000070100044e6f41490100",
-            ),
-            (
-                "predicate_nbt",
-                "01c406010a03000644616d6167650000000009000a43616e44657374726f79080000000100226d696e6563726166743a73746f6e657b486f72697a6f6e466978747572653a31627d00",
-                "019c0801000f0101020100010a01000e486f72697a6f6e4669787475726501000000",
-            ),
-            (
-                "bees",
-                "01bb09010a0a000e426c6f636b456e74697479546167090004426565730a000000010a000a456e746974794461746108000a437573746f6d4e616d6500197b2274657874223a22486f72697a6f6e46697874757265227d0800026964000d6d696e6563726166743a6265650003000b5469636b73496e486976650000000a0300124d696e4f636375706174696f6e5469636b7300000258000000",
-                "01fc0b01004f010b0a0a000a437573746f6d4e616d6508000474657874000e486f72697a6f6e4669787475726500000ad804",
-            ),
-            (
-                "lock_loot",
-                "01aa02010a0a000e426c6f636b456e746974795461670800094c6f6f745461626c65001f6d696e6563726166743a6368657374732f73696d706c655f64756e67656f6e0800044c6f636b00034b657904000d4c6f6f745461626c6553656564000000000000007b0000",
-                "0194030200510a0a000a636f6d706f6e656e74730800156d696e6563726166743a637573746f6d5f6e616d650005224b6579220000520a04000473656564000000000000007b08000a6c6f6f745f7461626c65001f6d696e6563726166743a6368657374732f73696d706c655f64756e67656f6e00",
-            ),
-            (
-                "map_decor",
-                "01d307010a09000b4465636f726174696f6e730a000000010600017840240000000000000600017ac00000000000000008000269640007666978747572650100047479706500060003726f7440568000000000000000",
-                "01d6090100310a0a000766697874757265050008726f746174696f6e42b400000600017840240000000000000600017ac0000000000000000800047479706500106d696e6563726166743a706c617965720000",
-            ),
-        ] {
-            check_legacy_fixture(ServerVersion::V1_20_3, label, old, pinned, true);
-        }
-    }
-
-    #[test]
-    fn vanilla_1_20_2_slots_match_datafix_3578_and_current_component_encoder() {
-        use crate::adapter::ServerVersion;
-        let _registries = ids::legacy_registries(Arc::new(context_764()));
-        // Independent official 1.20.2 writeItem/readItem output. Expected values use the
-        // current vanilla DFU from DataVersion3578, then its component codec and encoder.
-        // The extra grass, predicate and projectile cases distinguish the older fix range.
-        for (label, old, pinned) in [
-            ("empty", "00", "00"),
-            ("plain", "01010100", "01010000"),
-            ("count64", "01014000", "40010000"),
-            ("count127", "01017f00", "7f010000"),
-            ("zero", "00", "00"),
-            ("negative", "00", "00"),
-            (
-                "ordinary",
-                "019d06010a03000a526570616972436f73740000000301000b556e627265616b61626c650103000f437573746f6d4d6f64656c44617461000000070a0007646973706c61790900044c6f72650800000001000f7b2274657874223a224c6f7265227d0800044e616d6500257b2274657874223a22486f72697a6f6e46697874757265222c22626f6c64223a747275657d000a000e486f72697a6f6e4669787475726503000576616c75650000002a0003000644616d6167650000001100",
-                "019a080700110140e000000000000b010800044c6f7265031104060a08000474657874000e486f72697a6f6e46697874757265010004626f6c640100000a0a000e486f72697a6f6e4669787475726503000576616c75650000002a00001303",
-            ),
-            (
-                "enchants",
-                "01ac08010a03000948696465466c6167730000002109000c456e6368616e746d656e74730a000000010200036c766c0003080002696400136d696e6563726166743a73686172706e6573730009001253746f726564456e6368616e746d656e74730a000000010200036c766c0001080002696400116d696e6563726166743a6d656e64696e670000",
-                "01f30a03002d0117011200020d2d0d012103",
-            ),
-            (
-                "potion",
-                "01bd07010a090015637573746f6d5f706f74696f6e5f656666656374730a000000010300086475726174696f6e0000002801000973686f775f69636f6e00010009616d706c696669657202010007616d6269656e7401080002696400106d696e6563726166743a706f69736f6e01000e73686f775f7061727469636c65730000030011437573746f6d506f74696f6e436f6c6f720001e240080006506f74696f6e00186d696e6563726166743a7374726f6e675f6865616c696e6700",
-                "01f7090100350119010001e240011202280100000000",
-            ),
-            (
-                "attributes",
-                "01a706010a03000948696465466c616773000000020900124174747269627574654d6f646966696572730a00000001060006416d6f756e743ff8000000000000080004536c6f7400086d61696e68616e6408000d4174747269627574654e616d65001f6d696e6563726166743a67656e657269632e61747461636b5f64616d6167650300094f7065726174696f6e000000000b00045555494400000004cb3f55d3645c4f38a4979c13a33db5cf0800044e616d65000f576561706f6e206d6f6469666965720000",
-                "01a4080200120001101001031c6d696e6563726166743a626173655f61747461636b5f64616d6167653ff8000000000000000100",
-            ),
-            (
-                "predicate",
-                "019f06010a03000948696465466c6167730000001803000644616d6167650000000009000a43616e506c6163654f6e0800000001000f6d696e6563726166743a73746f6e6509000a43616e44657374726f790800000003000f6d696e6563726166743a73746f6e65000f236d696e6563726166743a6c6f677300196d696e6563726166743a6f616b5f6c6f675b617869733d795d00",
-                "019c0803000e01010201000000001200020e0f0f030102010000000001000e6d696e6563726166743a6c6f67730000000001023301010461786973010179000000",
-            ),
-            (
-                "profile",
-                "01a308010a0a000a536b756c6c4f776e65720b0002496400000004000000000000000000000000000000010a000a50726f7065727469657309000874657874757265730a000000010800095369676e6174757265000973796e74686574696308000556616c756500076669787475726500000800044e616d65000e486f72697a6f6e466978747572650000",
-                "01ea0a01004801000000000000000000000000000000010e486f72697a6f6e46697874757265010874657874757265730766697874757265010973796e74686574696300000000",
-            ),
-            (
-                "fireworks",
-                "01aa08030a0a000946697265776f726b73010006466c696768740209000a4578706c6f73696f6e730a0000000101000454797065010b0006436f6c6f72730000000200ff0000000000ff010005547261696c010b000a46616465436f6c6f7273000000010000ff00010007466c69636b657201000000",
-                "03f10a0100470201010200ff0000000000ff010000ff000101",
-            ),
-            (
-                "firework_star",
-                "01ab08010a0a00094578706c6f73696f6e01000454797065020b0006436f6c6f72730000000100ff0000010005547261696c010000",
-                "01f20a010046020100ff0000000100",
-            ),
-            (
-                "written_book",
-                "019708010a03000a67656e65726174696f6e0000000109000570616765730800000001001e7b2274657874223a2250616765222c22636f6c6f72223a22676f6c64227d080006617574686f72000e486f72697a6f6e466978747572650a000e66696c74657265645f70616765730800013000137b2274657874223a2246696c7465726564227d000800057469746c650007466978747572650100087265736f6c7665640100",
-                "01dc0a0100390746697874757265000e486f72697a6f6e4669787475726501010a080005636f6c6f720004676f6c6408000474657874000450616765000108000846696c746572656401",
-            ),
-            (
-                "writable_book",
-                "019608010a090005706167657308000000020005466972737400065365636f6e640a000e66696c74657265645f706167657308000131000846696c74657265640000",
-                "01db0a0100380205466972737400065365636f6e64010846696c7465726564",
-            ),
-            (
-                "crossbow",
-                "01f708010a0900124368617267656450726f6a656374696c65730a000000020800026964000f6d696e6563726166743a6172726f77010005436f756e740100080002696400196d696e6563726166743a66697265776f726b5f726f636b6574010005436f756e74010a00037461670a000946697265776f726b73010006466c6967687402000000010007436861726765640103000644616d6167650000000000",
-                "01d30b01003302f107010000f10a010100470200",
-            ),
-            (
-                "bundle",
-                "01fa06010a0900054974656d730a000000020800026964000f6d696e6563726166743a73746f6e65010005436f756e740200080002696400176d696e6563726166743a6469616d6f6e645f73776f7264010005436f756e74010a000374616703000644616d61676500000009000000",
-                "01810901003402010200009a080101000309",
-            ),
-            (
-                "container",
-                "01f403010a0a000e426c6f636b456e7469747954616708000a437573746f6d4e616d65000e7b2274657874223a22426f78227d0900054974656d730a00000001010004536c6f7402080002696400116d696e6563726166743a6469616d6f6e64010005436f756e740300080002696400156d696e6563726166743a7368756c6b65725f626f780000",
-                "01900502004d03000001f4070300003e180a0a000a437573746f6d4e616d65080004746578740003426f780000",
-            ),
-            (
-                "block_state",
-                "016e010a0a000d426c6f636b5374617465546167080004617869730001790000",
-                "01a30101004e0104617869730179",
-            ),
-            (
-                "compass",
-                "01f806010a0800124c6f646573746f6e6544696d656e73696f6e00136d696e6563726166743a6f766572776f726c640a000c4c6f646573746f6e65506f73030001580000000a03000159000000400300015afffffffe000100104c6f646573746f6e65547261636b65640000",
-                "01ff0801004501136d696e6563726166743a6f766572776f726c64000002bfffffe04000",
-            ),
-            (
-                "goat_horn",
-                "018009010a08000a696e737472756d656e74001a6d696e6563726166743a706f6e6465725f676f61745f686f726e00",
-                "01e00b01003f05",
-            ),
-            (
-                "banner",
-                "01bf08010a03000948696465466c616773000000200a000e426c6f636b456e746974795461670900085061747465726e730a000000020800075061747465726e00026273030005436f6c6f720000000e000800075061747465726e00027473030005436f6c6f720000000b000000",
-                "01890b02004a02200e270b1200014a",
-            ),
-            (
-                "dyed",
-                "01b106010a03000948696465466c616773000000400a0007646973706c6179030005636f6c6f7200ff00000003000644616d6167650000000000",
-                "01ad0802001200012f2f00ff0000",
-            ),
-            ("map", "01ad07010a0300036d61700000001100", "01d60901003011"),
-            (
-                "stew",
-                "01f808010a090007656666656374730a000000010300086475726174696f6e000000140800026964000f6d696e6563726166743a73706565640000",
-                "01d40b010037010014",
-            ),
-            (
-                "pot",
-                "018a02010a0a000e426c6f636b456e746974795461670900067368657264730800000004000f6d696e6563726166743a627269636b001e6d696e6563726166743a616e676c65725f706f74746572795f7368657264000f6d696e6563726166743a627269636b000f6d696e6563726166743a627269636b0000",
-                "01880301004c01f60801000001be0c01000001f60801000001f608010000",
-            ),
-            (
-                "trim",
-                "01bd06010a0a00045472696d0800086d6174657269616c000e6d696e6563726166743a676f6c640800077061747465726e000f6d696e6563726166743a636f6173740003000948696465466c6167730000008003000644616d6167650000000000",
-                "01bd0802003a05021200013a",
-            ),
-            ("empty_tag", "0101010a00", "01010000"),
-            (
-                "entity",
-                "01ed07010a0a0009456e7469747954616708000a437573746f6d4e616d6500197b2274657874223a22486f72697a6f6e46697874757265227d03000e486f72697a6f6e46697874757265000000070100044e6f4149010000",
-                "01820a01003c650a0a000a437573746f6d4e616d6508000474657874000e486f72697a6f6e466978747572650003000e486f72697a6f6e46697874757265000000070100044e6f41490100",
-            ),
-            (
-                "predicate_nbt",
-                "019f06010a03000644616d6167650000000009000a43616e44657374726f79080000000100226d696e6563726166743a73746f6e657b486f72697a6f6e466978747572653a31627d00",
-                "019c0801000f0101020100010a01000e486f72697a6f6e4669787475726501000000",
-            ),
-            (
-                "bees",
-                "019409010a0a000e426c6f636b456e74697479546167090004426565730a000000010300124d696e4f636375706174696f6e5469636b730000025803000b5469636b73496e486976650000000a0a000a456e746974794461746108000a437573746f6d4e616d6500197b2274657874223a22486f72697a6f6e46697874757265227d0800026964000d6d696e6563726166743a62656500000000",
-                "01fc0b01004f010b0a0a000a437573746f6d4e616d6508000474657874000e486f72697a6f6e4669787475726500000ad804",
-            ),
-            (
-                "lock_loot",
-                "019502010a0a000e426c6f636b456e746974795461670800094c6f6f745461626c65001f6d696e6563726166743a6368657374732f73696d706c655f64756e67656f6e0800044c6f636b00034b657904000d4c6f6f745461626c6553656564000000000000007b0000",
-                "0194030200510a0a000a636f6d706f6e656e74730800156d696e6563726166743a637573746f6d5f6e616d650005224b6579220000520a04000473656564000000000000007b08000a6c6f6f745f7461626c65001f6d696e6563726166743a6368657374732f73696d706c655f64756e67656f6e00",
-            ),
-            (
-                "map_decor",
-                "01ad07010a09000b4465636f726174696f6e730a00000001060003726f7440568000000000000600017840240000000000000600017ac000000000000000080002696400076669787475726501000474797065000000",
-                "01d6090100310a0a000766697874757265050008726f746174696f6e42b400000600017840240000000000000600017ac0000000000000000800047479706500106d696e6563726166743a706c617965720000",
-            ),
-            ("grass", "01ad010100", "01ee010000"),
-            (
-                "nested_grass",
-                "01fa06010a0900054974656d730a000000010800026964000f6d696e6563726166743a6772617373010005436f756e74020000",
-                "01810901003401ee01020000",
-            ),
-            (
-                "predicate_grass",
-                "019f06010a03000644616d6167650000000009000a43616e506c6163654f6e0800000001000f6d696e6563726166743a677261737309000a43616e44657374726f790800000001000f6d696e6563726166743a677261737300",
-                "019c0802000e0101028c01000000000f0101028c0100000000",
-            ),
-            (
-                "tnt_entity",
-                "0101010a0a0009456e746974795461670200044675736500280800026964000d6d696e6563726166743a746e740000",
-                "010101003c88010a0200044675736500280200046675736500280a000b626c6f636b5f73746174650800026964000d6d696e6563726166743a746e740000",
-            ),
-            (
-                "arrow_entity",
-                "0101010a0a0009456e74697479546167080006506f74696f6e00106d696e6563726166743a706f69736f6e0800026964000f6d696e6563726166743a6172726f770000",
-                "010101003c060a0a00046974656d0a000a636f6d706f6e656e74730a00196d696e6563726166743a706f74696f6e5f636f6e74656e7473080006706f74696f6e00106d696e6563726166743a706f69736f6e0000030005636f756e7400000001080002696400166d696e6563726166743a7469707065645f6172726f770000",
-            ),
-        ] {
-            check_legacy_fixture(
-                ServerVersion::V1_20_2,
-                label,
-                old,
-                pinned,
-                // A raw entity component has no general reverse schema conversion.
-                label != "arrow_entity",
-            );
-        }
-    }
-}
+mod tests;

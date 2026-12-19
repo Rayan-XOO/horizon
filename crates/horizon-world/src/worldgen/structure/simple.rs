@@ -1,15 +1,18 @@
 //! Small piece-based structures: buried treasure, igloo, swamp hut, shipwreck.
-use super::{
-    BoundingBox, Mirror, Rotation, StructureResources, StructureTemplate,
-    legacy::{
-        LegacyPiece, PieceContext, PieceFrame, Result, TemplateHandler, TemplatePiece,
-        create_chest, make_bounding_box, offset, random_horizontal,
-    },
-    processor::ProcessorList,
-};
 use crate::heightmap::HeightmapType;
 use horizon_core::{geometry::Direction, random::RandomSource};
 use std::sync::{Arc, Mutex};
+use {
+    super::{
+        Mirror, Rotation, StructureResources, StructureTemplate,
+        legacy::{
+            LegacyPiece, PieceContext, PieceFrame, Result, TemplateHandler, TemplatePiece,
+            create_chest, make_bounding_box, offset, random_horizontal,
+        },
+        processor::ProcessorList,
+    },
+    horizon_core::bounding_box::BoundingBox,
+};
 
 fn empty_processors() -> Arc<ProcessorList> {
     Arc::new(ProcessorList::default())
@@ -21,11 +24,22 @@ pub struct BuriedTreasurePiece {
     /// Where the chest went: the box vanilla saves once placed.
     pub found: Mutex<Option<[i32; 3]>>,
 }
+impl BuriedTreasurePiece {
+    /// `BuriedTreasurePiece(StructurePieceType, CompoundTag)`: only the box is
+    /// saved, at the chest post-process found; loading starts the piece there.
+    pub(crate) fn from_saved(frame: PieceFrame) -> Self {
+        let at = frame.bounding_box.min;
+        Self {
+            position: at,
+            found: Mutex::new(Some(at)),
+        }
+    }
+}
 impl LegacyPiece for BuriedTreasurePiece {
     fn bounding_box(&self) -> BoundingBox {
         BoundingBox::new(self.position, self.position)
     }
-    fn save(&self) -> Option<crate::nbt::Compound> {
+    fn save(&self) -> Option<horizon_core::nbt::Compound> {
         let at = self.found.lock().unwrap().unwrap_or(self.position);
         Some(super::legacy::piece_tag(
             "minecraft:btp",
@@ -206,18 +220,28 @@ pub fn shipwreck_too_big(template: &StructureTemplate) -> bool {
 }
 
 impl TemplatePiece {
-    /// `TemplateStructurePiece.addAdditionalSaveData` and its subclasses',
-    /// with the height a shipwreck settled on once placed.
-    pub fn saved(&self) -> crate::nbt::Compound {
-        use crate::nbt::Tag;
-        let flag = |b: bool| Tag::Byte(i8::from(b));
-        let adjusted = match self.handler {
+    /// The height a shipwreck, an ocean ruin or an igloo settled on once placed; None before
+    /// placement and for other pieces.
+    fn settled_y(&self) -> Option<i32> {
+        match self.handler {
             TemplateHandler::Shipwreck { .. }
             | TemplateHandler::OceanRuin { .. }
             | TemplateHandler::Igloo => *self.state.lock().unwrap(),
             _ => None,
-        };
-        let dy = adjusted.map_or(0, |y| y - self.position[1]);
+        }
+    }
+    /// How far placement moved a piece that settles on the terrain: 0 before placement and for
+    /// other pieces.
+    fn settled_dy(&self) -> i32 {
+        self.settled_y().map_or(0, |y| y - self.position[1])
+    }
+    /// `TemplateStructurePiece.addAdditionalSaveData` and its subclasses',
+    /// with the height a shipwreck settled on once placed.
+    pub fn saved(&self) -> horizon_core::nbt::Compound {
+        use horizon_core::nbt::Tag;
+        let flag = |b: bool| Tag::Byte(i8::from(b));
+        let adjusted = self.settled_y();
+        let dy = self.settled_dy();
         let template_dy = if matches!(self.handler, TemplateHandler::Igloo) {
             0
         } else {
@@ -283,7 +307,18 @@ impl LegacyPiece for TemplatePiece {
     fn bounding_box(&self) -> BoundingBox {
         self.bounding_box
     }
-    fn save(&self) -> Option<crate::nbt::Compound> {
+    fn placed_bounding_box(&self) -> BoundingBox {
+        self.bounding_box.moved([0, self.settled_dy(), 0])
+    }
+    fn settles(&self) -> bool {
+        matches!(
+            self.handler,
+            TemplateHandler::Shipwreck { .. }
+                | TemplateHandler::OceanRuin { .. }
+                | TemplateHandler::Igloo
+        )
+    }
+    fn save(&self) -> Option<horizon_core::nbt::Compound> {
         Some(self.saved())
     }
     fn after_place(&self, c: &mut PieceContext<'_>, pieces: &[BoundingBox]) -> Result<()> {
@@ -450,12 +485,24 @@ impl Scattered {
             height_position: Mutex::new(-1),
         }
     }
+    /// `ScatteredFeaturePiece(StructurePieceType, CompoundTag)`: the saved
+    /// box stays as saved; the dimensions and the settled height are read.
+    pub(crate) fn from_saved(tag: &horizon_core::nbt::Tag, frame: PieceFrame) -> Self {
+        let int = |key| super::saved_legacy::int(tag, key);
+        Self {
+            frame: Mutex::new(frame),
+            width: int("Width"),
+            height: int("Height"),
+            depth: int("Depth"),
+            height_position: Mutex::new(int("HPos")),
+        }
+    }
     pub fn frame(&self) -> PieceFrame {
         *self.frame.lock().unwrap()
     }
     /// `ScatteredFeaturePiece`'s tag: the box and the height it settled on.
-    pub fn saved(&self, id: &str) -> crate::nbt::Compound {
-        use crate::nbt::Tag;
+    pub fn saved(&self, id: &str) -> horizon_core::nbt::Compound {
+        use horizon_core::nbt::Tag;
         let f = self.frame();
         let mut tag = super::legacy::piece_tag(id, f.bounding_box, f.orientation, 0);
         for (key, value) in [
@@ -536,14 +583,46 @@ impl SwampHutPiece {
             spawned: Mutex::new(false),
         }
     }
+
+    /// `ScatteredFeaturePiece(StructurePieceType, CompoundTag)` and
+    /// `SwampHutPiece(CompoundTag)`: the saved box stays as saved (the tag
+    /// constructor never re-derives the box from the dimensions), and the
+    /// witch's and the cat's flags collapse onto this piece's one spawned
+    /// flag (vanilla sets both in the same post-process call).
+    pub(crate) fn from_saved(tag: &horizon_core::nbt::Tag, frame: PieceFrame) -> Self {
+        let flag = |key| super::saved_legacy::flag(tag, key);
+        Self {
+            base: Scattered::from_saved(tag, frame),
+            spawned: Mutex::new(flag("Witch") || flag("Cat")),
+        }
+    }
+
+    /// A hut with its height settled and its witch and cat already spawned,
+    /// for the saved-piece round trip.
+    #[cfg(test)]
+    pub(crate) fn saved_test_pieces() -> Vec<Box<dyn LegacyPiece>> {
+        vec![Box::new(Self {
+            base: Scattered {
+                frame: Mutex::new(PieceFrame::new(
+                    BoundingBox::new([1280, 63, 352], [1286, 69, 360]),
+                    Some(Direction::South),
+                )),
+                width: 7,
+                height: 7,
+                depth: 9,
+                height_position: Mutex::new(63),
+            },
+            spawned: Mutex::new(true),
+        })]
+    }
 }
 impl LegacyPiece for SwampHutPiece {
     fn bounding_box(&self) -> BoundingBox {
         self.base.frame().bounding_box
     }
-    fn save(&self) -> Option<crate::nbt::Compound> {
+    fn save(&self) -> Option<horizon_core::nbt::Compound> {
         let mut tag = self.base.saved("minecraft:tesh");
-        let spawned = crate::nbt::Tag::Byte(i8::from(*self.spawned.lock().unwrap()));
+        let spawned = horizon_core::nbt::Tag::Byte(i8::from(*self.spawned.lock().unwrap()));
         tag.insert("Witch".into(), spawned.clone());
         tag.insert("Cat".into(), spawned);
         Some(tag)
@@ -619,5 +698,47 @@ impl LegacyPiece for SwampHutPiece {
             *self.spawned.lock().unwrap() = true;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod placed_box_tests {
+    use super::*;
+
+    /// `ShipwreckPiece.postProcess` moves the template to the height it settles on, and
+    /// `TemplateStructurePiece.postProcess` moves the piece's box with it, the box
+    /// `structureHasPieceAt` reads: a block above the placed wreck is in no piece.
+    #[test]
+    fn a_settled_shipwreck_holds_the_blocks_where_it_was_placed() {
+        let mut template = StructureTemplate::empty();
+        template.size = [9, 7, 13];
+        let wreck = TemplatePiece::new(
+            "minecraft:shipwreck",
+            "minecraft:shipwreck/with_mast",
+            Arc::new(template),
+            [100, 90, 200],
+            Rotation::None,
+            Mirror::None,
+            [4, 0, 15],
+            empty_processors(),
+            true,
+            Vec::new(),
+            TemplateHandler::Shipwreck { beached: false },
+        );
+        let height = |b: BoundingBox| (b.min[1], b.max[1]);
+        assert_eq!(
+            height(wreck.placed_bounding_box()),
+            (90, 96),
+            "not placed yet"
+        );
+        *wreck.state.lock().unwrap() = Some(60);
+        assert_eq!(height(wreck.placed_bounding_box()), (60, 66));
+        assert_eq!(
+            height(wreck.bounding_box()),
+            (90, 96),
+            "generation keeps the box it made"
+        );
+        let above = [100, 90, 200];
+        assert!(!wreck.placed_bounding_box().is_inside(above));
     }
 }

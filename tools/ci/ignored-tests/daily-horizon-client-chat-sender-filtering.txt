@@ -1,0 +1,4 @@
+# ChatListener.showMessageToPlayer's blocked and friend-only sender checks, and the fetched
+# account flag landing while Options is open, using prepared vanilla resources.
+horizon-client game::remote::chat::tests::blocked_and_friend_restricted_senders_do_not_show lib daily resources
+horizon-client game::remote::chat::tests::account_fetch_landing_while_options_open_restricts_queued_stranger_chat lib daily resources

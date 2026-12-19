@@ -1,14 +1,19 @@
 //! Attachment sync: the values of a native mod's synced attachments, sent by a
 //! Horizon server to the Horizon clients that see their holder
-//! (docs/native-mods.md, "Server attachments").
+//! (docs/modding/src/how-to/native-mods.md, "Server attachments").
 //!
 //! A payload is the holder (a varint kind and its fields), whether the
 //! client's copy of the holder is replaced, then each change: the attachment's
 //! namespace and name and its value as an NBT compound, or no tag for a
 //! removal.
-use horizon_world::{
-    attachments::{AttachmentSync, Holder},
-    nbt::{self, Tag},
+//!
+//! The channel is an engine declaration in the negotiated payload table
+//! (docs/design/mod-api/typed-payloads.md): only a peer that offers it at
+//! [`VERSION`] is sent anything, and a message is bounded by the connection's
+//! frame limits, not by a body cap of its own.
+use {
+    horizon_core::{nbt, nbt::Tag},
+    horizon_mod_runtime::attachments::{AttachmentSync, Holder},
 };
 
 use crate::{
@@ -18,11 +23,19 @@ use crate::{
 
 /// The custom payload channel, clientbound only: a client sends nothing back.
 pub const CHANNEL: &str = "horizon:attachment_sync";
+/// The channel's exact declaration version in the negotiated table.
+pub const VERSION: &str = "1";
 /// Characters in a namespace or a name at most.
 pub const MAX_NAME: usize = 256;
-/// Bytes of a payload at most
-/// (ClientboundCustomPayloadPacket.MAX_PAYLOAD_SIZE).
-pub const MAX_PAYLOAD: usize = 1_048_576;
+
+/// The bounds of one value, the same when the server writes it and the client reads it,
+/// so a value the server sends is never one the client discards: the engine's NBT defaults
+/// (64 MiB, 1,000,000 nodes, depth 512, the depth vanilla's `NbtAccounter` keeps). They are
+/// looser than the connection's frame limits, which bound the whole message; the network
+/// quota of `Reader::nbt` (2 MiB), meant for vanilla's untrusted packets, does not apply.
+pub fn value_limits() -> nbt::Limits {
+    nbt::Limits::default()
+}
 
 /// A holder's changes as they travel.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,8 +48,8 @@ pub struct Message {
 }
 
 /// A message's payload; an error for a holder it cannot write, a name past
-/// [`MAX_NAME`], a value that is not an encodable compound, or a payload past
-/// [`MAX_PAYLOAD`].
+/// [`MAX_NAME`], or a value that is not an encodable compound. Its size is the
+/// sending connection's to bound (its frame limits).
 pub fn encode(message: &Message) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     match message.holder {
@@ -76,24 +89,18 @@ pub fn encode(message: &Message) -> Result<Vec<u8>> {
         match &change.value {
             Some(value) => {
                 let tag = Tag::Compound(value.clone());
-                let bytes = nbt::write_network(&tag, nbt::Limits::default())
+                let bytes = nbt::write_network(&tag, value_limits())
                     .map_err(|e| Error::new(format!("attachment sync: value: {e}")))?;
                 w.bytes(&bytes);
             }
             None => w.bytes(&[0]),
         }
     }
-    if w.data.len() > MAX_PAYLOAD {
-        return Err(Error::new("attachment sync: payload too big"));
-    }
     Ok(w.data)
 }
 
 /// A payload's message; an error for one that breaks a cap.
 pub fn decode(data: &[u8]) -> Result<Message> {
-    if data.len() > MAX_PAYLOAD {
-        return Err(Error::new("attachment sync: payload too big"));
-    }
     let mut r = Reader::new(data);
     let holder = match r.varint()? {
         0 => Holder::Entity(r.varint()? as u32),
@@ -104,23 +111,27 @@ pub fn decode(data: &[u8]) -> Result<Message> {
         kind => return Err(Error::new(format!("attachment sync: holder kind {kind}"))),
     };
     let replace = r.bool()?;
-    let max = r.remaining();
-    let changes = (0..r.count(max)?)
-        .map(|_| {
-            let namespace = r.string(MAX_NAME)?;
-            let name = r.string(MAX_NAME)?;
-            let value = match r.nbt()? {
-                Tag::Compound(value) => Some(value),
-                Tag::End => None,
-                _ => return Err(Error::new("attachment sync: value is not a compound")),
-            };
-            Ok(AttachmentSync {
-                namespace: namespace.as_str().into(),
-                name: name.as_str().into(),
-                value,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    // Charged like every other counted collection (`Reader::vec_for`): a change is
+    // at least 3 wire bytes and empty names/`End` values charge ~0 on their own, so
+    // an uncharged Vec of them could expand past `MAX_PACKET_HEAP` (the channel is
+    // exempt from the 1 MiB clientbound payload cap).
+    let n = r.count(r.remaining())?;
+    let mut changes = r.vec_for(n)?;
+    for _ in 0..n {
+        let namespace = r.string(MAX_NAME)?;
+        let name = r.string(MAX_NAME)?;
+        let value = match r.nbt_within(value_limits())? {
+            Tag::Compound(value) => Some(value),
+            Tag::End => None,
+            _ => return Err(Error::new("attachment sync: value is not a compound")),
+        };
+        Reader::grow_charged(&mut changes, n);
+        changes.push(AttachmentSync {
+            namespace: namespace.as_str().into(),
+            name: name.as_str().into(),
+            value,
+        });
+    }
     if r.remaining() > 0 {
         return Err(Error::new("attachment sync: trailing bytes"));
     }
@@ -185,6 +196,25 @@ mod tests {
     }
 
     #[test]
+    fn a_body_claiming_changes_past_the_packet_budget_is_refused_at_the_count() {
+        use crate::buf::MAX_PACKET_HEAP;
+        // Level holder (kind 4), not replaced, then a count of empty changes
+        // (empty namespace, empty name, `End` value: 3 zero bytes each) one past
+        // what the storage charge holds. Refused at the count, before any change
+        // is read or allocated, in the `decode_budget.rs` style.
+        let past = MAX_PACKET_HEAP / size_of::<AttachmentSync>() + 1;
+        let mut w = Writer::new();
+        w.bytes(&[4, 0]);
+        w.varint(past as i32);
+        w.data.resize(w.data.len() + past * 3, 0);
+        let error = decode(&w.data).unwrap_err();
+        assert!(
+            error.to_string().contains("decodes to more than"),
+            "refused for a reason other than the budget: {error}"
+        );
+    }
+
+    #[test]
     fn encode_refuses_a_change_the_client_would_not_read_as_sent() {
         let mut message = Message {
             holder: Holder::Level,
@@ -205,8 +235,62 @@ mod tests {
         };
         message.changes[0].value = Some(deep);
         assert!(encode(&message).is_err(), "unwritable value");
-        let big = Tag::ByteArray(vec![0; MAX_PAYLOAD]);
-        message.changes[0].value = Some([("big".into(), big)].into());
-        assert!(encode(&message).is_err(), "payload");
+    }
+
+    #[test]
+    fn the_format_is_unchanged_and_has_no_body_cap_of_its_own() {
+        // Level holder (kind 4), not replaced, one removal of a:b.
+        let removal = Message {
+            holder: Holder::Level,
+            replace: false,
+            changes: vec![AttachmentSync {
+                namespace: "a".into(),
+                name: "b".into(),
+                value: None,
+            }],
+        };
+        assert_eq!(encode(&removal).unwrap(), [4, 0, 1, 1, b'a', 1, b'b', 0]);
+        // Network NBT: an unnamed compound holding Int "v" = 7, then its end.
+        let mut set = removal.clone();
+        set.changes[0].value = Some([("v".into(), Tag::Int(7))].into());
+        assert_eq!(
+            encode(&set).unwrap(),
+            [4, 0, 1, 1, b'a', 1, b'b', 10, 3, 0, 1, b'v', 0, 0, 0, 7, 0]
+        );
+        // Past the old 1,048,576-byte cap and the 2 MiB network NBT quota: what encodes,
+        // decodes; the connection's frame limits bound the message.
+        let big = Tag::ByteArray(vec![1; 3 << 20]);
+        set.changes[0].value = Some([("big".into(), big)].into());
+        let payload = encode(&set).unwrap();
+        assert!(payload.len() > 3 << 20);
+        assert_eq!(decode(&payload).unwrap(), set);
+    }
+
+    #[test]
+    fn a_value_past_the_node_limit_is_refused_by_both_ends_alike() {
+        // More entries than the 1,000,000 nodes of `value_limits`.
+        let list = Tag::Compound([("l".into(), Tag::List(vec![Tag::Int(0); 1_000_001]))].into());
+        let Tag::Compound(value) = list.clone() else {
+            unreachable!()
+        };
+        let past = Message {
+            holder: Holder::Level,
+            replace: false,
+            changes: vec![AttachmentSync {
+                namespace: "a".into(),
+                name: "b".into(),
+                value: Some(value),
+            }],
+        };
+        assert!(encode(&past).is_err(), "the writer refuses it");
+        // A peer that wrote it anyway is refused by the reader, not truncated: Level
+        // holder, not replaced, one change of a:b, then the value.
+        let mut forged = vec![4, 0, 1, 1, b'a', 1, b'b'];
+        let unbounded = nbt::Limits {
+            max_nodes: usize::MAX,
+            ..nbt::Limits::default()
+        };
+        forged.extend(nbt::write_network(&list, unbounded).unwrap());
+        assert!(decode(&forged).is_err(), "the reader refuses it");
     }
 }

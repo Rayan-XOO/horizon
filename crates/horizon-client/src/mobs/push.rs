@@ -6,8 +6,10 @@ use super::{Mob, MobWorld, Who};
 /// its stack of vehicles (itself when it rides nothing).
 pub(super) fn root_vehicle(w: &MobWorld, id: u32, vehicle: Option<u32>) -> u32 {
     let (mut root, mut next) = (id, vehicle);
-    // A stack of riders is short; the bound only guards a broken loop.
-    for _ in 0..16 {
+    // The bound only guards a broken loop: an acyclic stack in this
+    // snapshot is at most as deep as the snapshot is long (a forced
+    // `/ride` stack can be deeper than any fixed few links).
+    for _ in 0..=w.others.len() + w.passenger_objects.len() {
         let Some(v) = next else { break };
         root = v;
         next = w.seen(v).and_then(|s| s.vehicle);

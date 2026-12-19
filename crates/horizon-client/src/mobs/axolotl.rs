@@ -48,7 +48,8 @@ pub fn before_damage(m: &mut Mob, damage: f32, source: &super::Damage) {
         m.attrs.max_health,
         damage,
         m.fluids.in_water,
-        source.attacker.is_some() || source.is_projectile(),
+        // `Axolotl.hurtServer`: `getEntity() != null || getDirectEntity() != null`.
+        source.attacker.is_some() || source.has_direct_entity(),
         playing,
     ) {
         animal_brain::set_play_dead(m);
@@ -57,20 +58,23 @@ pub fn before_damage(m: &mut Mob, damage: f32, source: &super::Damage) {
 pub fn is_playing_dead(m: &Mob) -> bool {
     m.species() == Species::Axolotl && m.extra.axolotl.playing_dead
 }
-/// Axolotl.onStopAttacking: help the player whose last damage killed the target.
+/// Axolotl.onStopAttacking: help the player whose last damage killed the
+/// target (`lastDamageSource.getEntity()`, the player who last hurt it), when
+/// they are among the players within 20 blocks of its box.
 pub fn on_stop_attacking(m: &Mob, w: &MobWorld, target: Who, events: &mut Vec<MobEvent>) {
     if let Who::Mob(id) = target
         && let Some(s) = w.seen(id)
         && !s.alive
         && s.last_damage
             .is_some_and(|d| d.attacker == Some(Who::Player))
-        && w.player.as_ref().is_some_and(|p| {
+        && let Some(killer) = w.hurt_by_player(id)
+        && w.player_view(killer).is_some_and(|p| {
             m.bounds()
                 .inflate(horizon_core::geometry::Vec3::new(20.0, 20.0, 20.0))
                 .intersects(p.bounds)
         })
     {
-        events.push(MobEvent::AxolotlSupportPlayer { mob: m.id });
+        events.push(w.route_to_player(killer, MobEvent::AxolotlSupportPlayer { mob: m.id }));
     }
 }
 /// BinaryAnimator(10, IN_OUT_SINE), plus the seven exclusive baby animation states.
@@ -182,6 +186,100 @@ mod axolotl_parity_tests {
                 assert_eq!(actual.next_int(), expected.next_int());
             }
         }
+    }
+    /// `Axolotl.hurtServer` reads `getEntity() != null || getDirectEntity()
+    /// != null`: a falling block or anvil is its own direct entity, so it
+    /// counts even with no living attacker once the falling walk records it
+    /// (`direct`), while the bare kind — `/damage` with no `by`/`cause` —
+    /// and environmental and fall damage have neither.
+    #[test]
+    fn direct_entity_covers_falling_sources_without_an_attacker() {
+        use crate::mobs::{Damage, DamageKind};
+        for kind in [
+            DamageKind::FallingBlock,
+            DamageKind::FallingAnvil,
+            DamageKind::FallingStalactite,
+        ] {
+            assert!(!Damage::of(kind).has_direct_entity(), "{kind:?}");
+            assert!(
+                Damage {
+                    direct: true,
+                    ..Damage::of(kind)
+                }
+                .has_direct_entity(),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            DamageKind::Fall,
+            DamageKind::Lava,
+            DamageKind::Drown,
+            DamageKind::Generic,
+            DamageKind::Magic,
+        ] {
+            assert!(!Damage::of(kind).has_direct_entity(), "{kind:?}");
+        }
+        // A melee factory's direct entity is its attacker; without one (a
+        // bare kind) there is none.
+        assert!(!Damage::of(DamageKind::MobAttack).has_direct_entity());
+        assert!(Damage::mob(3, [0.0, 0.0, 0.0]).has_direct_entity());
+    }
+    /// An ownerless primed TNT's blast has the TNT itself as its direct
+    /// entity and no causing entity (`DamageSources.explosion(tnt, null)`),
+    /// so an axolotl in water rolls play-dead for it exactly as for a melee
+    /// hit; a blast with neither (a bed) does not.
+    #[test]
+    fn an_ownerless_tnt_blast_rolls_play_dead() {
+        use crate::mobs::{Damage, DamageKind, Species};
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+        fn axolotl() -> Mob {
+            let mut kind = crate::mobs::sensor_scan_tests::kind();
+            let def = Arc::make_mut(&mut kind);
+            def.id = "minecraft:axolotl".into();
+            def.species = Species::Axolotl;
+            let mut m = Mob::new(7, kind, Vec3::ZERO, 0.0);
+            m.fluids.in_water = true;
+            m.health = 4.0;
+            m
+        }
+        let tnt = Damage {
+            kind: DamageKind::Explosion,
+            attacker: None,
+            from: Some([0.0, 0.0, 0.0]),
+            attacker_species: None,
+            direct: true,
+            direct_on_fire: false,
+        };
+        assert!(tnt.has_direct_entity());
+        let mut m = axolotl();
+        let mut seed = None;
+        for try_seed in 0..200 {
+            m.random.set_seed(try_seed);
+            before_damage(&mut m, 2.0, &tnt);
+            if crate::mobs::animal_brain::mem_ref(&m)
+                .is_some_and(|mem| mem.play_dead_ticks.present())
+            {
+                seed = Some(try_seed);
+                break;
+            }
+        }
+        let seed = seed.expect("a seed whose roll plays dead");
+        // The same blast with no direct entity (a bed) never rolls it.
+        let mut m = axolotl();
+        m.random.set_seed(seed);
+        before_damage(
+            &mut m,
+            2.0,
+            &Damage {
+                direct: false,
+                ..tnt
+            },
+        );
+        assert!(
+            crate::mobs::animal_brain::mem_ref(&m).is_none_or(|mem| !mem.play_dead_ticks.present()),
+            "a blast with neither entity does not play dead"
+        );
     }
     #[test]
     fn playing_dead_eases_and_selects_exclusive_baby_pose() {

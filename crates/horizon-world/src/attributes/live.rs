@@ -9,7 +9,20 @@ use crate::{
     object_open_set::{ObjectKey, ObjectOpenSet},
     stored_effect_attributes::{self as stored, AttributeAccess},
 };
-use std::{convert::Infallible, sync::Arc};
+use std::{
+    convert::Infallible,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// The revision the next write of any map takes.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone)]
 pub struct Key {
@@ -94,15 +107,56 @@ struct Data<G> {
     catalog: Arc<Catalog>,
     bases: Arc<[Option<f64>]>,
     keys: Vec<Key>,
+    /// Node index per attribute id (`u32::MAX` when no instance was made):
+    /// four bytes a slot, not sixteen for an `Option<usize>`, on every entity.
+    by_id: Vec<u32>,
     owner: Arc<()>,
     nodes: Vec<Node>,
     next_identity: G,
+    /// Names the state of the instances (see [`LiveAttributes::revision`]): taken anew by every write.
+    revision: u64,
 }
 impl<G: FnMut() -> i32> Data<G> {
     fn base(&self, key: &Key) -> Option<f64> {
         Arc::ptr_eq(&self.catalog, &key.catalog)
             .then(|| self.bases[key.id.index()])
             .flatten()
+    }
+    fn supplier_by_id(&self, id: AttributeId, kind: ValueKind) -> Result<f64, Error> {
+        let base = self.bases[id.index()].ok_or(Error::MissingAttribute)?;
+        Ok(match kind {
+            ValueKind::Base => base,
+            ValueKind::Computed => self.catalog.attribute(id).definition.sanitize(base),
+        })
+    }
+    fn node_index(&self, id: AttributeId) -> Option<usize> {
+        let idx = self.by_id[id.index()];
+        (idx != u32::MAX).then_some(idx as usize)
+    }
+    fn read_by_id(&self, id: AttributeId, kind: ValueKind) -> Result<f64, Error> {
+        if let Some(node_idx) = self.node_index(id) {
+            let value = &self.nodes[node_idx].value;
+            return Ok(match kind {
+                ValueKind::Computed => value.value(),
+                ValueKind::Base => value.base_value(),
+            });
+        }
+        self.supplier_by_id(id, kind)
+    }
+    fn supplier_read(&self, key: Option<&Key>, kind: ValueKind) -> Result<f64, Error> {
+        let key = key.ok_or(Error::NullAttribute)?;
+        let base = self.base(key).ok_or(Error::MissingAttribute)?;
+        Ok(match kind {
+            ValueKind::Base => base,
+            ValueKind::Computed => self.catalog.attribute(key.id).definition.sanitize(base),
+        })
+    }
+    fn instance_read(&self, handle: &Handle, kind: ValueKind) -> Result<f64, Error> {
+        let value = &self.node(handle)?.value;
+        Ok(match kind {
+            ValueKind::Computed => value.value(),
+            ValueKind::Base => value.base_value(),
+        })
     }
     fn node(&self, h: &Handle) -> Result<&Node, Error> {
         if !Arc::ptr_eq(&self.owner, &h.owner) {
@@ -114,6 +168,8 @@ impl<G: FnMut() -> i32> Data<G> {
         if !Arc::ptr_eq(&self.owner, &h.owner) {
             return Err(Error::ForeignInstance);
         }
+        // The only way to a node's instance for writing: whatever the caller does with it is a new state.
+        self.revision = next_revision();
         self.nodes.get_mut(h.index).ok_or(Error::ForeignInstance)
     }
     fn create(
@@ -133,9 +189,10 @@ impl<G: FnMut() -> i32> Data<G> {
         // rather than invoking an equality-short-circuiting setter here.
         source.base = base;
         let mut value = Instance::new(definition.definition);
+        let idx = self.nodes.len();
         let handle = Handle {
             owner: self.owner.clone(),
-            index: self.nodes.len(),
+            index: idx,
             hash: (self.next_identity)(),
         };
         let mut observer = Dirty {
@@ -146,11 +203,15 @@ impl<G: FnMut() -> i32> Data<G> {
         value
             .replace_from(&source, &mut observer)
             .map_err(convert_error)?;
+        let id_index = key.id.index();
+        self.revision = next_revision();
         self.nodes.push(Node {
             key,
             handle: handle.clone(),
             value,
         });
+        debug_assert!(idx < u32::MAX as usize, "node count fits the by_id slot");
+        self.by_id[id_index] = idx as u32;
         Ok(Some(handle))
     }
     fn edit<R>(
@@ -198,12 +259,7 @@ impl<G: FnMut() -> i32> QueryWorld<Key, Handle> for Data<G> {
         key: Option<Key>,
         kind: ValueKind,
     ) -> Result<f64, Error> {
-        let key = key.ok_or(Error::NullAttribute)?;
-        let base = self.base(&key).ok_or(Error::MissingAttribute)?;
-        Ok(match kind {
-            ValueKind::Base => base,
-            ValueKind::Computed => self.catalog.attribute(key.id).definition.sanitize(base),
-        })
+        self.supplier_read(key.as_ref(), kind)
     }
     fn supplier_modifier_value(
         &mut self,
@@ -221,11 +277,7 @@ impl<G: FnMut() -> i32> QueryWorld<Key, Handle> for Data<G> {
         h: Handle,
         kind: ValueKind,
     ) -> Result<f64, Error> {
-        let value = &mut self.node_mut(&h)?.value;
-        Ok(match kind {
-            ValueKind::Computed => value.value(),
-            ValueKind::Base => value.base_value(),
-        })
+        self.instance_read(&h, kind)
     }
     fn instance_modifier(
         &mut self,
@@ -274,10 +326,10 @@ impl<G: FnMut() -> i32> AttributeAccess<Key, Handle> for Data<G> {
     }
 }
 /// An identity allocator that can be copied with its state, so the attributes holding it can be.
-pub trait Identities: FnMut() -> i32 {
+pub trait Identities: FnMut() -> i32 + Send + Sync {
     fn clone_box(&self) -> Box<dyn Identities>;
 }
-impl<F: FnMut() -> i32 + Clone + 'static> Identities for F {
+impl<F: FnMut() -> i32 + Clone + Send + Sync + 'static> Identities for F {
     fn clone_box(&self) -> Box<dyn Identities> {
         Box::new(self.clone())
     }
@@ -315,20 +367,31 @@ impl<G: FnMut() -> i32> LiveAttributes<G> {
                 hash: holder_hashes[id.index()],
             })
             .collect();
+        let by_id = vec![u32::MAX; bases.len()];
         Ok(Self {
             map: AttributeMap::default(),
             data: Data {
                 catalog,
                 bases,
                 keys,
+                by_id,
                 owner: Arc::new(()),
                 nodes: Vec::new(),
                 next_identity,
+                revision: next_revision(),
             },
         })
     }
     pub fn catalog(&self) -> &Arc<Catalog> {
         &self.data.catalog
+    }
+    /// Names the state of the instances: the same number twice means no instance was made, edited or
+    /// reset in between (every write takes a number from one counter for all maps, so no two states of
+    /// any maps share one, a copy excepted, which is the same state as what it was copied from). What
+    /// is computed from the instances alone (their values, what they sync) can be kept with it and
+    /// used again while it holds. The pending queues (`updates`, `sync`) are not part of it.
+    pub fn revision(&self) -> u64 {
+        self.data.revision
     }
     pub fn key(&self, name: &str) -> Option<Key> {
         self.data
@@ -352,8 +415,46 @@ impl<G: FnMut() -> i32> LiveAttributes<G> {
     pub fn has_modifier(&mut self, key: Option<Key>, id: &str) -> Result<bool, Error> {
         self.map.has_modifier(key, id, &mut self.data)
     }
-    pub fn value(&mut self, key: Option<Key>, kind: ValueKind) -> Result<f64, Error> {
-        self.map.value(key, kind, &mut self.data)
+    pub fn value(&self, key: Option<Key>, kind: ValueKind) -> Result<f64, Error> {
+        if let Some(key) = key.as_ref()
+            && Arc::ptr_eq(&self.data.catalog, &key.catalog)
+        {
+            return self.data.read_by_id(key.id, kind);
+        }
+        if let Some(handle) = self.map.instances.get(key.as_ref()) {
+            return self.data.instance_read(&handle, kind);
+        }
+        self.data.supplier_read(key.as_ref(), kind)
+    }
+    /// O(1) value lookup by registered attribute name without cloning `Key` or `Handle`.
+    pub fn value_of(&self, name: &str, kind: ValueKind) -> Result<f64, Error> {
+        let id = self.data.catalog.id(name).ok_or(Error::MissingAttribute)?;
+        self.data.read_by_id(id, kind)
+    }
+    /// `value_of(name, Computed)` when the read changes nothing: an instance that is not dirty (its cache is
+    /// current) or none at all (the registered base). None: the name is unknown, or reading would recompute
+    /// a dirty instance, which the caller leaves to `value_of`.
+    pub fn clean_value_of(&self, name: &str) -> Option<f64> {
+        let id = self.data.catalog.id(name)?;
+        match self.data.node_index(id) {
+            Some(node_idx) => {
+                let value = &self.data.nodes[node_idx].value;
+                (!value.is_dirty()).then(|| value.cached_value())
+            }
+            None => self.data.supplier_by_id(id, ValueKind::Computed).ok(),
+        }
+    }
+    fn cached_value_by_id(&self, id: AttributeId) -> Result<f64, Error> {
+        if let Some(node_idx) = self.data.node_index(id) {
+            return Ok(self.data.nodes[node_idx].value.cached_value());
+        }
+        self.data.supplier_by_id(id, ValueKind::Computed)
+    }
+    fn computed_value_by_id(&self, id: AttributeId) -> Result<f64, Error> {
+        if let Some(node_idx) = self.data.node_index(id) {
+            return Ok(self.data.nodes[node_idx].value.compute_value());
+        }
+        self.data.supplier_by_id(id, ValueKind::Computed)
     }
     /// The computed value exactly as the instance's cache holds it, without
     /// recomputing a dirty instance. An absent instance reads its supplier
@@ -362,25 +463,28 @@ impl<G: FnMut() -> i32> LiveAttributes<G> {
     /// thing that recomputes and clears the dirty flag, so a reader vanilla
     /// performs on some paths only must take this rather than `value`.
     pub fn cached_value(&self, key: Option<&Key>) -> Result<f64, Error> {
+        if let Some(key) = key
+            && Arc::ptr_eq(&self.data.catalog, &key.catalog)
+        {
+            return self.cached_value_by_id(key.id);
+        }
         if let Some(handle) = self.map.instances.get(key) {
             return Ok(self.data.node(&handle)?.value.cached_value());
         }
-        let key = key.ok_or(Error::NullAttribute)?;
-        let base = self.data.base(key).ok_or(Error::MissingAttribute)?;
-        Ok(self
-            .data
-            .catalog
-            .attribute(key.id)
-            .definition
-            .sanitize(base))
+        self.data.supplier_read(key, ValueKind::Computed)
     }
     /// `cached_value` of the attribute with this registered name.
     pub fn cached_value_of(&self, name: &str) -> Result<f64, Error> {
-        let key = self.key(name).ok_or(Error::MissingAttribute)?;
-        self.cached_value(Some(&key))
+        let id = self.data.catalog.id(name).ok_or(Error::MissingAttribute)?;
+        self.cached_value_by_id(id)
     }
     /// The computed value of the attribute, calculating current dirty modifiers if needed.
     pub fn computed_value(&self, key: Option<&Key>) -> Result<f64, Error> {
+        if let Some(key) = key
+            && Arc::ptr_eq(&self.data.catalog, &key.catalog)
+        {
+            return self.computed_value_by_id(key.id);
+        }
         if let Some(handle) = self.map.instances.get(key) {
             return Ok(self.data.node(&handle)?.value.compute_value());
         }
@@ -395,8 +499,8 @@ impl<G: FnMut() -> i32> LiveAttributes<G> {
     }
     /// `computed_value` of the attribute with this registered name.
     pub fn computed_value_of(&self, name: &str) -> Result<f64, Error> {
-        let key = self.key(name).ok_or(Error::MissingAttribute)?;
-        self.computed_value(Some(&key))
+        let id = self.data.catalog.id(name).ok_or(Error::MissingAttribute)?;
+        self.computed_value_by_id(id)
     }
     pub fn modifier_value(&mut self, key: Option<Key>, id: &str) -> Result<f64, Error> {
         self.map
@@ -455,5 +559,223 @@ impl<G: FnMut() -> i32> LiveAttributes<G> {
         definitions: &mut Definitions<Key>,
     ) -> Result<(), effects::Error<Error>> {
         stored::remove(definitions, &mut self.map, &mut self.data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        DATA_VERSION,
+        attributes::{Operation, Tooltip, entity::AddedAttribute},
+    };
+    use serde_json::json;
+
+    fn make_catalog(names: &[&str]) -> Arc<Catalog> {
+        let bits = |n: f64| format!("{:016x}", n.to_bits());
+        let attrs: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "id": name,
+                    "default": bits(1.0),
+                    "min": bits(0.0),
+                    "max": bits(1024.0),
+                    "syncable": true
+                })
+            })
+            .collect();
+        let mut defs = serde_json::Map::new();
+        for name in names {
+            defs.insert((*name).to_owned(), json!(bits(2.0)));
+        }
+        Arc::new(
+            Catalog::from_json(&json!({
+                "data_version": DATA_VERSION,
+                "attributes": attrs,
+                "entities": { "minecraft:player": defs }
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn by_id_and_well_known_match_hash_and_btree_lookups() {
+        let names = [
+            "minecraft:max_health",
+            "minecraft:movement_speed",
+            "minecraft:armor",
+            "minecraft:air_drag_modifier",
+        ];
+        let base_catalog = make_catalog(&names);
+        let extended = Arc::new(
+            base_catalog
+                .with_attributes(&[AddedAttribute {
+                    mod_id: "sample".into(),
+                    id: "sample:mana".into(),
+                    definition: super::super::Definition::basic(10.0),
+                    syncable: true,
+                    tooltip: Tooltip::default(),
+                }])
+                .unwrap(),
+        );
+        for name in names.into_iter().chain(["sample:mana"]) {
+            assert!(extended.id(name).is_some(), "missing id for {name}");
+        }
+        assert!(extended.id("minecraft:unknown_attr").is_none());
+
+        let hashes = [1, 2, 3, 4];
+        let mut next = 10;
+        let mut attrs = LiveAttributes::new(base_catalog, "minecraft:player", &hashes, || {
+            next += 1;
+            next
+        })
+        .unwrap();
+        let hp = attrs.key("minecraft:max_health").unwrap();
+        let h = attrs.get_instance(Some(hp.clone())).unwrap().unwrap();
+        attrs
+            .edit(&h, |inst, obs| {
+                inst.add_permanent(
+                    Modifier::new("test:bonus", 4.0, Operation::AddValue).unwrap(),
+                    obs,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            attrs
+                .value_of("minecraft:max_health", ValueKind::Computed)
+                .unwrap(),
+            6.0
+        );
+        assert_eq!(attrs.cached_value_of("minecraft:max_health").unwrap(), 6.0);
+        assert_eq!(
+            attrs.computed_value_of("minecraft:max_health").unwrap(),
+            6.0
+        );
+        assert_eq!(attrs.value(Some(hp.clone()), ValueKind::Base).unwrap(), 2.0);
+        assert_eq!(attrs.cached_value(Some(&hp)).unwrap(), 6.0);
+        assert_eq!(attrs.computed_value(Some(&hp)).unwrap(), 6.0);
+        assert_eq!(
+            attrs
+                .value_of("minecraft:armor", ValueKind::Computed)
+                .unwrap(),
+            2.0
+        );
+        assert!(
+            attrs
+                .value_of("minecraft:missing", ValueKind::Computed)
+                .is_err()
+        );
+    }
+    /// `clean_value_of` answers what `value_of` would, only when the read recomputes nothing; a dirty
+    /// instance is left alone.
+    #[test]
+    fn clean_value_of_reads_only_what_a_read_leaves_unchanged() {
+        let names = ["minecraft:max_health", "minecraft:armor"];
+        let catalog = make_catalog(&names);
+        let mut next = 10;
+        let mut attrs = LiveAttributes::new(catalog, "minecraft:player", &[1, 2], || {
+            next += 1;
+            next
+        })
+        .unwrap();
+        // No instance: the registered base.
+        assert_eq!(attrs.clean_value_of("minecraft:armor"), Some(2.0));
+        assert_eq!(attrs.clean_value_of("minecraft:missing"), None);
+        let hp = attrs.key("minecraft:max_health").unwrap();
+        let h = attrs.get_instance(Some(hp)).unwrap().unwrap();
+        attrs
+            .edit(&h, |inst, obs| {
+                inst.add_permanent(
+                    Modifier::new("test:bonus", 4.0, Operation::AddValue).unwrap(),
+                    obs,
+                )
+            })
+            .unwrap();
+        // Dirty or not after the edit, never a stale answer.
+        let before = attrs.clean_value_of("minecraft:max_health");
+        assert!(before.is_none() || before == Some(6.0));
+        let read = attrs
+            .value_of("minecraft:max_health", ValueKind::Computed)
+            .unwrap();
+        assert_eq!(read, 6.0);
+        assert_eq!(attrs.clean_value_of("minecraft:max_health"), Some(read));
+    }
+    fn player_attributes() -> LiveAttributes<impl FnMut() -> i32 + Clone> {
+        let names = ["minecraft:max_health", "minecraft:movement_speed"];
+        let mut next = 10;
+        LiveAttributes::new(
+            make_catalog(&names),
+            "minecraft:player",
+            &[1, 2],
+            move || {
+                next += 1;
+                next
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_revision_changes_with_every_write_and_with_no_read() {
+        let mut attrs = player_attributes();
+        let fresh = attrs.revision();
+        let key = attrs.key("minecraft:max_health").unwrap();
+        // Reads leave it alone.
+        let _ = attrs.value(Some(key.clone()), ValueKind::Computed).unwrap();
+        let _ = attrs
+            .value_of("minecraft:max_health", ValueKind::Base)
+            .unwrap();
+        let _ = attrs.cached_value_of("minecraft:max_health").unwrap();
+        let _ = attrs.computed_value_of("minecraft:max_health").unwrap();
+        let _ = attrs.instances().count();
+        assert_eq!(attrs.revision(), fresh);
+        // An instance made, a modifier added, a base set, an instance reset: each is a new revision.
+        let handle = attrs.get_instance(Some(key.clone())).unwrap().unwrap();
+        let created = attrs.revision();
+        assert_ne!(created, fresh);
+        attrs
+            .edit(&handle, |inst, obs| {
+                inst.add_permanent(
+                    Modifier::new("test:bonus", 4.0, Operation::AddValue).unwrap(),
+                    obs,
+                )
+            })
+            .unwrap();
+        let modified = attrs.revision();
+        assert_ne!(modified, created);
+        attrs
+            .edit(&handle, |inst, obs| inst.set_base_value(7.0, obs))
+            .unwrap();
+        let based = attrs.revision();
+        assert_ne!(based, modified);
+        attrs.reset_base(Some(key)).unwrap();
+        assert_ne!(attrs.revision(), based);
+    }
+
+    #[test]
+    fn a_copy_keeps_the_revision_until_either_is_written_and_then_they_differ() {
+        let mut attrs = player_attributes();
+        let key = attrs.key("minecraft:movement_speed").unwrap();
+        let handle = attrs.get_instance(Some(key)).unwrap().unwrap();
+        let mut copy = attrs.clone();
+        assert_eq!(copy.revision(), attrs.revision());
+        let edit = |map: &mut LiveAttributes<_>, handle: &Handle| {
+            map.edit(handle, |inst, obs| inst.set_base_value(3.0, obs))
+                .unwrap()
+        };
+        edit(&mut copy, &handle);
+        assert_ne!(copy.revision(), attrs.revision());
+        // The same write to each leaves them different: a revision names a state, not a count.
+        edit(&mut attrs, &handle);
+        assert_ne!(copy.revision(), attrs.revision());
+    }
+
+    #[test]
+    fn two_maps_never_share_a_revision() {
+        assert_ne!(
+            player_attributes().revision(),
+            player_attributes().revision()
+        );
     }
 }

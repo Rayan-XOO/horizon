@@ -1,0 +1,2 @@
+# horizon-rust/horizon#21918: exercise a saved world preset and a cancelling mod on the integrated server.
+horizon-client game::initial_spawn::preset_spawn_tests::a_cancelled_spawn_takes_precedence_over_a_saved_search_center lib daily resources

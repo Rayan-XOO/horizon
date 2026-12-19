@@ -1,0 +1,2 @@
+# Controls from a native title menu through the game options path.
+horizon-client game::native_title_request::tests::a_named_options_page_opens_on_the_next_title_frame_and_closes_to_title lib daily resources

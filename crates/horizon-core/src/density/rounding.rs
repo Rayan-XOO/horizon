@@ -20,7 +20,7 @@ impl RoundMode {
                 }
             }
             Self::Round => {
-                // Math.round(float): ties go toward positive infinity, NaNs
+                // Java's float rounding: ties go toward positive infinity, NaNs
                 // become zero, and the result saturates to Java's int domain.
                 let bits = value.to_bits() as i32;
                 let shift = 149 - ((bits >> 23) & 0xff);
@@ -55,6 +55,16 @@ pub struct RoundSampler {
     pub multiple: Option<Arc<dyn DensitySampler>>,
 }
 impl DensitySampler for RoundSampler {
+    fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        Some(
+            std::iter::once(&self.input)
+                .chain(self.multiple.iter())
+                .collect(),
+        )
+    }
+    fn scalar_matches_volume_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        self.pointwise_inputs()
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

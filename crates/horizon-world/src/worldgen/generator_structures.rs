@@ -1,4 +1,5 @@
 //! STRUCTURE_STARTS / STRUCTURE_REFERENCES for the chunk generator.
+use super::structure_terrain::{Answer, LandContext, Request};
 use super::{
     biome::BiomeId,
     block_feature::FeatureBlockBindings,
@@ -7,19 +8,23 @@ use super::{
         StructureResources,
         jigsaw::PoolPiece,
         start::{
-            Piece, Rings, StartContext, StructureDef, StructureRegistry, StructureStart,
-            beardifier, create_starts, create_starts_with_saved, may_start, try_generate,
+            Piece, Rings, StartContext, StructureDef, StructureKind, StructureRegistry,
+            StructureStart, beardifier, create_starts, create_starts_with_saved, may_start,
+            trim_starts, try_generate,
         },
         stronghold::RingSearch,
     },
 };
-use horizon_core::{density::Beardifier, position::ChunkPos};
+use horizon_core::{
+    density::Beardifier, fast_hash::FxHashMap, geometry::Direction, position::ChunkPos,
+};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, RwLock, TryLockError,
+        Arc, Mutex, OnceLock, RwLock, TryLockError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -41,6 +46,9 @@ pub(super) struct StructureState {
     starts: StartCache,
     saved: OnceLock<Arc<super::generator::SavedStructureStarts>>,
     start_work: ChunkWork,
+    /// Builds another worker was already running when asked for: how much
+    /// queueing on chunk builds this generator has seen (see `references`).
+    contention: AtomicUsize,
     /// Concentric ring positions, computed on first use and shared with
     /// later generators of the same seed and dimension.
     rings: Arc<OnceLock<Rings>>,
@@ -50,15 +58,18 @@ pub(super) struct StructureState {
     pub(super) ring_seed: Option<i64>,
     /// The biome source is a `FixedBiomeSource` (a single-biome world, a superflat one).
     pub(super) fixed_biome: bool,
-    /// `StructureRegistry::zone_reach`.
-    zone_reach: i32,
+    /// Original full-table trigger distance if an exclusion targets rings.
+    ring_zone_reach: Option<i32>,
+    /// The biome registry by name, for a `structure_terrain` provider's terrain.
+    biome_names: super::structure_terrain::BiomeNames,
+    /// The level's chunk shaper, whose `keeps_piece` trims every new start
+    /// (`chunk_shaper::chunk_shaper_for`).
+    piece_filter: OnceLock<Arc<dyn horizon_core::chunk_shape::ChunkShaper>>,
 }
 
-/// generateRingPositions' biome searches, shared out. Vanilla runs each as
-/// its own task on its worker pool; here every thread that needs the rings
-/// before they exist takes searches until none are left, then waits for the
-/// ones others took. Done by the first thread alone, the 128 stronghold
-/// searches kept every other worker blocked for seconds after each world load.
+/// Chunk generation resolves just the searches that can affect a start.
+/// A full lookup distributes the remaining searches among its callers.
+/// Both paths share one result per search, in the original ring order.
 struct RingWork {
     /// The biome source is a `FixedBiomeSource`, which has its own horizontal search.
     fixed: bool,
@@ -68,8 +79,8 @@ struct RingWork {
     searches: Vec<(usize, RingSearch)>,
     next: AtomicUsize,
     found: Vec<OnceLock<ChunkPos>>,
-    left: Mutex<usize>,
-    finished: Condvar,
+    /// A terrain provider can supply different biome sources to different chunks.
+    provider: Mutex<()>,
 }
 impl RingWork {
     fn new(sets: Vec<(usize, Vec<RingSearch>)>) -> Self {
@@ -83,40 +94,68 @@ impl RingWork {
             sets: indices,
             next: AtomicUsize::new(0),
             found: (0..searches.len()).map(|_| OnceLock::new()).collect(),
-            left: Mutex::new(searches.len()),
-            finished: Condvar::new(),
+            provider: Mutex::new(()),
             searches,
         }
     }
-    /// Run searches until none are left to take, then wait for the rest.
+    fn resolve(
+        &self,
+        index: usize,
+        preferred: &BTreeSet<BiomeId>,
+        biomes: &mut dyn FnMut(&[[i32; 3]]) -> Vec<BiomeId>,
+    ) -> ChunkPos {
+        *self.found[index].get_or_init(|| {
+            let search = &self.searches[index].1;
+            if self.fixed {
+                search.find_fixed(preferred, biomes)
+            } else {
+                search.find(preferred, biomes)
+            }
+        })
+    }
+
+    /// Without ring exclusions, only this exact start chunk matters.
+    /// A later full lookup can reuse each result, never the partial map.
+    fn nearby<'a>(
+        &self,
+        chunk: ChunkPos,
+        name: impl Fn(usize) -> String,
+        preferred: impl Fn(usize) -> &'a BTreeSet<BiomeId>,
+        biomes: &mut dyn FnMut(&[[i32; 3]]) -> Vec<BiomeId>,
+    ) -> Rings {
+        let mut rings = Rings::new();
+        for (index, (set, search)) in self.searches.iter().enumerate() {
+            if !search.may_land_near(chunk.x, chunk.z, 0) {
+                continue;
+            }
+            let pos = self.resolve(index, preferred(*set), biomes);
+            if pos == chunk {
+                rings.entry(name(*set)).or_default().push(pos);
+            }
+        }
+        rings
+    }
+
+    /// Full lookups share the work. A closing world's background thread
+    /// can stop between searches, never partway through a claimed slot.
     fn help<'a>(
         &self,
         preferred: impl Fn(usize) -> &'a BTreeSet<BiomeId>,
         biomes: &mut dyn FnMut(&[[i32; 3]]) -> Vec<BiomeId>,
-    ) {
-        loop {
+        keep_searching: &dyn Fn() -> bool,
+    ) -> bool {
+        while keep_searching() {
             let i = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some((set, search)) = self.searches.get(i) else {
-                break;
+            let Some((set, _)) = self.searches.get(i) else {
+                return true;
             };
-            let found = if self.fixed {
-                search.find_fixed(preferred(*set), biomes)
-            } else {
-                search.find(preferred(*set), biomes)
-            };
-            let _ = self.found[i].set(found);
-            let mut left = self.left.lock().unwrap();
-            *left -= 1;
-            if *left == 0 {
-                self.finished.notify_all();
-            }
+            self.resolve(i, preferred(*set), biomes);
         }
-        let mut left = self.left.lock().unwrap();
-        while *left > 0 {
-            left = self.finished.wait(left).unwrap();
-        }
+        false
     }
-    /// The positions by set name, once every search is done.
+
+    /// After every slot has been claimed, wait for the searches still
+    /// running on other workers and assemble them in vanilla order.
     fn rings(&self, name: impl Fn(usize) -> String) -> Rings {
         let mut rings: Rings = self
             .sets
@@ -125,7 +164,7 @@ impl RingWork {
             .collect();
         for ((set, _), found) in self.searches.iter().zip(&self.found) {
             if let Some(positions) = rings.get_mut(&name(*set)) {
-                positions.push(*found.get().expect("every search finished"));
+                positions.push(*found.wait());
             }
         }
         rings
@@ -138,7 +177,75 @@ impl RingWork {
 /// outposts' and trial chambers' jigsaws on the server thread, where natural
 /// spawning asks about them. Most entries are chunks with no start.
 const START_CACHE_LIMIT: usize = 262_144;
+/// Chunks holding a start kept per generation. About one chunk in ninety has
+/// one, and a start (a village's pieces and their jigsaws) takes some 70 KB:
+/// bounded by [`START_CACHE_LIMIT`] alone, a server whose players had spread
+/// over the map kept some 6,000 of them, 400 MB, a day after it started. A
+/// player's surroundings hold some 20.
+const START_HELD_LIMIT: usize = 2_048;
 const START_SHARDS: usize = 64;
+/// Contended chunk builds a generator must have seen before `references`
+/// spends a wait on halo chunks instead of idling on the busy chunk's lock
+/// (see `help_halo`). Below this there is too little queueing to convert:
+/// the waiter is usually alone, and halo chunks past the window are rarely
+/// asked for next, so helping costs more than the wait it replaces.
+const HALO_HELP_GATE: usize = 32;
+/// Halo chunks one wait on a busy chunk may build at most. Bounds the
+/// speculation when the busy build is a long one: the waiter helps while
+/// blocked, then takes the old blocking wait.
+const HALO_HELP_CAP: usize = 256;
+/// Halo rings scanned for helping: just outside the 17x17 reference window
+/// (rings 9..=24 by Chebyshev distance from the chunk).
+const HALO_RING_MIN: i32 = 9;
+const HALO_RING_MAX: i32 = 24;
+
+/// The halo positions around a chunk in the order `references` used to
+/// materialise them: ring by ring outward, each ring's perimeter in
+/// `(dx, dz)` order. Generated on demand so a contended `references` call
+/// pays only for the candidates it actually scans: the positions are pure
+/// arithmetic on the centre, and most waits help for only a few builds (or
+/// none, while the gate is closed), so building the whole 2,112-entry ring
+/// list up front was pure overhead on every contended call.
+struct HaloCursor {
+    ring: i32,
+    dx: i32,
+    dz: i32,
+}
+impl HaloCursor {
+    fn new() -> Self {
+        Self {
+            ring: HALO_RING_MIN,
+            dx: -HALO_RING_MIN,
+            dz: -HALO_RING_MIN,
+        }
+    }
+    fn advance(&mut self) {
+        self.dz += 1;
+        if self.dz > self.ring {
+            self.dz = -self.ring;
+            self.dx += 1;
+            if self.dx > self.ring {
+                self.ring += 1;
+                self.dx = -self.ring;
+                self.dz = -self.ring;
+            }
+        }
+    }
+    fn next_position(&mut self, centre: ChunkPos) -> Option<ChunkPos> {
+        while self.ring <= HALO_RING_MAX {
+            let at = ChunkPos::new(
+                centre.x.wrapping_add(self.dx),
+                centre.z.wrapping_add(self.dz),
+            );
+            let on_ring = i32::max(self.dx.abs(), self.dz.abs()) == self.ring;
+            self.advance();
+            if on_ring {
+                return Some(at);
+            }
+        }
+        None
+    }
+}
 
 /// The built starts by chunk, in shards: a lookup locks one shard for
 /// reading. Each generated chunk reads the 289 start chunks around it
@@ -156,15 +263,32 @@ struct StartCache {
 }
 #[derive(Default)]
 struct StartShard {
-    new: HashMap<(i32, i32), Starts>,
-    old: HashMap<(i32, i32), Starts>,
+    new: FxHashMap<(i32, i32), Starts>,
+    old: FxHashMap<(i32, i32), Starts>,
+    /// The chunks in `new` that hold a start.
+    new_held: usize,
 }
 impl StartShard {
-    /// Room for one more in the new generation.
-    fn make_room(&mut self) {
-        if self.new.len() >= START_CACHE_LIMIT / START_SHARDS {
-            self.old = std::mem::take(&mut self.new);
+    /// Takes `key`'s starts out of either generation.
+    fn take(&mut self, key: (i32, i32)) -> Option<Starts> {
+        if let Some(found) = self.new.remove(&key) {
+            self.new_held -= usize::from(!found.is_empty());
+            return Some(found);
         }
+        self.old.remove(&key)
+    }
+    /// Puts `key`, in neither generation, in the new one, which becomes the old
+    /// one first when it is full ([`START_CACHE_LIMIT`], [`START_HELD_LIMIT`]).
+    fn put(&mut self, key: (i32, i32), starts: Starts) {
+        let held = !starts.is_empty();
+        if self.new.len() >= START_CACHE_LIMIT / START_SHARDS
+            || held && self.new_held >= START_HELD_LIMIT / START_SHARDS
+        {
+            self.old = std::mem::take(&mut self.new);
+            self.new_held = 0;
+        }
+        self.new_held += usize::from(held);
+        self.new.insert(key, starts);
     }
 }
 impl StartCache {
@@ -192,21 +316,16 @@ impl StartCache {
             return Some(found.clone());
         }
         let found = write.old.remove(&key)?;
-        write.make_room();
-        write.new.insert(key, found.clone());
+        write.put(key, found.clone());
         Some(found)
     }
     /// Keeps `starts` unless another thread built the same chunk's first:
     /// everyone keeps the first, so placement state on its pieces is shared.
     fn insert_first(&self, key: (i32, i32), starts: Starts) -> Starts {
         let mut shard = self.shard(key).write().unwrap();
-        let first = shard.new.remove(&key).or_else(|| shard.old.remove(&key));
-        shard.make_room();
-        shard
-            .new
-            .entry(key)
-            .or_insert(first.unwrap_or(starts))
-            .clone()
+        let kept = shard.take(key).unwrap_or(starts);
+        shard.put(key, kept.clone());
+        kept
     }
     /// Chunks cached, and how many of them hold a start.
     fn census(&self) -> (usize, usize) {
@@ -225,11 +344,8 @@ impl StartCache {
     }
     fn replace(&self, key: (i32, i32), starts: Starts) {
         let mut shard = self.shard(key).write().unwrap();
-        shard.old.remove(&key);
-        if !shard.new.contains_key(&key) {
-            shard.make_room();
-        }
-        shard.new.insert(key, starts);
+        shard.take(key);
+        shard.put(key, starts);
     }
     fn clear(&self) {
         for shard in &self.shards {
@@ -238,25 +354,32 @@ impl StartCache {
     }
 }
 
-fn biome_set(data: &GeneratorData, value: &Value) -> Result<BTreeSet<BiomeId>, super::DecodeError> {
-    let names: Vec<&str> = match value {
-        Value::String(s) => vec![s.as_str()],
-        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
-    };
-    let mut out = BTreeSet::new();
-    for name in names {
-        match name.strip_prefix('#') {
-            Some(tag) => {
-                for biome in data.biome_tags.get(tag).into_iter().flatten() {
-                    out.extend(data.biome_id(biome));
-                }
-            }
-            None => out.extend(data.biome_id(name)),
-        }
+#[path = "generator_structures/biome_set.rs"]
+mod biome_set;
+use biome_set::{StructureBiomes, biome_set};
+impl GeneratorData {
+    pub(super) fn structure_biome_set(
+        &self,
+        value: &Value,
+    ) -> Result<BTreeSet<BiomeId>, super::DecodeError> {
+        biome_set(&StructureBiomes(self), value)
     }
-    Ok(out)
+    pub(in crate::worldgen) fn structure_block_bindings(
+        &self,
+    ) -> Result<FeatureBlockBindings<'static>, super::DecodeError> {
+        let mut bindings = self.feature_block_bindings()?;
+        // Processors that test what a block is made of read canOcclude.
+        if let Some(blocks) = self
+            .feature_resources
+            .as_ref()
+            .and_then(|r| r.blocks.as_ref())
+        {
+            bindings = bindings.with_block_properties(&blocks.properties)?;
+        }
+        Ok(bindings)
+    }
 }
+
 impl StructureState {
     pub(super) fn new(
         data: &Arc<GeneratorData>,
@@ -266,10 +389,13 @@ impl StructureState {
         let (Some(resources), Some(raw)) = (&data.structures, &data.structure_resources) else {
             return Ok(None);
         };
-        let registry =
-            StructureRegistry::new(&raw.structures, &raw.sets, raw.pools.clone(), &|value| {
-                biome_set(data, value)
-            })?;
+        let registry = StructureRegistry::new(
+            &raw.structures,
+            &raw.sets,
+            raw.pools.clone(),
+            &|value| biome_set(&StructureBiomes(data), value),
+            super::structure::mod_types::mod_structure_types(),
+        )?;
         let possible_sets = registry
             .sets
             .iter()
@@ -285,18 +411,12 @@ impl StructureState {
         for (i, def) in registry.structures.iter().enumerate() {
             by_step[def.step].push(i);
         }
-        let mut bindings = data.feature_block_bindings()?;
-        // Processors that test what a block is made of read canOcclude.
-        if let Some(blocks) = data
-            .feature_resources
-            .as_ref()
-            .and_then(|r| r.blocks.as_ref())
-        {
-            bindings = bindings.with_block_properties(&blocks.properties)?;
-        }
-        let zone_reach = registry.zone_reach();
+        let bindings = data.structure_block_bindings()?;
+        let ring_zone_reach = registry.ring_zone_reach();
+        let biome_names = super::structure_terrain::BiomeNames::new(data.biome_names());
         Ok(Some(Self {
-            zone_reach,
+            ring_zone_reach,
+            biome_names,
             registry,
             resources: resources.clone(),
             bindings,
@@ -305,10 +425,12 @@ impl StructureState {
             starts: StartCache::new(),
             saved: OnceLock::new(),
             start_work: ChunkWork::new(),
+            contention: AtomicUsize::new(0),
             rings,
             ring_work: OnceLock::new(),
             ring_seed: None,
             fixed_biome: false,
+            piece_filter: OnceLock::new(),
         }))
     }
     /// `FlatLevelGeneratorSettings.structureOverrides`: only the structure sets named
@@ -342,50 +464,97 @@ impl StructureState {
         &self,
         context: &mut impl StartContext,
         set: &str,
+        keep_searching: &dyn Fn() -> bool,
     ) -> Option<Vec<ChunkPos>> {
-        self.rings(context).get(set).cloned()
+        self.rings(context, keep_searching)?.get(set).cloned()
+    }
+    fn new_ring_work(&self, context: &impl StartContext) -> RingWork {
+        let mut work = RingWork::new(self.registry.ring_searches(
+            &self.possible_sets,
+            self.ring_seed.unwrap_or_else(|| context.seed()),
+        ));
+        work.fixed = self.fixed_biome;
+        work
     }
     fn ring_work(&self, context: &impl StartContext) -> &RingWork {
-        self.ring_work.get_or_init(|| {
-            let mut work = RingWork::new(self.registry.ring_searches(
-                &self.possible_sets,
-                self.ring_seed.unwrap_or_else(|| context.seed()),
-            ));
-            work.fixed = self.fixed_biome;
-            work
-        })
+        self.ring_work.get_or_init(|| self.new_ring_work(context))
     }
-    /// The concentric ring positions, computing them with the threads that
-    /// need them first (see `RingWork`).
-    fn rings(&self, context: &mut impl StartContext) -> &Rings {
+    /// Publish only complete tables. With one biome source a later caller
+    /// can finish an interrupted warmup using the same per-search results.
+    fn rings(
+        &self,
+        context: &mut impl StartContext,
+        keep_searching: &dyn Fn() -> bool,
+    ) -> Option<&Rings> {
         if let Some(rings) = self.rings.get() {
-            return rings;
+            return Some(rings);
         }
         let work = self.ring_work(context);
-        let registry = &self.registry;
-        work.help(|set| registry.ring_biomes(set), &mut |quarts| {
-            context.noise_biomes(quarts)
-        });
-        self.rings
-            .get_or_init(|| work.rings(|set| registry.sets[set].name.clone()))
-    }
-    /// The rings a chunk's starts are decided with. Before they are known,
-    /// a chunk no ring search can end near (with the exclusion zones' reach)
-    /// is decided without them: no ring chunk is near it, which is what the
-    /// rings would say. Strongholds lie 1,400 blocks out or more, so a new
-    /// world's first chunks don't wait for the 128 biome searches (seconds
-    /// on four threads); they run when a chunk near a ring needs them.
-    fn rings_for(&self, context: &mut impl StartContext, chunk: ChunkPos) -> &Rings {
-        static NONE: Rings = Rings::new();
-        if let Some(rings) = self.rings.get() {
-            return rings;
+        if super::structure_terrain::any_registered() {
+            // One provider answer must supply every search. Discard a cancelled
+            // warmup's private results instead of mixing them with another chunk.
+            let _guard = work.provider.lock().unwrap();
+            if let Some(rings) = self.rings.get() {
+                return Some(rings);
+            }
+            return self.finish_rings(&self.new_ring_work(context), context, keep_searching);
         }
-        let near = self
-            .ring_work(context)
-            .searches
-            .iter()
-            .any(|(_, search)| search.may_land_near(chunk.x, chunk.z, self.zone_reach));
-        if near { self.rings(context) } else { &NONE }
+        self.finish_rings(work, context, keep_searching)
+    }
+
+    fn finish_rings(
+        &self,
+        work: &RingWork,
+        context: &mut impl StartContext,
+        keep_searching: &dyn Fn() -> bool,
+    ) -> Option<&Rings> {
+        let registry = &self.registry;
+        if !work.help(
+            |set| registry.ring_biomes(set),
+            &mut |quarts| context.noise_biomes(quarts),
+            keep_searching,
+        ) {
+            return None;
+        }
+        Some(
+            self.rings
+                .get_or_init(|| work.rings(|set| registry.sets[set].name.clone())),
+        )
+    }
+
+    /// A recursive exclusion can revisit a set beyond the sum of the
+    /// margins. Keep that sum as the original trigger, never as a cutoff
+    /// on the ordered list. Providers also depend on which chunk goes first.
+    fn full_ring_margin(&self) -> Option<i32> {
+        self.ring_zone_reach.or_else(|| {
+            super::structure_terrain::any_registered().then(|| self.registry.zone_reach())
+        })
+    }
+
+    /// Use a completed table when one exists. Otherwise resolve only the
+    /// searches whose vanilla search squares can reach the chunk, where safe.
+    fn rings_for(&self, context: &mut impl StartContext, chunk: ChunkPos) -> Cow<'_, Rings> {
+        if let Some(rings) = self.rings.get() {
+            return Cow::Borrowed(rings);
+        }
+        let registry = &self.registry;
+        let work = self.ring_work(context);
+        if let Some(reach) = self.full_ring_margin() {
+            if work
+                .searches
+                .iter()
+                .any(|(_, search)| search.may_land_near(chunk.x, chunk.z, reach))
+            {
+                return Cow::Borrowed(self.rings(context, &|| true).expect("uninterrupted search"));
+            }
+            return Cow::Owned(Rings::new());
+        }
+        Cow::Owned(work.nearby(
+            chunk,
+            |set| registry.sets[set].name.clone(),
+            |set| registry.ring_biomes(set),
+            &mut |quarts| context.noise_biomes(quarts),
+        ))
     }
     /// The structures of the random-spread sets whose start chunk is `chunk`, each with
     /// [`may_start`]'s answer, for tests.
@@ -396,12 +565,11 @@ impl StructureState {
         chunk: ChunkPos,
     ) -> Vec<(String, bool)> {
         let seed = context.seed();
-        let rings = self.rings_for(context, chunk).clone();
+        let rings = self.rings_for(context, chunk);
         let mut checks = Vec::new();
         for &si in &self.possible_sets {
             let set = &self.registry.sets[si];
             if set.spacing().is_none()
-                || StructureRegistry::potential_chunk(set, seed, chunk.x, chunk.z) != Some(chunk)
                 || !(self.registry).is_structure_chunk(set, seed, chunk.x, chunk.z, &rings)
             {
                 continue;
@@ -414,6 +582,7 @@ impl StructureState {
                     context,
                     s,
                     chunk,
+                    self.registry.placement_seed(set, seed, chunk),
                 );
                 checks.push((self.registry.structures[s].name.clone(), may));
             }
@@ -445,11 +614,20 @@ impl StructureState {
         self.build_starts(context, chunk, true)
             .expect("waits for another worker's build")
     }
+    /// The starts a chunk owns when they are cached already, else None: nothing is read from
+    /// the save and nothing is built, for a read that may load no chunk.
+    pub(super) fn cached_starts_at(&self, chunk: ChunkPos) -> Option<Starts> {
+        self.starts.get((chunk.x, chunk.z))
+    }
     /// The starts a chunk saved (`structures.starts`), which vanilla loads with their pieces
     /// (`StructureStart.loadStaticStart`) so that the neighbours place the parts that cross
     /// into them and the beardifier shapes the terrain around them. A jigsaw start (villages,
     /// outposts, bastions, ancient cities, trial chambers, trail ruins) is loaded from its
-    /// saved pieces (`PoolPiece::from_saved`). Another structure's pieces have no loader yet:
+    /// saved pieces (`PoolPiece::from_saved`); a template piece (shipwrecks, ocean ruins,
+    /// ruined portals, igloos, mansions, nether fossils and end cities) loads through
+    /// `saved_templates::read`, and a piece that reads its own tags (the mineshaft, fortress
+    /// and stronghold families and the swamp hut) through `saved_legacy::read`.
+    /// A piece of another type has no loader yet:
     /// it is the start this generator makes in the chunk when that one has the same name and the
     /// same pieces' box (the same layout from the same seed), else the name and box alone (found
     /// by `/locate` and maps, but not placed).
@@ -465,11 +643,37 @@ impl StructureState {
             .filter_map(|start| {
                 let index = (self.registry.structures.iter()).position(|s| s.name == start.name)?;
                 let def = &self.registry.structures[index];
+                if matches!(&def.kind, StructureKind::Monument(_)) {
+                    // An old chunk's monument is `StructureStart.loadStaticStart`'s
+                    // `PiecesContainer.load` plus `regeneratePiecesAfterLoad` too: the first
+                    // saved piece that loads supplies the box and orientation, and the
+                    // rooms are built again from the seed.
+                    let top = start.pieces.iter().find_map(|piece| {
+                        saved_anchor(piece, |piece| {
+                            Self::saved_piece(piece, def, &self.resources, &self.bindings)
+                        })
+                    });
+                    if let Some((bounding_box, orientation)) = top {
+                        let piece =
+                            super::structure::monument::MonumentBuilding::regenerate_after_load(
+                                bounding_box,
+                                orientation,
+                                chunk,
+                                self.saved_layout_seed(index, context, chunk),
+                            );
+                        return Some(Arc::new(StructureStart::new(
+                            index,
+                            def,
+                            chunk,
+                            vec![Piece::Legacy(Box::new(piece))],
+                        )));
+                    }
+                }
                 if !start.pieces.is_empty()
                     && let Some(pieces) = start
                         .pieces
                         .iter()
-                        .map(|piece| self.saved_pool_piece(piece))
+                        .map(|piece| Self::saved_piece(piece, def, &self.resources, &self.bindings))
                         .collect::<Option<Vec<_>>>()
                 {
                     return Some(Arc::new(StructureStart::new(index, def, chunk, pieces)));
@@ -477,15 +681,15 @@ impl StructureState {
                 if let Some(bounds) = start.bounds {
                     let made = generated.get_or_insert_with(|| {
                         let rings = self.rings_for(context, chunk);
-                        create_starts(
+                        self.trimmed(create_starts(
                             &self.registry,
                             &self.resources,
                             &self.bindings,
                             context,
                             &self.possible_sets,
-                            rings,
+                            &rings,
                             chunk,
-                        )
+                        ))
                         .into_iter()
                         .map(Arc::new)
                         .collect()
@@ -511,24 +715,83 @@ impl StructureState {
                     chunk,
                     references: 0,
                     pieces: Vec::new(),
-                    bounding_box: crate::worldgen::structure::BoundingBox::new(
+                    bounding_box: horizon_core::bounding_box::BoundingBox::new(
                         [x0, y0, z0],
                         [x1, y1, z1],
                     ),
+                    pieces_bounding_box: horizon_core::bounding_box::BoundingBox::new(
+                        [0; 3], [0; 3],
+                    ),
+                    has_settling_piece: false,
+                    has_piece_beardifier: false,
                 }))
             })
             .collect();
         Arc::new(starts)
     }
     /// A saved `minecraft:jigsaw` piece, or `None` for any other piece or one that does not decode.
-    fn saved_pool_piece(&self, piece: &crate::nbt::Tag) -> Option<Piece> {
+    fn saved_pool_piece(
+        piece: &horizon_core::nbt::Tag,
+        resources: &StructureResources,
+        bindings: &FeatureBlockBindings<'_>,
+    ) -> Option<Piece> {
         saved_piece_id(piece)?;
-        PoolPiece::from_saved(&tag_json(piece), &self.resources, &self.bindings)
+        PoolPiece::from_saved(&tag_json(piece), resources, bindings)
             .ok()
             .map(Piece::Pool)
     }
+    /// A saved piece, as `StructureStart.loadStaticStart` loads it: a jigsaw
+    /// piece from `PoolPiece::from_saved`, a template piece from
+    /// `saved_templates::read`, a vanilla legacy piece that reads its own tags
+    /// from `saved_legacy::read`, a mod type's piece from its `load_piece` (the
+    /// `StructurePieceType` is the loader), none otherwise. `None` leaves the
+    /// whole start to the fallback above.
+    fn saved_piece(
+        piece: &horizon_core::nbt::Tag,
+        def: &StructureDef,
+        resources: &StructureResources,
+        bindings: &FeatureBlockBindings<'_>,
+    ) -> Option<Piece> {
+        if let Some(pool) = Self::saved_pool_piece(piece, resources, bindings) {
+            return Some(pool);
+        }
+        let horizon_core::nbt::Tag::Compound(map) = piece else {
+            return None;
+        };
+        let id = match map.get(&"id".into()) {
+            Some(horizon_core::nbt::Tag::String(s)) => s.to_string_lossy(),
+            _ => return None,
+        };
+        let vanilla = id.strip_prefix("minecraft:").unwrap_or(&id);
+        if let Some(legacy) =
+            super::structure::saved_templates::read(vanilla, piece, resources, bindings)
+        {
+            return Some(Piece::Legacy(legacy));
+        }
+        if let Some(legacy) = super::structure::saved_legacy::read(vanilla, piece, def) {
+            return Some(Piece::Legacy(legacy));
+        }
+        let types = super::structure::mod_types::mod_structure_types();
+        types
+            .get(&*id)?
+            .load_piece(resources.registry, map)
+            .map(Piece::Legacy)
+    }
     pub(super) fn set_saved_starts(&self, source: Arc<super::generator::SavedStructureStarts>) {
         let _ = self.saved.set(source);
+    }
+    /// Trims every start built from now on to the pieces `shaper` keeps.
+    pub(super) fn set_piece_filter(&self, shaper: Arc<dyn horizon_core::chunk_shape::ChunkShaper>) {
+        let _ = self.piece_filter.set(shaper);
+    }
+    /// `starts` trimmed by the level's chunk shaper, when it has one.
+    fn trimmed(&self, starts: Vec<StructureStart>) -> Vec<StructureStart> {
+        match self.piece_filter.get() {
+            Some(shaper) => trim_starts(&self.registry, starts, &|b| {
+                shaper.keeps_piece(b.min, b.max)
+            }),
+            None => starts,
+        }
     }
     /// `starts_at`, or `None` when another worker is building them and
     /// `wait` is false.
@@ -546,14 +809,118 @@ impl StructureState {
             let starts = self.saved_starts_at(context, chunk);
             return Some(self.starts.insert_first((chunk.x, chunk.z), starts));
         }
-        // Ring searches enlist other workers and wait for them: never hold a
-        // chunk-work lock while helping, even when this chunk has no starts.
+        match self.terrain_answer(context, chunk, None) {
+            Answer::Vanilla => self.build_new_starts(context, chunk, wait, true),
+            // Starts the chunk saved stay, as they do for the other answers: only
+            // new ones are dropped.
+            Answer::NoStructures => self.build_new_starts(context, chunk, wait, false),
+            Answer::Terrain(terrain) => {
+                let mut land = LandContext::new(context, terrain, &self.biome_names);
+                self.build_new_starts(&mut land, chunk, wait, true)
+            }
+        }
+    }
+    /// What the `structure_terrain` providers answer for `chunk`.
+    fn terrain_answer(
+        &self,
+        context: &impl StartContext,
+        chunk: ChunkPos,
+        placing: Option<&str>,
+    ) -> Answer {
+        if !super::structure_terrain::any_registered() {
+            return Answer::Vanilla;
+        }
+        let structures = self.possible_sets.iter().flat_map(|&set| {
+            (self.registry.sets[set].structures.iter())
+                .map(|&(structure, _)| self.registry.structures[structure].name.as_str())
+        });
+        let mut names: Vec<&str> = Vec::new();
+        for name in structures {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let request = Request::new(
+            context.seed(),
+            chunk,
+            placing,
+            context.generation(),
+            names,
+            Some(&self.biome_names),
+        );
+        super::structure_terrain::answer(&request)
+    }
+    /// Saved monuments store the structure id. If a data pack reuses that
+    /// id in different placements, replay candidate checks in generation order.
+    fn saved_layout_seed(
+        &self,
+        index: usize,
+        context: &mut impl StartContext,
+        chunk: ChunkPos,
+    ) -> i64 {
+        let seed = context.seed();
+        if self.registry.spread_seed.get().is_none()
+            || !matches!(
+                self.registry.structures[index].kind,
+                StructureKind::Monument(_)
+            )
+        {
+            return seed;
+        }
+        let mut sets = self
+            .possible_sets
+            .iter()
+            .map(|&i| &self.registry.sets[i])
+            .filter(|set| set.structures.iter().any(|&(s, _)| s == index))
+            .peekable();
+        let Some(&first) = sets.peek() else {
+            return seed;
+        };
+        let effective = self.registry.placement_seed(first, seed, chunk);
+        if sets
+            .clone()
+            .all(|set| set.spacing().is_some() == first.spacing().is_some())
+        {
+            return effective;
+        }
         let rings = self.rings_for(context, chunk);
+        sets.find(|set| {
+            self.registry
+                .is_structure_chunk(set, seed, chunk.x, chunk.z, &rings)
+        })
+        .map_or(seed, |set| self.registry.placement_seed(set, seed, chunk))
+    }
+
+    /// `build_starts` for a chunk with no starts built or saved: they are
+    /// built now, on `context`'s biomes and heights. With `new` false only the
+    /// starts the chunk saved are kept and no other is made.
+    fn build_new_starts(
+        &self,
+        context: &mut impl super::structure::start::StartContext,
+        chunk: ChunkPos,
+        wait: bool,
+        new: bool,
+    ) -> Option<Starts> {
+        static NONE: Rings = Rings::new();
+        // Another worker may be resolving a shared search. Wait for it
+        // before taking the chunk-work lock.
+        let rings = if new {
+            self.rings_for(context, chunk)
+        } else {
+            Cow::Borrowed(&NONE)
+        };
+        let possible: &[usize] = if new { &self.possible_sets } else { &[] };
         let work = self.start_work.at((chunk.x, chunk.z));
         let _work = match work.try_lock() {
             Ok(guard) => guard,
-            Err(TryLockError::WouldBlock) if !wait => return None,
-            Err(_) => work.lock().unwrap(),
+            Err(TryLockError::WouldBlock) if !wait => {
+                self.contention.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            Err(_) => {
+                self.contention.fetch_add(1, Ordering::Relaxed);
+                work.lock().unwrap()
+            }
         };
         if let Some(found) = self.starts.get((chunk.x, chunk.z)) {
             return Some(found);
@@ -573,26 +940,27 @@ impl StructureState {
                     &self.registry.structures[index],
                     chunk,
                     tag,
+                    self.saved_layout_seed(index, context, chunk),
                     &self.resources,
                     &self.bindings,
                 )
             })
-            .collect();
-        let starts: Starts = Arc::new(
-            create_starts_with_saved(
-                &self.registry,
-                &self.resources,
-                &self.bindings,
-                context,
-                &self.possible_sets,
-                rings,
-                chunk,
-                saved,
-            )
-            .into_iter()
-            .map(Arc::new)
-            .collect(),
+            .collect::<Vec<_>>();
+        // Saved starts stay whole: their blocks are in the saved chunks already, and neighbours
+        // still need every piece of them. Only new starts are trimmed to the shaper, each as it
+        // is made, so the saved ones are told apart by origin rather than by place in the list.
+        let starts = create_starts_with_saved(
+            &self.registry,
+            &self.resources,
+            &self.bindings,
+            context,
+            possible,
+            &rings,
+            chunk,
+            saved,
+            |start| self.trimmed(vec![start]).pop(),
         );
+        let starts: Starts = Arc::new(starts.into_iter().map(Arc::new).collect());
         Some(self.starts.insert_first((chunk.x, chunk.z), starts))
     }
     /// `Structure.generate` for `/place structure`: the start `structure`
@@ -607,15 +975,27 @@ impl StructureState {
         chunk: ChunkPos,
     ) -> Option<StructureStart> {
         let index = (self.registry.structures.iter()).position(|s| s.name == structure)?;
-        try_generate(
-            &self.registry,
-            &self.resources,
-            &self.bindings,
-            context,
-            index,
-            chunk,
-            true,
-        )
+        match self.terrain_answer(context, chunk, Some(structure)) {
+            Answer::Vanilla => try_generate(
+                &self.registry,
+                &self.resources,
+                &self.bindings,
+                context,
+                index,
+                chunk,
+                None,
+            ),
+            Answer::NoStructures => None,
+            Answer::Terrain(terrain) => try_generate(
+                &self.registry,
+                &self.resources,
+                &self.bindings,
+                &mut LandContext::new(context, terrain, &self.biome_names),
+                index,
+                chunk,
+                None,
+            ),
+        }
     }
     /// Puts a saved start of `structure` in `chunk`, in place of the one
     /// this generator builds there from the same structure sets (a set
@@ -671,7 +1051,14 @@ impl StructureState {
         skip: &dyn Fn(&str, ChunkPos) -> bool,
     ) -> Option<(String, [i32; 3])> {
         let seed = context.seed();
-        let rings = self.rings(context).clone();
+        // Preserve lookup order for providers and give recursive exclusion
+        // checks every candidate. Other random-spread sets cannot read rings.
+        static NONE: Rings = Rings::new();
+        let spread_rings = if self.full_ring_margin().is_some() {
+            self.rings(context, &|| true)?
+        } else {
+            &NONE
+        };
         let wanted = |s: usize| names.iter().any(|n| *n == self.registry.structures[s].name);
         let dist = |p: [i32; 3]| {
             let (dx, dz) = (f64::from(p[0] - from[0]), f64::from(p[2] - from[2]));
@@ -681,32 +1068,34 @@ impl StructureState {
         let wanted_structures: Vec<usize> = (0..self.registry.structures.len())
             .filter(|&s| wanted(s))
             .collect();
-        let found_at = |this: &Self, context: &mut C, chunk: ChunkPos| -> Option<String> {
-            // StructureCheck.checkStart: a chunk with no starts built or saved yet is first
-            // asked whether a wanted structure could start there (canCreateStructure, a
-            // jigsaw's start piece and its biome), and only then are all its starts built,
-            // layouts included. A map's search for a camp of a rarer biome built thousands of
-            // chunks' starts on the server thread, seconds of it (#8669).
-            if this.starts.get((chunk.x, chunk.z)).is_none()
-                && !context.is_old_chunk(chunk)
-                && !wanted_structures.iter().any(|&s| {
-                    may_start(
-                        &this.registry,
-                        &this.resources,
-                        &this.bindings,
-                        context,
-                        s,
-                        chunk,
-                    )
-                })
-            {
-                return None;
-            }
-            this.starts_at(context, chunk)
-                .iter()
-                .find(|s| wanted(s.structure) && !skip(&s.name, chunk))
-                .map(|s| s.name.clone())
-        };
+        let found_at =
+            |this: &Self, context: &mut C, chunk: ChunkPos, eff_seed: i64| -> Option<String> {
+                // StructureCheck.checkStart: a chunk with no starts built or saved yet is first
+                // asked whether a wanted structure could start there (canCreateStructure, a
+                // jigsaw's start piece and its biome), and only then are all its starts built,
+                // layouts included. A map's search for a camp of a rarer biome built thousands of
+                // chunks' starts on the server thread, seconds of it (#8669).
+                if this.starts.get((chunk.x, chunk.z)).is_none()
+                    && !context.is_old_chunk(chunk)
+                    && !wanted_structures.iter().any(|&s| {
+                        may_start(
+                            &this.registry,
+                            &this.resources,
+                            &this.bindings,
+                            context,
+                            s,
+                            chunk,
+                            eff_seed,
+                        )
+                    })
+                {
+                    return None;
+                }
+                this.starts_at(context, chunk)
+                    .iter()
+                    .find(|s| wanted(s.structure) && !skip(&s.name, chunk))
+                    .map(|s| s.name.clone())
+            };
         let mut spaced_sets = Vec::new();
         for &si in &self.possible_sets {
             let set = &self.registry.sets[si];
@@ -716,6 +1105,7 @@ impl StructureState {
             match set.spacing() {
                 None => {
                     // Rings: nearest by the chunk's (8, 32, 8) block.
+                    let rings = self.rings(context, &|| true)?;
                     let Some(chunks) = rings.get(&set.name) else {
                         continue;
                     };
@@ -723,10 +1113,8 @@ impl StructureState {
                     for &c in chunks {
                         let d = dist([c.x * 16 + 8, 32, c.z * 16 + 8]);
                         if nearest.as_ref().is_none_or(|(n, ..)| d < *n)
-                            && self
-                                .registry
-                                .is_structure_chunk(set, seed, c.x, c.z, &rings)
-                            && let Some(name) = found_at(self, context, c)
+                            && self.registry.is_structure_chunk(set, seed, c.x, c.z, rings)
+                            && let Some(name) = found_at(self, context, c, seed)
                         {
                             nearest = Some((d, c, name));
                         }
@@ -760,24 +1148,27 @@ impl StructureState {
                                 continue;
                             }
                             let (sx, sz) = (cx + spacing * dx, cz + spacing * dz);
-                            let Some(c) = StructureRegistry::potential_chunk(set, seed, sx, sz)
-                            else {
-                                continue;
-                            };
-                            if !self
-                                .registry
-                                .is_structure_chunk(set, seed, c.x, c.z, &rings)
+                            for (c, eff_seed) in self.registry.spread_candidates(set, seed, sx, sz)
                             {
-                                continue;
-                            }
-                            if let Some(name) = found_at(self, context, c) {
-                                let p = set.locate_pos(c);
-                                let d = dist(p);
-                                if best.as_ref().is_none_or(|(b, ..)| d < *b) {
-                                    best = Some((d, name, p));
+                                if !self.registry.candidate_allows_start(
+                                    set,
+                                    seed,
+                                    c.x,
+                                    c.z,
+                                    spread_rings,
+                                    true,
+                                ) {
+                                    continue;
                                 }
-                                found_in_ring = true;
-                                break 'ring;
+                                if let Some(name) = found_at(self, context, c, eff_seed) {
+                                    let p = set.locate_pos(c);
+                                    let d = dist(p);
+                                    if best.as_ref().is_none_or(|(b, ..)| d < *b) {
+                                        best = Some((d, name, p));
+                                    }
+                                    found_in_ring = true;
+                                    break 'ring;
+                                }
                             }
                         }
                     }
@@ -789,6 +1180,51 @@ impl StructureState {
         }
         best.map(|(_, n, p)| (n, p))
     }
+    /// While another worker builds `at`, a chunk this window needs, build
+    /// starts for halo chunks (rings 9..=24 around `chunk`, nearest first)
+    /// instead of idling on the `at` lock: neighbouring chunks ask for those
+    /// next, and the cache keeps the first build whoever does it, so the work
+    /// is spent once rather than waited out by every worker queueing on the
+    /// same chunk (a large jigsaw start takes milliseconds to build). No
+    /// locks are held while helping, so there is no new lock ordering.
+    ///
+    /// Helping pays only under real contention, so it stays off until this
+    /// generator has seen HALO_HELP_GATE contended builds, and one wait
+    /// builds at most HALO_HELP_CAP halo chunks; the cursor only moves
+    /// forward within a `references` call, and with the halo exhausted the
+    /// caller takes the old blocking wait. Returns how many halo chunks
+    /// were built. Halo builds are ordinary `build_starts` calls for
+    /// deterministic per-chunk starts, arbitrated by the same work locks and
+    /// first-wins cache as window builds, so who builds a chunk first cannot
+    /// change the kept starts.
+    fn help_halo(
+        &self,
+        context: &mut impl super::structure::start::StartContext,
+        chunk: ChunkPos,
+        at: ChunkPos,
+        halo: &mut HaloCursor,
+    ) -> usize {
+        let mut helped = 0usize;
+        while helped < HALO_HELP_CAP
+            && self.contention.load(Ordering::Relaxed) >= HALO_HELP_GATE
+            && self.starts.get((at.x, at.z)).is_none()
+        {
+            let mut built = false;
+            while let Some(cand) = halo.next_position(chunk) {
+                if self.starts.get((cand.x, cand.z)).is_none()
+                    && self.build_starts(context, cand, false).is_some()
+                {
+                    built = true;
+                    break;
+                }
+            }
+            if !built {
+                break;
+            }
+            helped += 1;
+        }
+        helped
+    }
     /// ChunkGenerator.createReferences: starts within 8 chunks whose box
     /// intersects this chunk's column.
     pub(super) fn references(
@@ -797,25 +1233,66 @@ impl StructureState {
         chunk: ChunkPos,
     ) -> Vec<Arc<StructureStart>> {
         let (bx, bz) = (chunk.x * 16, chunk.z * 16);
-        let around: Vec<ChunkPos> = (chunk.x - 8..=chunk.x + 8)
-            .flat_map(|sx| (chunk.z - 8..=chunk.z + 8).map(move |sz| ChunkPos::new(sx, sz)))
-            .collect();
-        // Workers generating neighbouring chunks ask for the same starts in the
-        // same order: build those no other worker is building first, and wait
-        // for the others only then, rather than all queueing behind each one.
-        let found: Vec<Option<Starts>> = around
-            .iter()
-            .map(|&at| self.build_starts(context, at, false))
-            .collect();
         let mut out = Vec::new();
-        for (&at, found) in around.iter().zip(found) {
-            let starts = found.unwrap_or_else(|| self.starts_at(context, at));
-            for start in starts.iter() {
+        let push_intersecting = |out: &mut Vec<Arc<StructureStart>>,
+                                 starts: &[Arc<StructureStart>]| {
+            for start in starts {
                 let b = start.bounding_box;
                 if b.max[0] >= bx && b.min[0] <= bx + 15 && b.max[2] >= bz && b.min[2] <= bz + 15 {
                     out.push(start.clone());
                 }
             }
+        };
+        // Workers generating neighbouring chunks ask for the same starts in the
+        // same order: build those no other worker is building first, and wait
+        // for the others only then, rather than all queueing behind each one.
+        let mut busy = [ChunkPos::new(0, 0); 289];
+        let mut busy_count = 0usize;
+        let mut deferred: [Option<Starts>; 289] = [const { None }; 289];
+        let mut idx = 0usize;
+        for sx in chunk.x - 8..=chunk.x + 8 {
+            for sz in chunk.z - 8..=chunk.z + 8 {
+                let at = ChunkPos::new(sx, sz);
+                match self.build_starts(context, at, false) {
+                    Some(starts) if !starts.is_empty() => {
+                        if busy_count == 0 {
+                            push_intersecting(&mut out, starts.as_slice());
+                        } else {
+                            deferred[idx] = Some(starts);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        busy[busy_count] = at;
+                        busy_count += 1;
+                    }
+                }
+                idx += 1;
+            }
+        }
+        if busy_count > 0 {
+            // Help on halo chunks while waiting out each busy chunk (see
+            // `help_halo`); the cursor moves only forward within this call.
+            let mut halo = HaloCursor::new();
+            let mut bi = 0usize;
+            let mut slot_idx = 0usize;
+            for sx in chunk.x - 8..=chunk.x + 8 {
+                for sz in chunk.z - 8..=chunk.z + 8 {
+                    let at = ChunkPos::new(sx, sz);
+                    if bi < busy_count && busy[bi] == at {
+                        bi += 1;
+                        self.help_halo(context, chunk, at, &mut halo);
+                        let starts = self.starts_at(context, at);
+                        push_intersecting(&mut out, starts.as_slice());
+                    } else if let Some(starts) = deferred[slot_idx].take() {
+                        push_intersecting(&mut out, starts.as_slice());
+                    }
+                    slot_idx += 1;
+                }
+            }
+        }
+        if out.len() <= 1 {
+            return out;
         }
         // Vanilla keeps each structure's references in a LongOpenHashSet and
         // places the starts in its iteration order; reorder each structure's
@@ -850,7 +1327,7 @@ impl StructureState {
 
 /// The union of the pieces' boxes as `[min x, min y, min z, max x, max y, max z]`.
 fn pieces_box(pieces: &[Piece]) -> Option<[i32; 6]> {
-    let mut union: Option<crate::worldgen::structure::BoundingBox> = None;
+    let mut union: Option<horizon_core::bounding_box::BoundingBox> = None;
     for piece in pieces {
         let b = piece.bounding_box();
         match union.as_mut() {
@@ -860,24 +1337,76 @@ fn pieces_box(pieces: &[Piece]) -> Option<[i32; 6]> {
     }
     union.map(|b| [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]])
 }
+/// `PiecesContainer.load` keeps one of a monument's own pieces when `StructurePieceType`
+/// registers its id (`OMB` and the eleven room ids) and the `StructurePiece(StructurePieceType,
+/// CompoundTag)` constructor reads its box. An unknown id is logged and dropped, and a
+/// constructor that throws drops the piece too.
+fn monument_piece(piece: &horizon_core::nbt::Tag) -> bool {
+    matches!(
+        saved_piece_name(piece).as_deref(),
+        Some(
+            "minecraft:omb"
+                | "minecraft:omcr"
+                | "minecraft:omdxr"
+                | "minecraft:omdxyr"
+                | "minecraft:omdyr"
+                | "minecraft:omdyzr"
+                | "minecraft:omdzr"
+                | "minecraft:omentry"
+                | "minecraft:ompenthouse"
+                | "minecraft:omsimple"
+                | "minecraft:omsimplet"
+                | "minecraft:omwr"
+        )
+    ) && piece
+        .get("BB")
+        .and_then(super::structure::saved_legacy::read_box)
+        .is_some()
+}
+/// The box and orientation `StructureStart.loadStaticStart` gives the first saved piece
+/// `PiecesContainer.load` keeps, or `None` when the piece does not load. A monument
+/// piece's own constructor keeps the saved `BB` (a `Codec.INT_STREAM`, so an int array or
+/// a numeric list) and `O`; a template piece's constructor resets the orientation to NORTH
+/// and rebuilds its box from the template (`TemplateStructurePiece`); every other loader
+/// keeps the saved `O`.
+fn saved_anchor(
+    piece: &horizon_core::nbt::Tag,
+    decode: impl FnOnce(&horizon_core::nbt::Tag) -> Option<Piece>,
+) -> Option<(horizon_core::bounding_box::BoundingBox, Option<Direction>)> {
+    if monument_piece(piece) {
+        let bounding_box = piece
+            .get("BB")
+            .and_then(super::structure::saved_legacy::read_box)?;
+        return Some((
+            bounding_box,
+            super::structure::monument::saved_orientation(piece),
+        ));
+    }
+    let decoded = decode(piece)?;
+    let orientation = if super::structure::saved_templates::is_template_piece(piece) {
+        Some(Direction::North)
+    } else {
+        super::structure::monument::saved_orientation(piece)
+    };
+    Some((decoded.bounding_box(), orientation))
+}
 /// `StructureStart.loadStaticStart` / `PiecesContainer.load`, restricted to complete supported
-/// starts. Unsupported or unreadable children leave the entire start to regeneration.
+/// starts. Unsupported or unreadable children leave the entire start to regeneration; an
+/// ocean monument keeps the first child that loads and rebuilds its rooms.
 pub(super) fn read_saved_start(
     index: usize,
     def: &StructureDef,
     chunk: ChunkPos,
-    tag: &crate::nbt::Tag,
+    tag: &horizon_core::nbt::Tag,
+    seed: i64,
     resources: &StructureResources,
     bindings: &FeatureBlockBindings<'_>,
 ) -> Option<StructureStart> {
-    use crate::nbt::Tag;
+    use horizon_core::nbt::Tag;
     if !matches!(tag.get("id"), Some(Tag::String(id)) if id.to_string_lossy() == def.name) {
         return None;
     }
-    let int = |key| match tag.get(key) {
-        Some(Tag::Int(i)) => *i,
-        _ => 0,
-    };
+    let int = |key| super::structure::saved_legacy::int(tag, key);
     if ChunkPos::new(int("ChunkX"), int("ChunkZ")) != chunk {
         return None;
     }
@@ -887,32 +1416,52 @@ pub(super) fn read_saved_start(
     if children.is_empty() {
         return None;
     }
-    let pieces = children
-        .iter()
-        .map(|piece| {
-            // `PiecesContainer.load`'s RENAMES read the old jigsaw ids as `jigsaw`; the other
-            // supported types are template pieces and the mineshaft, fortress and stronghold
-            // pieces that read their own tags.
-            if saved_piece_id(piece).is_none() {
-                let Tag::String(id) = piece.get("id")? else {
-                    return None;
-                };
-                let id = id.to_string_lossy();
-                let id = id.strip_prefix("minecraft:").unwrap_or(&id);
-                return super::structure::saved_templates::read(id, piece, resources, bindings)
-                    .or_else(|| super::structure::saved_legacy::read(id, piece, def))
-                    .map(Piece::Legacy);
-            }
-            // Pool pieces have no orientation and depth 0. Preserve other values by falling
-            // back until the representation can hold them, rather than silently losing them.
-            if piece.get("O") != Some(&Tag::Int(-1)) || piece.get("GD") != Some(&Tag::Int(0)) {
+    // `StructureStart.loadStaticStart` decodes each child through `PiecesContainer.load`,
+    // which drops every piece it cannot read and keeps the rest in saved order.
+    let decode = |piece: &horizon_core::nbt::Tag| -> Option<Piece> {
+        // `PiecesContainer.load`'s RENAMES read the old jigsaw ids as `jigsaw`; the other
+        // supported types are template pieces and the mineshaft, fortress and stronghold
+        // pieces that read their own tags.
+        if saved_piece_id(piece).is_none() {
+            let Tag::String(id) = piece.get("id")? else {
                 return None;
-            }
-            PoolPiece::from_saved(&tag_json(piece), resources, bindings)
-                .ok()
-                .map(Piece::Pool)
-        })
-        .collect::<Option<Vec<_>>>()?;
+            };
+            let id = id.to_string_lossy();
+            let id = id.strip_prefix("minecraft:").unwrap_or(&id);
+            return super::structure::saved_templates::read(id, piece, resources, bindings)
+                .or_else(|| super::structure::saved_legacy::read(id, piece, def))
+                .map(Piece::Legacy);
+        }
+        // Pool pieces have no orientation and depth 0. Preserve other values by falling
+        // back until the representation can hold them, rather than silently losing them.
+        if piece.get("O") != Some(&Tag::Int(-1)) || piece.get("GD") != Some(&Tag::Int(0)) {
+            return None;
+        }
+        PoolPiece::from_saved(&tag_json(piece), resources, bindings)
+            .ok()
+            .map(Piece::Pool)
+    };
+    if matches!(&def.kind, StructureKind::Monument(_)) {
+        // `OceanMonumentStructure.regeneratePiecesAfterLoad` throws the saved rooms away,
+        // reads the box and orientation of the first piece `PiecesContainer.load` kept and
+        // builds the rooms again from the seed. A piece it cannot read (an unknown id, or
+        // no box) is dropped and the next one is tried; no survivor leaves the start to
+        // regeneration.
+        let (bounding_box, orientation) = children
+            .iter()
+            .find_map(|piece| saved_anchor(piece, |piece| decode(piece)))?;
+        let piece = super::structure::monument::MonumentBuilding::regenerate_after_load(
+            bounding_box,
+            orientation,
+            chunk,
+            seed,
+        );
+        let mut start =
+            StructureStart::new(index, def, chunk, vec![Piece::Legacy(Box::new(piece))]);
+        start.references = int("references");
+        return Some(start);
+    }
+    let pieces = children.iter().map(decode).collect::<Option<Vec<_>>>()?;
     let mut start = StructureStart::new(index, def, chunk, pieces);
     start.references = int("references");
     Some(start)
@@ -922,24 +1471,32 @@ pub(super) fn read_saved_start(
 /// `minecraft:bastionremnant`, `minecraft:runtime`) are read as `minecraft:jigsaw`,
 /// which is what vanilla's table maps them to. `None` for a piece of another type
 /// (its NBT is not a pool piece's) and for one with no id.
-fn saved_piece_id(piece: &crate::nbt::Tag) -> Option<&'static str> {
-    let crate::nbt::Tag::Compound(map) = piece else {
-        return None;
-    };
-    let crate::nbt::Tag::String(id) = map.get(&"id".into())? else {
-        return None;
-    };
-    // `Identifier.parse`: an id with no namespace is `minecraft:`'s.
-    let id = id.to_string_lossy();
-    match id.strip_prefix("minecraft:").unwrap_or(&id) {
-        "jigsaw" | "nvi" | "pcp" | "bastionremnant" | "runtime" => Some("minecraft:jigsaw"),
+fn saved_piece_id(piece: &horizon_core::nbt::Tag) -> Option<&'static str> {
+    match saved_piece_name(piece)?.as_str() {
+        "minecraft:jigsaw"
+        | "minecraft:nvi"
+        | "minecraft:pcp"
+        | "minecraft:bastionremnant"
+        | "minecraft:runtime" => Some("minecraft:jigsaw"),
         _ => None,
     }
 }
+/// `PiecesContainer.load`'s piece id: lowercased, and with `minecraft:` filled in for an id
+/// with no namespace (`Identifier.parse`).
+pub(crate) fn saved_piece_name(piece: &horizon_core::nbt::Tag) -> Option<String> {
+    let horizon_core::nbt::Tag::Compound(map) = piece else {
+        return None;
+    };
+    let horizon_core::nbt::Tag::String(id) = map.get(&"id".into())? else {
+        return None;
+    };
+    let id = id.to_string_lossy().to_lowercase();
+    super::tags::identifier(&id).ok()
+}
 /// A saved piece's tag as the JSON `PoolPiece::from_saved` reads: compounds and lists as they
 /// are, numbers as numbers.
-pub(crate) fn tag_json(tag: &crate::nbt::Tag) -> Value {
-    use crate::nbt::Tag;
+pub(crate) fn tag_json(tag: &horizon_core::nbt::Tag) -> Value {
+    use horizon_core::nbt::Tag;
     match tag {
         Tag::Byte(v) => Value::from(i64::from(*v)),
         Tag::Short(v) => Value::from(i64::from(*v)),
@@ -966,17 +1523,401 @@ mod tests {
     use crate::worldgen::structure::stronghold::{ring_positions, ring_searches};
 
     #[test]
+    fn structure_biome_plain_lists_and_scalar_fields_keep_their_leniency() {
+        struct Biomes;
+        impl crate::holder_set::HolderLookup for Biomes {
+            type Id = BiomeId;
+            fn what(&self) -> &str {
+                "biome"
+            }
+            fn entry(&self, id: &str) -> Result<Vec<BiomeId>, String> {
+                Ok((id == "minecraft:plains")
+                    .then_some(BiomeId(0))
+                    .into_iter()
+                    .collect())
+            }
+            fn tag(&self, id: &str) -> Result<Vec<BiomeId>, String> {
+                self.entry(id)
+            }
+            fn all(&self) -> Result<Vec<BiomeId>, String> {
+                Ok(vec![BiomeId(0), BiomeId(1)])
+            }
+        }
+        assert_eq!(
+            biome_set(
+                &Biomes,
+                &serde_json::json!(["#minecraft:plains", false, 19, {}])
+            )
+            .unwrap(),
+            BTreeSet::from([BiomeId(0)])
+        );
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(19),
+            serde_json::json!(false),
+        ] {
+            assert!(biome_set(&Biomes, &value).unwrap().is_empty());
+        }
+        assert_eq!(
+            biome_set(&Biomes, &serde_json::json!({"type":"neoforge:any"})).unwrap(),
+            BTreeSet::from([BiomeId(0), BiomeId(1)])
+        );
+    }
+
+    /// The old-chunk path (`StructureState::saved_starts_at`) and the saved-chunk path
+    /// (`read_saved_start`) are `StructureStart.loadStaticStart` for a monument too: both
+    /// drop the unreadable first child, anchor on the first readable `omb`, and rebuild
+    /// the same rooms from the seed. The 30-room expectation pinned from vanilla 26.3 is
+    /// in `monument`'s saved-monument test; this one drives both Horizon paths over the
+    /// same tag and compares the whole rebuilt building.
+    #[test]
+    fn old_chunk_and_saved_chunk_monuments_read_the_same_first_piece() {
+        use crate::heightmap::HeightmapType;
+        use crate::registry::BlockRegistry;
+        use crate::worldgen::anchor::WorldGenerationContext;
+        use crate::worldgen::{
+            blending::SavedStart,
+            structure::{
+                jigsaw::JigsawContext, mod_types::mod_structure_types, start::NoiseColumnTarget,
+            },
+        };
+        use horizon_core::nbt::Tag;
+
+        let def = r#"{"type":"minecraft:ocean_monument"}"#.to_owned();
+        let registry = StructureRegistry::new(
+            &BTreeMap::from([("minecraft:monument".to_owned(), def)]),
+            &BTreeMap::new(),
+            BTreeMap::new(),
+            &|_| Ok(BTreeSet::new()),
+            mod_structure_types(),
+        )
+        .unwrap();
+        let (mut tag, _) = horizon_core::nbt::parse_snbt(
+            r#"{DataVersion:0,states:[
+            {id:"minecraft:air"},{id:"minecraft:cave_air"},{id:"minecraft:void_air"},
+            {id:"minecraft:water",properties:{level:"0"}},
+            {id:"minecraft:prismarine"},
+            {id:"minecraft:prismarine_bricks"},{id:"minecraft:dark_prismarine"},
+            {id:"minecraft:sea_lantern"}],defaults:{
+            "minecraft:air":0,"minecraft:cave_air":1,"minecraft:void_air":2,
+            "minecraft:water":3,"minecraft:prismarine":4,
+            "minecraft:prismarine_bricks":5,"minecraft:dark_prismarine":6,
+            "minecraft:sea_lantern":7}}"#,
+        )
+        .unwrap();
+        *tag.get_mut("DataVersion").unwrap() = Tag::Int(crate::DATA_VERSION);
+        let blocks: &'static _ = Box::leak(Box::new(BlockRegistry::from_nbt(&tag).unwrap()));
+        let resources = StructureResources::new(
+            blocks,
+            crate::worldgen::structure::StateTransforms::default(),
+            std::path::Path::new("unused"),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+        let chunk = ChunkPos::new(-2, 3);
+        let seed = 12345;
+        let children = vec![
+            Tag::compound([
+                ("id", Tag::String("minecraft:future_room".into())),
+                ("BB", Tag::IntArray(vec![0, 0, 0, 1, 1, 1])),
+                ("O", Tag::Int(0)),
+            ]),
+            Tag::compound([
+                ("id", Tag::String("minecraft:omb".into())),
+                ("BB", Tag::IntArray(vec![100, 20, -300, 157, 42, -243])),
+                ("O", Tag::Int(1)),
+            ]),
+            Tag::compound([
+                ("id", Tag::String("minecraft:omb".into())),
+                ("BB", Tag::IntArray(vec![400, 50, 400, 457, 72, 457])),
+                ("O", Tag::Int(3)),
+            ]),
+        ];
+        let saved = Tag::compound([
+            ("id", Tag::String("minecraft:monument".into())),
+            ("ChunkX", Tag::Int(chunk.x)),
+            ("ChunkZ", Tag::Int(chunk.z)),
+            ("references", Tag::Int(1)),
+            ("Children", Tag::List(children.clone())),
+        ]);
+        let state = StructureState {
+            registry,
+            resources: Arc::new(resources),
+            bindings,
+            possible_sets: Vec::new(),
+            by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
+            starts: StartCache::new(),
+            saved: OnceLock::new(),
+            start_work: ChunkWork::new(),
+            contention: AtomicUsize::new(0),
+            rings: Arc::new(OnceLock::new()),
+            ring_work: OnceLock::new(),
+            ring_seed: None,
+            fixed_biome: false,
+            piece_filter: OnceLock::new(),
+            ring_zone_reach: None,
+            biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
+        };
+        let mut context = SavedChunk(vec![SavedStart {
+            name: "minecraft:monument".into(),
+            bounds: None,
+            pieces: children,
+        }]);
+        let old = state.saved_starts_at(&mut context, chunk);
+        let new = read_saved_start(
+            0,
+            &state.registry.structures[0],
+            chunk,
+            &saved,
+            seed,
+            &state.resources,
+            &state.bindings,
+        )
+        .expect("both paths load the first readable piece");
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].bounding_box, new.bounding_box);
+        assert_eq!(
+            format!("{:?}", old[0].pieces[0]),
+            format!("{:?}", new.pieces[0]),
+            "the same anchor, orientation and regenerated rooms"
+        );
+
+        struct SavedChunk(Vec<SavedStart>);
+        impl JigsawContext for SavedChunk {
+            fn min_y(&self) -> i32 {
+                -64
+            }
+            fn max_y(&self) -> i32 {
+                320
+            }
+            fn base_height(&mut self, _x: i32, _z: i32, _kind: HeightmapType) -> i32 {
+                63
+            }
+            fn column_has_valid_biome(
+                &mut self,
+                _x: i32,
+                _z: i32,
+                _min_y: i32,
+                _max_y: i32,
+            ) -> bool {
+                true
+            }
+        }
+        impl StartContext for SavedChunk {
+            fn is_old_chunk(&self, _chunk: ChunkPos) -> bool {
+                true
+            }
+            fn saved_starts(&self, _chunk: ChunkPos) -> Vec<SavedStart> {
+                self.0.clone()
+            }
+            fn seed(&self) -> i64 {
+                12345
+            }
+            fn sea_level(&self) -> i32 {
+                63
+            }
+            fn base_column(&mut self, _x: i32, _z: i32, _kind: HeightmapType) -> Vec<bool> {
+                unimplemented!("not on the monument path")
+            }
+            fn base_columns_by(
+                &mut self,
+                _x: i32,
+                _z: i32,
+                _count: usize,
+                _kind: &dyn Fn(usize) -> HeightmapType,
+            ) -> Vec<Vec<bool>> {
+                unimplemented!("not on the monument path")
+            }
+            fn noise_column_into(&mut self, _x: i32, _z: i32, _column: &mut dyn NoiseColumnTarget) {
+                unimplemented!("not on the monument path")
+            }
+            fn cold_enough_to_snow(&mut self, _biome: BiomeId, _pos: [i32; 3]) -> bool {
+                unimplemented!("not on the monument path")
+            }
+            fn generation(&self) -> WorldGenerationContext {
+                unimplemented!("not on the monument path")
+            }
+            fn noise_biome(&mut self, _quart: [i32; 3]) -> BiomeId {
+                unimplemented!("not on the monument path")
+            }
+            fn noise_biomes(&mut self, _quarts: &[[i32; 3]]) -> Vec<BiomeId> {
+                unimplemented!("not on the monument path")
+            }
+            fn set_valid_biomes(&mut self, _biomes: Option<&BTreeSet<BiomeId>>) {
+                unimplemented!("not on the monument path")
+            }
+        }
+    }
+
+    /// A provider that starts answering `NoStructures` (a mod update, a changed setting) leaves
+    /// the starts a chunk already saved alone: the neighbours still get the pieces that reach
+    /// into it. A chunk with none saved gets no start.
+    #[test]
+    fn no_structures_keeps_the_starts_a_chunk_saved() {
+        use crate::heightmap::HeightmapType;
+        use crate::registry::BlockRegistry;
+        use crate::worldgen::anchor::WorldGenerationContext;
+        use crate::worldgen::structure::{
+            StateTransforms, jigsaw::JigsawContext, mod_types::mod_structure_types,
+            start::NoiseColumnTarget,
+        };
+        use crate::worldgen::structure_terrain::{Provider, register, unregister};
+        use horizon_core::nbt::Tag;
+
+        const SEED: i64 = 5_117_204_463;
+        struct Silent;
+        impl Provider for Silent {
+            fn answer(&self, request: &Request<'_>) -> Answer {
+                if request.seed() == SEED {
+                    Answer::NoStructures
+                } else {
+                    Answer::Vanilla
+                }
+            }
+        }
+        struct Context;
+        impl JigsawContext for Context {
+            fn min_y(&self) -> i32 {
+                -64
+            }
+            fn max_y(&self) -> i32 {
+                320
+            }
+            fn base_height(&mut self, _: i32, _: i32, _: HeightmapType) -> i32 {
+                63
+            }
+            fn column_has_valid_biome(&mut self, _: i32, _: i32, _: i32, _: i32) -> bool {
+                true
+            }
+        }
+        impl StartContext for Context {
+            fn seed(&self) -> i64 {
+                SEED
+            }
+            fn sea_level(&self) -> i32 {
+                63
+            }
+            fn base_column(&mut self, _: i32, _: i32, _: HeightmapType) -> Vec<bool> {
+                unimplemented!("no start is built")
+            }
+            fn base_columns_by(
+                &mut self,
+                _: i32,
+                _: i32,
+                _: usize,
+                _: &dyn Fn(usize) -> HeightmapType,
+            ) -> Vec<Vec<bool>> {
+                unimplemented!("no start is built")
+            }
+            fn noise_column_into(&mut self, _: i32, _: i32, _: &mut dyn NoiseColumnTarget) {
+                unimplemented!("no start is built")
+            }
+            fn cold_enough_to_snow(&mut self, _: BiomeId, _: [i32; 3]) -> bool {
+                unimplemented!("no start is built")
+            }
+            fn generation(&self) -> WorldGenerationContext {
+                WorldGenerationContext::new(-64, 384, 63)
+            }
+            fn noise_biome(&mut self, _: [i32; 3]) -> BiomeId {
+                unimplemented!("no start is built")
+            }
+            fn noise_biomes(&mut self, _: &[[i32; 3]]) -> Vec<BiomeId> {
+                unimplemented!("no start is built")
+            }
+            fn set_valid_biomes(&mut self, _: Option<&BTreeSet<BiomeId>>) {}
+        }
+
+        let def = r#"{"type":"minecraft:ocean_monument"}"#.to_owned();
+        let registry = StructureRegistry::new(
+            &BTreeMap::from([("minecraft:monument".to_owned(), def)]),
+            &BTreeMap::new(),
+            BTreeMap::new(),
+            &|_| Ok(BTreeSet::new()),
+            mod_structure_types(),
+        )
+        .unwrap();
+        let (mut tag, _) = horizon_core::nbt::parse_snbt(
+            r#"{DataVersion:0,states:[{id:"minecraft:air"},{id:"minecraft:cave_air"},
+            {id:"minecraft:void_air"},{id:"minecraft:water",properties:{level:"0"}},
+            {id:"minecraft:prismarine"},{id:"minecraft:prismarine_bricks"},
+            {id:"minecraft:dark_prismarine"},{id:"minecraft:sea_lantern"}],defaults:{
+            "minecraft:air":0,"minecraft:cave_air":1,"minecraft:void_air":2,
+            "minecraft:water":3,"minecraft:prismarine":4,
+            "minecraft:prismarine_bricks":5,"minecraft:dark_prismarine":6,
+            "minecraft:sea_lantern":7}}"#,
+        )
+        .unwrap();
+        *tag.get_mut("DataVersion").unwrap() = Tag::Int(crate::DATA_VERSION);
+        let blocks: &'static _ = Box::leak(Box::new(BlockRegistry::from_nbt(&tag).unwrap()));
+        let resources = StructureResources::new(
+            blocks,
+            StateTransforms::default(),
+            std::path::Path::new("unused"),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+        let (saved_chunk, empty_chunk) = (ChunkPos::new(-2, 3), ChunkPos::new(5, 5));
+        let monument = Tag::compound([
+            ("id", Tag::String("minecraft:monument".into())),
+            ("ChunkX", Tag::Int(saved_chunk.x)),
+            ("ChunkZ", Tag::Int(saved_chunk.z)),
+            ("references", Tag::Int(1)),
+            (
+                "Children",
+                Tag::List(vec![Tag::compound([
+                    ("id", Tag::String("minecraft:omb".into())),
+                    ("BB", Tag::IntArray(vec![100, 20, -300, 157, 42, -243])),
+                    ("O", Tag::Int(1)),
+                ])]),
+            ),
+        ]);
+        let Tag::Compound(on_disk) = Tag::compound([("minecraft:monument", monument)]) else {
+            unreachable!()
+        };
+        let state = StructureState {
+            registry,
+            resources: Arc::new(resources),
+            bindings,
+            possible_sets: Vec::new(),
+            by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
+            starts: StartCache::new(),
+            saved: OnceLock::new(),
+            start_work: ChunkWork::new(),
+            contention: AtomicUsize::new(0),
+            rings: Arc::new(OnceLock::new()),
+            ring_work: OnceLock::new(),
+            ring_seed: None,
+            fixed_biome: false,
+            piece_filter: OnceLock::new(),
+            ring_zone_reach: None,
+            biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
+        };
+        state.set_saved_starts(Arc::new(move |chunk| {
+            (chunk == saved_chunk).then(|| on_disk.clone())
+        }));
+
+        register("test:silent-over-saved-starts", Arc::new(Silent));
+        let kept = state.build_starts(&mut Context, saved_chunk, true).unwrap();
+        let none = state.build_starts(&mut Context, empty_chunk, true).unwrap();
+        unregister("test:silent-over-saved-starts");
+        assert_eq!(kept.len(), 1, "the saved monument survives NoStructures");
+        assert_eq!(kept[0].name, "minecraft:monument");
+        assert!(none.is_empty(), "a chunk with nothing saved gets no start");
+    }
+
+    #[test]
     fn saved_jigsaw_round_trip_and_whole_start_fallback() {
         use crate::{
-            nbt::Tag,
             registry::BlockRegistry,
             worldgen::structure::{
-                BoundingBox, Rotation, StateTransforms,
+                Rotation, StateTransforms,
                 jigsaw::{Junction, PoolElement, Projection},
                 start::StructureKind,
             },
         };
-        use horizon_core::density::TerrainAdjustment;
+        use horizon_core::{bounding_box::BoundingBox, density::TerrainAdjustment, nbt::Tag};
         let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
         let registry = Box::leak(Box::new(
             BlockRegistry::from_nbt(&Tag::compound([
@@ -1048,7 +1989,7 @@ mod tests {
         let mut original = StructureStart::new(7, &def, chunk, pieces);
         original.references = 3;
         let tag = original.save().unwrap();
-        let read = |tag: &Tag| read_saved_start(7, &def, chunk, tag, &resources, &bindings);
+        let read = |tag: &Tag| read_saved_start(7, &def, chunk, tag, 1234, &resources, &bindings);
         let loaded = read(&tag).expect("complete jigsaw start");
         assert_eq!(loaded.save(), Some(tag.clone()));
         assert_eq!(
@@ -1077,7 +2018,7 @@ mod tests {
             assert_eq!(read(&legacy).unwrap().save(), Some(tag.clone()));
         }
         for (key, value) in [
-            ("id", Tag::String("minecraft:tejp".into())),
+            ("id", Tag::String("minecraft:not_a_piece".into())),
             ("rotation", Tag::String("broken".into())),
             ("O", Tag::Int(2)),
             ("GD", Tag::Int(1)),
@@ -1101,15 +2042,275 @@ mod tests {
         assert!(read(&Tag::compound([("id", Tag::String("INVALID".into()))])).is_none());
     }
 
+    /// The saved pieces of a desert pyramid, a jungle temple and a buried
+    /// treasure read back with their state instead of leaving the whole start
+    /// to the generator's rebuild.
+    #[test]
+    fn saved_scattered_pieces_and_a_buried_treasure_load_with_their_state() {
+        use crate::{
+            registry::BlockRegistry,
+            worldgen::structure::{StateTransforms, saved_legacy, start::StructureKind},
+        };
+        use horizon_core::{density::TerrainAdjustment, nbt::Tag};
+        let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
+        let registry = Box::leak(Box::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                (
+                    "states",
+                    Tag::List(
+                        names
+                            .iter()
+                            .map(|n| Tag::compound([("id", Tag::String((*n).into()))]))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "defaults",
+                    Tag::Compound(
+                        names
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| ((*n).into(), Tag::Int(i as i32)))
+                            .collect(),
+                    ),
+                ),
+            ]))
+            .unwrap(),
+        ));
+        let transforms = StateTransforms::from_json(
+            r#"{"rotate":[[0,0,0],[1,1,1],[2,2,2]],"mirror":[[0,0],[1,1],[2,2]],"full_block":[false,false,false]}"#,
+            3,
+        )
+        .unwrap();
+        let resources = StructureResources::new(
+            registry,
+            transforms,
+            std::path::Path::new("unused"),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let bindings = FeatureBlockBindings::new(registry, BTreeSet::new()).unwrap();
+        let def = StructureDef {
+            name: "test:saved-pieces".into(),
+            kind: StructureKind::Unsupported("test".into()),
+            biomes: BTreeSet::new(),
+            step: 0,
+            terrain: TerrainAdjustment::None,
+            enhanced_terrain: None,
+        };
+        let piece = |id: &str, at: [i32; 3], extra: Vec<(&str, Tag)>| {
+            let mut entries = vec![
+                ("id", Tag::String(id.into())),
+                (
+                    "BB",
+                    Tag::IntArray(vec![at[0], at[1], at[2], at[0], at[1], at[2]]),
+                ),
+                ("O", Tag::Int(-1)),
+                ("GD", Tag::Int(0)),
+            ];
+            entries.extend(extra);
+            Tag::compound(entries)
+        };
+        let tedp = piece(
+            "minecraft:tedp",
+            [3, 64, 5],
+            vec![
+                ("Width", Tag::Int(21)),
+                ("Height", Tag::Int(15)),
+                ("Depth", Tag::Int(21)),
+                ("HPos", Tag::Int(62)),
+                ("hasPlacedChest0", Tag::Byte(1)),
+                ("hasPlacedChest1", Tag::Byte(0)),
+                ("hasPlacedChest2", Tag::Byte(0)),
+                ("hasPlacedChest3", Tag::Byte(1)),
+            ],
+        );
+        let tejp = piece(
+            "minecraft:tejp",
+            [40, 64, 5],
+            vec![
+                ("Width", Tag::Int(12)),
+                ("Height", Tag::Int(10)),
+                ("Depth", Tag::Int(15)),
+                ("HPos", Tag::Int(61)),
+                ("placedMainChest", Tag::Byte(1)),
+                ("placedHiddenChest", Tag::Byte(0)),
+                ("placedTrap1", Tag::Byte(0)),
+                ("placedTrap2", Tag::Byte(1)),
+            ],
+        );
+        let btp = piece("minecraft:btp", [80, 40, 5], vec![]);
+        for (id, tag) in [("tedp", &tedp), ("tejp", &tejp), ("btp", &btp)] {
+            let piece = saved_legacy::read(id, tag, &def)
+                .unwrap_or_else(|| panic!("{id} binds its tag constructor"));
+            let Tag::Compound(compound) = tag else {
+                unreachable!()
+            };
+            assert_eq!(piece.save(), Some(compound.clone()), "{id}");
+        }
+        // The same tags inside a saved start now give pieces instead of the
+        // generator's rebuild (or an empty start).
+        let start = Tag::compound([
+            ("id", Tag::String(def.name.as_str().into())),
+            ("ChunkX", Tag::Int(0)),
+            ("ChunkZ", Tag::Int(0)),
+            ("BB", Tag::IntArray(vec![0, 30, 0, 90, 70, 20])),
+            ("Children", Tag::List(vec![tedp.clone(), tejp, btp])),
+        ]);
+        let loaded = read_saved_start(
+            0,
+            &def,
+            ChunkPos::new(0, 0),
+            &start,
+            1234,
+            &resources,
+            &bindings,
+        )
+        .expect("the saved pieces load");
+        assert_eq!(loaded.pieces.len(), 3);
+        let Tag::Compound(tedp) = tedp else {
+            unreachable!()
+        };
+        assert_eq!(loaded.pieces[0].save(), Some(tedp));
+    }
+
+    /// A template piece a save wrote (the shipwreck and ocean ruin families write
+    /// these) loads an old chunk's start with the same `saved_templates::read`
+    /// a newly loaded start uses, instead of leaving the whole start to the
+    /// generator's rebuild.
+    #[test]
+    fn an_old_chunks_saved_template_pieces_load_with_their_state() {
+        use crate::{
+            registry::BlockRegistry,
+            worldgen::structure::{
+                Rotation, StateTransforms,
+                legacy::LegacyPiece,
+                ocean_ruin::{self, OceanRuinConfig},
+                simple::shipwreck_piece,
+                start::StructureKind,
+            },
+        };
+        use horizon_core::{density::TerrainAdjustment, nbt::Tag, random::XoroshiroRandom};
+        let names = [
+            "minecraft:air",
+            "minecraft:cave_air",
+            "minecraft:void_air",
+            "minecraft:structure_block",
+            "minecraft:sand",
+            "minecraft:suspicious_sand",
+            "minecraft:gravel",
+            "minecraft:suspicious_gravel",
+        ];
+        let registry = Box::leak(Box::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                (
+                    "states",
+                    Tag::List(
+                        names
+                            .iter()
+                            .map(|n| Tag::compound([("id", Tag::String((*n).into()))]))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "defaults",
+                    Tag::Compound(
+                        names
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| ((*n).into(), Tag::Int(i as i32)))
+                            .collect(),
+                    ),
+                ),
+            ]))
+            .unwrap(),
+        ));
+        let resources = StructureResources::new(
+            registry,
+            StateTransforms::default(),
+            std::path::Path::new("unused"),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        let bindings = FeatureBlockBindings::new(registry, BTreeSet::new()).unwrap();
+        let def = |name: &str, kind| StructureDef {
+            name: name.into(),
+            kind,
+            biomes: BTreeSet::new(),
+            step: 0,
+            terrain: TerrainAdjustment::None,
+            enhanced_terrain: None,
+        };
+        let mut random = XoroshiroRandom::new(1234);
+        let wreck = shipwreck_piece(
+            &resources,
+            [16, 60, 32],
+            Rotation::Clockwise90,
+            &mut random,
+            true,
+        )
+        .expect("a beached shipwreck");
+        let tag = Tag::Compound(wreck.save().expect("a savable shipwreck"));
+        let loaded = StructureState::saved_piece(
+            &tag,
+            &def(
+                "minecraft:shipwreck",
+                StructureKind::Shipwreck { beached: true },
+            ),
+            &resources,
+            &bindings,
+        )
+        .expect("the saved shipwreck loads instead of regenerating");
+        assert_eq!(loaded.save(), wreck.save());
+        assert_eq!(
+            format!("{loaded:?}"),
+            format!("{:?}", Piece::Legacy(Box::new(wreck)))
+        );
+
+        let config = OceanRuinConfig {
+            warm: true,
+            large_probability: 0.0,
+            cluster_probability: 0.0,
+        };
+        let ruin = ocean_ruin::pieces(
+            &resources,
+            &bindings,
+            [40, 45, 32],
+            Rotation::None,
+            &mut random,
+            &config,
+        )
+        .expect("a warm ocean ruin")
+        .remove(0);
+        let tag = Tag::Compound(ruin.save().expect("a savable ocean ruin"));
+        let loaded = StructureState::saved_piece(
+            &tag,
+            &def(
+                "minecraft:ocean_ruin",
+                StructureKind::OceanRuin {
+                    warm: true,
+                    large: 0.0,
+                    cluster: 0.0,
+                },
+            ),
+            &resources,
+            &bindings,
+        )
+        .expect("the saved ocean ruin loads instead of regenerating");
+        assert_eq!(loaded.save(), ruin.save());
+    }
+
     /// `PiecesContainer.load` reads a piece whose id is one of the four names an
     /// older save wrote for a jigsaw piece as a jigsaw piece (its `RENAMES`
     /// table); any other piece id keeps the start on the generator's rebuild.
     #[test]
     fn an_old_saves_jigsaw_piece_ids_are_read_as_jigsaw() {
         let piece = |id: &str| {
-            crate::nbt::Tag::compound([
-                ("id", crate::nbt::Tag::String(id.into())),
-                ("PosX", crate::nbt::Tag::Int(16)),
+            horizon_core::nbt::Tag::compound([
+                ("id", horizon_core::nbt::Tag::String(id.into())),
+                ("PosX", horizon_core::nbt::Tag::Int(16)),
             ])
         };
         for id in [
@@ -1136,13 +2337,13 @@ mod tests {
         }
         // No id, or not a compound at all: nothing to read.
         assert_eq!(
-            saved_piece_id(&crate::nbt::Tag::compound([(
+            saved_piece_id(&horizon_core::nbt::Tag::compound([(
                 "PosX",
-                crate::nbt::Tag::Int(16)
+                horizon_core::nbt::Tag::Int(16)
             )])),
             None
         );
-        assert_eq!(saved_piece_id(&crate::nbt::Tag::Int(1)), None);
+        assert_eq!(saved_piece_id(&horizon_core::nbt::Tag::Int(1)), None);
     }
 
     /// The start cache keeps the first starts built for a chunk, spreads a
@@ -1206,6 +2407,42 @@ mod tests {
         assert!(cache.get(cold_key).is_none());
     }
 
+    /// A shard keeps at most two generations' worth of chunks holding a start, however few
+    /// chunks without one it holds.
+    #[test]
+    fn start_cache_bounds_the_chunks_holding_a_start() {
+        let cache = StartCache::new();
+        let held = |x: i32| -> Starts {
+            Arc::new(vec![Arc::new(StructureStart {
+                structure: 0,
+                name: "minecraft:village_plains".into(),
+                chunk: ChunkPos::new(x, 0),
+                references: 0,
+                pieces: Vec::new(),
+                bounding_box: horizon_core::bounding_box::BoundingBox::new([0; 3], [0; 3]),
+                pieces_bounding_box: horizon_core::bounding_box::BoundingBox::new([0; 3], [0; 3]),
+                has_settling_piece: false,
+                has_piece_beardifier: false,
+            })])
+        };
+        let shard = shard_of((0, 0), START_SHARDS);
+        let keys: Vec<_> = (1..)
+            .map(|x| (x, 0))
+            .filter(|&k| shard_of(k, START_SHARDS) == shard)
+            .take(3 * START_HELD_LIMIT / START_SHARDS)
+            .collect();
+        for &key in &keys {
+            cache.insert_first(key, held(key.0));
+        }
+        let (chunks, lists) = cache.census();
+        assert_eq!(
+            (chunks, lists),
+            (lists, 2 * START_HELD_LIMIT / START_SHARDS)
+        );
+        assert!(cache.get(keys[0]).is_none());
+        assert!(cache.get(*keys.last().unwrap()).is_some());
+    }
+
     #[test]
     fn start_cache_counts_both_generations_and_replaces_old_starts() {
         let cache = StartCache::new();
@@ -1267,6 +2504,68 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_chunk_resolves_only_nearby_rings_and_a_full_lookup_reuses_them() {
+        // Seed 3996, no preferred biomes: the 43rd stronghold stays at
+        // (501, 739). There are 127 other independent search squares.
+        let work = RingWork::new(vec![(0, ring_searches(3996, 32, 3, 128))]);
+        let preferred = BTreeSet::from([BiomeId(1)]);
+        let name = |_: usize| "strongholds".to_owned();
+        let samples = AtomicUsize::new(0);
+        let sample = |quarts: &[[i32; 3]]| {
+            samples.fetch_add(quarts.len(), Ordering::Relaxed);
+            vec![BiomeId(0); quarts.len()]
+        };
+        let near = |x| work.nearby(ChunkPos::new(x, 739), name, |_| &preferred, &mut { sample });
+
+        assert!(near(534).is_empty());
+        assert_eq!(samples.load(Ordering::Relaxed), 0);
+        let position = ChunkPos::new(501, 739);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    assert_eq!(near(501)["strongholds"], [position]);
+                    assert!(near(509).is_empty());
+                    assert!(near(510).is_empty());
+                });
+            }
+        });
+        assert_eq!(samples.load(Ordering::Relaxed), 57 * 57);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| work.help(|_| &preferred, &mut { sample }, &|| true));
+            scope.spawn(|| work.help(|_| &preferred, &mut { sample }, &|| true));
+            scope.spawn(|| assert_eq!(near(501)["strongholds"], [position]));
+        });
+        let all = work.rings(name);
+        let serial = ring_positions(3996, 32, 3, 128, &preferred, &mut |qs| {
+            vec![BiomeId(0); qs.len()]
+        });
+        assert_eq!(all["strongholds"], serial);
+        assert_eq!(samples.load(Ordering::Relaxed), 128 * 57 * 57);
+    }
+
+    #[test]
+    fn stopping_background_search_leaves_the_rest_for_a_full_lookup() {
+        let mut work = RingWork::new(vec![(0, ring_searches(1234, 32, 3, 8))]);
+        work.fixed = true;
+        let preferred = BTreeSet::from([BiomeId(1)]);
+        let samples = std::cell::Cell::new(0);
+        let sample = |quarts: &[[i32; 3]]| {
+            samples.set(samples.get() + quarts.len());
+            vec![BiomeId(1); quarts.len()]
+        };
+        assert!(!work.help(|_| &preferred, &mut { sample }, &|| samples.get() < 2));
+        assert_eq!(samples.get(), 2);
+        assert!(work.help(|_| &preferred, &mut { sample }, &|| true));
+        assert_eq!(samples.get(), 8);
+        let expected: Vec<_> = ring_searches(1234, 32, 3, 8)
+            .iter()
+            .map(|s| s.find_fixed(&preferred, &mut |_| vec![BiomeId(1)]))
+            .collect();
+        assert_eq!(work.rings(|_| "fixed".to_owned())["fixed"], expected);
+    }
+
     /// Searches shared between threads give the positions of one thread
     /// running them in order, set by set.
     #[test]
@@ -1290,7 +2589,7 @@ mod tests {
             let sets = [&preferred, &none, &preferred];
             std::thread::scope(|scope| {
                 for _ in 0..4 {
-                    scope.spawn(|| work.help(|set| sets[set], &mut { biomes }));
+                    scope.spawn(|| work.help(|set| sets[set], &mut { biomes }, &|| true));
                 }
             });
             let rings = work.rings(|set| format!("set{set}"));
@@ -1304,5 +2603,577 @@ mod tests {
                 serial(seed.wrapping_add(1), 20, 5, 40, &preferred)
             );
         }
+    }
+
+    /// When one or more chunks in the 17×17 reference window are being built by
+    /// another worker, the two-pass `deferred` path emits starts in the exact
+    /// same grid order as the uncontended single-pass path (before the
+    /// `LongOpenHashSet` per-structure reorder step runs).
+    #[test]
+    fn references_preserves_grid_order_across_busy_and_deferred_chunks() {
+        use crate::heightmap::HeightmapType;
+        use crate::registry::BlockRegistry;
+        use crate::worldgen::anchor::WorldGenerationContext;
+        use crate::worldgen::structure::{
+            StateTransforms, jigsaw::JigsawContext, mod_types::mod_structure_types,
+            start::NoiseColumnTarget,
+        };
+        use horizon_core::{bounding_box::BoundingBox, nbt::Tag};
+        use std::sync::mpsc;
+
+        struct ReleaseOnTrigger {
+            trigger: ChunkPos,
+            queried: Mutex<Vec<ChunkPos>>,
+            release: Mutex<Option<mpsc::Sender<()>>>,
+        }
+        impl JigsawContext for ReleaseOnTrigger {
+            fn min_y(&self) -> i32 {
+                -64
+            }
+            fn max_y(&self) -> i32 {
+                320
+            }
+            fn base_height(&mut self, _x: i32, _z: i32, _kind: HeightmapType) -> i32 {
+                63
+            }
+            fn column_has_valid_biome(
+                &mut self,
+                _x: i32,
+                _z: i32,
+                _min_y: i32,
+                _max_y: i32,
+            ) -> bool {
+                true
+            }
+        }
+        impl StartContext for ReleaseOnTrigger {
+            fn is_old_chunk(&self, chunk: ChunkPos) -> bool {
+                self.queried.lock().unwrap().push(chunk);
+                if chunk == self.trigger
+                    && let Some(tx) = self.release.lock().unwrap().take()
+                {
+                    let _ = tx.send(());
+                }
+                false
+            }
+            fn seed(&self) -> i64 {
+                12345
+            }
+            fn sea_level(&self) -> i32 {
+                63
+            }
+            fn base_column(&mut self, _x: i32, _z: i32, _kind: HeightmapType) -> Vec<bool> {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn base_columns_by(
+                &mut self,
+                _x: i32,
+                _z: i32,
+                _count: usize,
+                _kind: &dyn Fn(usize) -> HeightmapType,
+            ) -> Vec<Vec<bool>> {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn noise_column_into(&mut self, _x: i32, _z: i32, _column: &mut dyn NoiseColumnTarget) {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn cold_enough_to_snow(&mut self, _biome: BiomeId, _pos: [i32; 3]) -> bool {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn generation(&self) -> WorldGenerationContext {
+                WorldGenerationContext::new(-64, 384, 63)
+            }
+            fn noise_biome(&mut self, _quart: [i32; 3]) -> BiomeId {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn noise_biomes(&mut self, _quarts: &[[i32; 3]]) -> Vec<BiomeId> {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn set_valid_biomes(&mut self, _biomes: Option<&BTreeSet<BiomeId>>) {
+                unimplemented!("not called when possible_sets is empty")
+            }
+        }
+
+        type CaseEntry<'a> = (ChunkPos, &'a [(usize, BoundingBox)]);
+
+        let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
+        let blocks: &'static BlockRegistry = Box::leak(Box::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                (
+                    "states",
+                    Tag::List(
+                        names
+                            .iter()
+                            .map(|n| Tag::compound([("id", Tag::String((*n).into()))]))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "defaults",
+                    Tag::Compound(
+                        names
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| ((*n).into(), Tag::Int(i as i32)))
+                            .collect(),
+                    ),
+                ),
+            ]))
+            .unwrap(),
+        ));
+        let make_state = || {
+            let registry = StructureRegistry::new(
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                BTreeMap::new(),
+                &|_| Ok(BTreeSet::new()),
+                mod_structure_types(),
+            )
+            .unwrap();
+            let resources = StructureResources::new(
+                blocks,
+                StateTransforms::default(),
+                std::path::Path::new("unused"),
+                BTreeMap::new(),
+                &BTreeMap::new(),
+            );
+            let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+            let rings = Arc::new(OnceLock::new());
+            rings.set(Rings::new()).unwrap();
+            StructureState {
+                registry,
+                resources: Arc::new(resources),
+                bindings,
+                possible_sets: Vec::new(),
+                by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
+                starts: StartCache::new(),
+                saved: OnceLock::new(),
+                start_work: ChunkWork::new(),
+                contention: AtomicUsize::new(0),
+                rings,
+                ring_work: OnceLock::new(),
+                ring_seed: None,
+                fixed_biome: false,
+                piece_filter: OnceLock::new(),
+                ring_zone_reach: None,
+                biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
+            }
+        };
+
+        let hit = BoundingBox::new([0, 0, 0], [15, 10, 15]);
+        let miss = BoundingBox::new([100, 0, 100], [115, 10, 115]);
+        let make_starts = |chunk: ChunkPos, specs: &[(usize, BoundingBox)]| -> Starts {
+            Arc::new(
+                specs
+                    .iter()
+                    .map(|&(structure, bounding_box)| {
+                        Arc::new(StructureStart {
+                            structure,
+                            name: format!("test:s{structure}"),
+                            chunk,
+                            references: 0,
+                            pieces: Vec::new(),
+                            bounding_box,
+                            pieces_bounding_box: horizon_core::bounding_box::BoundingBox::new(
+                                [0; 3], [0; 3],
+                            ),
+                            has_settling_piece: false,
+                            has_piece_beardifier: false,
+                        })
+                    })
+                    .collect(),
+            )
+        };
+        let summary = |starts: &[Arc<StructureStart>]| -> Vec<(usize, ChunkPos)> {
+            starts.iter().map(|s| (s.structure, s.chunk)).collect()
+        };
+
+        let target = ChunkPos::new(0, 0);
+        let trigger = ChunkPos::new(8, 8);
+
+        let run_case = |precached: &[CaseEntry<'_>],
+                        busy: &[CaseEntry<'_>],
+                        expected: &[(usize, ChunkPos)]| {
+            let state = make_state();
+            for &(chunk, specs) in precached {
+                state
+                    .starts
+                    .insert_first((chunk.x, chunk.z), make_starts(chunk, specs));
+            }
+            let busy_entries: Vec<(ChunkPos, Starts)> = busy
+                .iter()
+                .map(|&(chunk, specs)| (chunk, make_starts(chunk, specs)))
+                .collect();
+
+            let (tx_ready, rx_ready) = mpsc::channel();
+            let (tx_release, rx_release) = mpsc::channel();
+            let state_ref = &state;
+            let busy_ref = &busy_entries;
+
+            let (contended, queried) = std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    let locks: Vec<Arc<Mutex<()>>> = busy_ref
+                        .iter()
+                        .map(|(chunk, _)| state_ref.start_work.at((chunk.x, chunk.z)))
+                        .collect();
+                    let guards: Vec<_> = locks.iter().map(|lock| lock.lock().unwrap()).collect();
+                    let _ = tx_ready.send(());
+                    if rx_release.recv().is_ok() {
+                        for (chunk, starts) in busy_ref {
+                            state_ref
+                                .starts
+                                .insert_first((chunk.x, chunk.z), starts.clone());
+                        }
+                    }
+                    drop(guards);
+                });
+                let mut context = ReleaseOnTrigger {
+                    trigger,
+                    queried: Mutex::new(Vec::new()),
+                    release: Mutex::new(Some(tx_release)),
+                };
+                rx_ready.recv().unwrap();
+                let out = state.references(&mut context, target);
+                (out, context.queried.into_inner().unwrap())
+            });
+
+            // Every busy chunk was queried before the trigger chunk released its lock,
+            // proving Pass 1 observed `WouldBlock` and entered the two-pass `deferred` path.
+            let trigger_pos = queried
+                .iter()
+                .position(|&c| c == trigger)
+                .expect("trigger chunk must be queried during pass one");
+            for &(chunk, _) in busy {
+                let busy_pos = queried
+                    .iter()
+                    .position(|&c| c == chunk)
+                    .expect("busy chunk must be queried during pass one");
+                assert!(
+                    busy_pos < trigger_pos,
+                    "busy chunk {chunk:?} must hit pass one before locks are released"
+                );
+            }
+
+            // Now all 289 chunks are cached and uncontended: the single-pass fast path
+            // must produce the exact same order.
+            let mut idle = ReleaseOnTrigger {
+                trigger,
+                queried: Mutex::new(Vec::new()),
+                release: Mutex::new(None),
+            };
+            let uncontended = state.references(&mut idle, target);
+            assert!(
+                idle.queried.into_inner().unwrap().is_empty(),
+                "uncontended pass must hit cached starts for all 289 chunks"
+            );
+
+            let contended_summary = summary(&contended);
+            let uncontended_summary = summary(&uncontended);
+            assert_eq!(contended_summary, uncontended_summary);
+            assert_eq!(contended_summary.as_slice(), expected);
+        };
+
+        // Case 1: slots before the first busy chunk (emitted in pass one),
+        // multiple busy chunks (with multiple starts and an empty busy chunk),
+        // deferred slots between and after busy chunks (including `(0, 0)`),
+        // non-intersecting boxes before and after busy chunks, and 5 starts of
+        // structure 0 whose chunk keys all collide in bucket 0 of `LongOpenHashSet`
+        // so that out-of-order emission changes the reordered output.
+        run_case(
+            &[
+                (ChunkPos::new(-8, -8), &[(1, hit)]),
+                (ChunkPos::new(-6, -3), &[(0, hit)]),
+                (ChunkPos::new(-4, 5), &[(2, hit)]),
+                (ChunkPos::new(-3, 2), &[(3, miss)]),
+                (ChunkPos::new(-2, -7), &[(0, hit)]),
+                (ChunkPos::new(0, 0), &[(6, hit)]),
+                (ChunkPos::new(0, 3), &[(3, miss)]),
+                (ChunkPos::new(2, -4), &[(7, hit)]),
+                (ChunkPos::new(6, -1), &[(9, hit)]),
+                (ChunkPos::new(8, 7), &[(0, hit)]),
+            ],
+            &[
+                (ChunkPos::new(-2, -8), &[(0, hit), (4, hit)]),
+                (ChunkPos::new(1, 1), &[]),
+                (ChunkPos::new(4, 2), &[(0, hit), (8, hit)]),
+            ],
+            &[
+                (1, ChunkPos::new(-8, -8)),
+                (0, ChunkPos::new(8, 7)),
+                (2, ChunkPos::new(-4, 5)),
+                (0, ChunkPos::new(4, 2)),
+                (4, ChunkPos::new(-2, -8)),
+                (0, ChunkPos::new(-2, -7)),
+                (6, ChunkPos::new(0, 0)),
+                (7, ChunkPos::new(2, -4)),
+                (0, ChunkPos::new(-2, -8)),
+                (8, ChunkPos::new(4, 2)),
+                (9, ChunkPos::new(6, -1)),
+                (0, ChunkPos::new(-6, -3)),
+            ],
+        );
+
+        // Case 2: the very first slot `(-8, -8)` and `(0, 0)` (which matches
+        // `busy`'s zero-initialized sentinel and `LongOpenHashSet`'s zero key)
+        // are busy, so every non-busy start is deferred to pass two.
+        run_case(
+            &[
+                (ChunkPos::new(-6, -3), &[(0, hit)]),
+                (ChunkPos::new(-2, -8), &[(0, hit), (1, hit)]),
+                (ChunkPos::new(-2, -7), &[(0, hit)]),
+                (ChunkPos::new(4, 2), &[(0, hit)]),
+                (ChunkPos::new(8, 7), &[(0, hit), (2, hit)]),
+            ],
+            &[
+                (ChunkPos::new(-8, -8), &[(3, hit)]),
+                (ChunkPos::new(0, 0), &[(0, hit), (4, hit)]),
+            ],
+            &[
+                (3, ChunkPos::new(-8, -8)),
+                (0, ChunkPos::new(0, 0)),
+                (0, ChunkPos::new(8, 7)),
+                (1, ChunkPos::new(-2, -8)),
+                (0, ChunkPos::new(4, 2)),
+                (0, ChunkPos::new(-2, -7)),
+                (4, ChunkPos::new(0, 0)),
+                (0, ChunkPos::new(-2, -8)),
+                (0, ChunkPos::new(-6, -3)),
+                (2, ChunkPos::new(8, 7)),
+            ],
+        );
+    }
+
+    /// The lazy halo cursor yields exactly the positions the materialised
+    /// ring list held, in the same order, for any centre.
+    #[test]
+    fn halo_cursor_matches_materialised_rings() {
+        for centre in [
+            ChunkPos::new(0, 0),
+            ChunkPos::new(3, -2),
+            ChunkPos::new(i32::MAX - 30, i32::MIN + 30),
+        ] {
+            let mut expected = Vec::new();
+            for r in 9i32..=24 {
+                for dx in -r..=r {
+                    for dz in -r..=r {
+                        if i32::max(dx.abs(), dz.abs()) == r {
+                            expected.push(ChunkPos::new(
+                                centre.x.wrapping_add(dx),
+                                centre.z.wrapping_add(dz),
+                            ));
+                        }
+                    }
+                }
+            }
+            let mut cursor = HaloCursor::new();
+            let mut got = Vec::new();
+            while let Some(at) = cursor.next_position(centre) {
+                got.push(at);
+            }
+            assert_eq!(got.len(), 2112, "sum of ring perimeters 9..=24");
+            assert_eq!(got, expected);
+            assert!(cursor.next_position(centre).is_none());
+        }
+    }
+
+    /// Helping stays off below the contention gate, builds halo chunks in
+    /// cursor order at the gate up to the per-wait cap, and does not help
+    /// for a chunk whose starts are already there.
+    #[test]
+    fn halo_helping_stays_off_below_the_gate_and_stops_at_the_cap() {
+        use crate::heightmap::HeightmapType;
+        use crate::registry::BlockRegistry;
+        use crate::worldgen::anchor::WorldGenerationContext;
+        use crate::worldgen::structure::{
+            StateTransforms, jigsaw::JigsawContext, mod_types::mod_structure_types,
+            start::NoiseColumnTarget,
+        };
+        use horizon_core::nbt::Tag;
+
+        struct Probe {
+            queried: Mutex<Vec<ChunkPos>>,
+        }
+        impl JigsawContext for Probe {
+            fn min_y(&self) -> i32 {
+                -64
+            }
+            fn max_y(&self) -> i32 {
+                320
+            }
+            fn base_height(&mut self, _x: i32, _z: i32, _kind: HeightmapType) -> i32 {
+                63
+            }
+            fn column_has_valid_biome(
+                &mut self,
+                _x: i32,
+                _z: i32,
+                _min_y: i32,
+                _max_y: i32,
+            ) -> bool {
+                true
+            }
+        }
+        impl StartContext for Probe {
+            fn is_old_chunk(&self, chunk: ChunkPos) -> bool {
+                self.queried.lock().unwrap().push(chunk);
+                false
+            }
+            fn seed(&self) -> i64 {
+                12345
+            }
+            fn sea_level(&self) -> i32 {
+                63
+            }
+            fn base_column(&mut self, _x: i32, _z: i32, _kind: HeightmapType) -> Vec<bool> {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn base_columns_by(
+                &mut self,
+                _x: i32,
+                _z: i32,
+                _count: usize,
+                _kind: &dyn Fn(usize) -> HeightmapType,
+            ) -> Vec<Vec<bool>> {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn noise_column_into(&mut self, _x: i32, _z: i32, _column: &mut dyn NoiseColumnTarget) {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn cold_enough_to_snow(&mut self, _biome: BiomeId, _pos: [i32; 3]) -> bool {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn generation(&self) -> WorldGenerationContext {
+                WorldGenerationContext::new(-64, 384, 63)
+            }
+            fn noise_biome(&mut self, _quart: [i32; 3]) -> BiomeId {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn noise_biomes(&mut self, _quarts: &[[i32; 3]]) -> Vec<BiomeId> {
+                unimplemented!("not called when possible_sets is empty")
+            }
+            fn set_valid_biomes(&mut self, _biomes: Option<&BTreeSet<BiomeId>>) {
+                unimplemented!("not called when possible_sets is empty")
+            }
+        }
+
+        let names = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
+        let blocks: &'static BlockRegistry = Box::leak(Box::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                (
+                    "states",
+                    Tag::List(
+                        names
+                            .iter()
+                            .map(|n| Tag::compound([("id", Tag::String((*n).into()))]))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "defaults",
+                    Tag::Compound(
+                        names
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| ((*n).into(), Tag::Int(i as i32)))
+                            .collect(),
+                    ),
+                ),
+            ]))
+            .unwrap(),
+        ));
+        let make_state = |contention: usize| {
+            let registry = StructureRegistry::new(
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                BTreeMap::new(),
+                &|_| Ok(BTreeSet::new()),
+                mod_structure_types(),
+            )
+            .unwrap();
+            let resources = StructureResources::new(
+                blocks,
+                StateTransforms::default(),
+                std::path::Path::new("unused"),
+                BTreeMap::new(),
+                &BTreeMap::new(),
+            );
+            let bindings = FeatureBlockBindings::new(blocks, BTreeSet::new()).unwrap();
+            let rings = Arc::new(OnceLock::new());
+            rings.set(Rings::new()).unwrap();
+            StructureState {
+                registry,
+                resources: Arc::new(resources),
+                bindings,
+                possible_sets: Vec::new(),
+                by_step: vec![Vec::new(); crate::worldgen::structure::start::STEPS.len()],
+                starts: StartCache::new(),
+                saved: OnceLock::new(),
+                start_work: ChunkWork::new(),
+                contention: AtomicUsize::new(contention),
+                rings,
+                ring_work: OnceLock::new(),
+                ring_seed: None,
+                fixed_biome: false,
+                piece_filter: OnceLock::new(),
+                ring_zone_reach: None,
+                biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
+            }
+        };
+
+        let centre = ChunkPos::new(0, 0);
+        let at = ChunkPos::new(1, 1);
+        let mut halo = HaloCursor::new();
+        let mut expected_halo = Vec::new();
+        while let Some(cand) = halo.next_position(centre) {
+            expected_halo.push(cand);
+        }
+
+        // Below the gate: nothing is built, whatever the cursor state.
+        let state = make_state(HALO_HELP_GATE - 1);
+        let mut probe = Probe {
+            queried: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            state.help_halo(&mut probe, centre, at, &mut HaloCursor::new()),
+            0
+        );
+        assert!(
+            probe.queried.into_inner().unwrap().is_empty(),
+            "below the gate no halo build is even attempted"
+        );
+        let first = expected_halo[0];
+        assert!(state.starts.get((first.x, first.z)).is_none());
+
+        // At the gate: builds in cursor order and stops at the cap, without
+        // building the busy chunk itself.
+        let state = make_state(HALO_HELP_GATE);
+        let mut probe = Probe {
+            queried: Mutex::new(Vec::new()),
+        };
+        let helped = state.help_halo(&mut probe, centre, at, &mut HaloCursor::new());
+        assert_eq!(helped, HALO_HELP_CAP);
+        let queried = probe.queried.into_inner().unwrap();
+        assert_eq!(queried.as_slice(), &expected_halo[..HALO_HELP_CAP]);
+        for cand in &expected_halo[..HALO_HELP_CAP] {
+            assert!(state.starts.get((cand.x, cand.z)).is_some());
+        }
+        let beyond = expected_halo[HALO_HELP_CAP];
+        assert!(state.starts.get((beyond.x, beyond.z)).is_none());
+        assert!(state.starts.get((at.x, at.z)).is_none());
+
+        // Once the busy chunk's starts are there, helping stops at once.
+        state
+            .starts
+            .insert_first((at.x, at.z), Arc::new(Vec::new()));
+        let mut probe = Probe {
+            queried: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            state.help_halo(&mut probe, centre, at, &mut HaloCursor::new()),
+            0
+        );
+        assert!(probe.queried.into_inner().unwrap().is_empty());
     }
 }

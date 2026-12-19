@@ -1,21 +1,32 @@
-//! The DualSense's output report, built by hand (docs/controllers.md "DualSense output"): the
-//! compatible-vibration motors, the adaptive triggers, the lightbar and the player LEDs. Gilrs
-//! keeps reading the pad; this crate only writes to it, over hidapi ([`device`]).
-//! On iOS the crate builds without hidapi, which has no backend there: [`Link`] never opens.
+//! Three pads' output reports, built by hand, over hidapi (docs/controllers.md "DualSense
+//! output" and "Xbox One and DualShock 4 output"). Gilrs keeps reading the pads; this crate only
+//! writes to them. [`device`] is the DualSense's: the compatible-vibration motors, the adaptive
+//! triggers, the lightbar and the player LEDs. [`xbox`] is an Xbox One pad's: its two handles and
+//! the two impulse triggers. [`dualshock`] is a DualShock 4's: its two handles. On iOS the crate
+//! builds without hidapi, which has no backend there: the links never open.
 //!
-//! The byte layout is the one documented by the Linux kernel's `hid-playstation.c` and SDL's
-//! `SDL_hidapi_ps5.c`: a 47-byte block shared by both transports, sent as report 0x02 over USB
-//! and as report 0x31 over Bluetooth, where a sequence tag leads it and a CRC-32 (seeded with
-//! the byte 0xA2) closes it.
+//! The DualSense's byte layout is the one documented by the Linux kernel's `hid-playstation.c`
+//! and SDL's `SDL_hidapi_ps5.c`: a 47-byte block shared by both transports, sent as report 0x02
+//! over USB and as report 0x31 over Bluetooth, where a sequence tag leads it and a CRC-32 (seeded
+//! with the byte 0xA2) closes it.
 pub mod device;
+/// A DualShock 4's output: its two handle motors (docs/controllers.md "Xbox One and DualShock 4
+/// output").
+pub mod dualshock;
 #[cfg(not(target_os = "ios"))]
 pub mod haptics;
 #[cfg(target_os = "ios")]
 #[path = "haptics_stub.rs"]
 pub mod haptics;
+#[cfg(not(target_os = "ios"))]
+mod retry;
 pub mod trigger;
+/// An Xbox One pad's output: its two handle motors and its two impulse triggers
+/// (docs/controllers.md "Xbox One and DualShock 4 output").
+pub mod xbox;
 
 pub use device::{Link, Transport};
+use std::ffi::OsStr;
 
 /// Sony's vendor ID and the DualSense's product IDs (the plain pad and the Edge).
 pub const SONY: u16 = 0x054c;
@@ -25,6 +36,22 @@ pub const DUALSENSE_EDGE: u16 = 0x0df2;
 /// Whether a USB vendor / product pair is a DualSense.
 pub fn is_dualsense(vendor: u16, product: u16) -> bool {
     vendor == SONY && matches!(product, DUALSENSE | DUALSENSE_EDGE)
+}
+
+/// The environment switch that keeps this crate from writing to any pad.
+pub const OUTPUT_SWITCH: &str = "HORIZON_CONTROLLER_OUTPUT";
+
+/// Whether the game may open a pad to write to it. `HORIZON_CONTROLLER_OUTPUT=0` says no: both
+/// links ([`Link`], [`xbox::Link`]) stay closed, so no HID handle to a DualSense, an Xbox One pad
+/// or a DualShock 4 is opened and this crate writes nothing to one. It is only this crate's own
+/// output: gilrs keeps reading the pads, and the game still plays vibration through gilrs' force
+/// feedback, which the Vibration option turns off (docs/controllers.md "Input layer").
+pub fn output_allowed() -> bool {
+    !output_off(std::env::var_os(OUTPUT_SWITCH).as_deref())
+}
+
+fn output_off(switch: Option<&OsStr>) -> bool {
+    switch.is_some_and(|value| value == "0")
 }
 
 pub const USB_REPORT_ID: u8 = 0x02;
@@ -226,6 +253,14 @@ mod tests {
 
     fn crc32(data: &[u8]) -> u32 {
         !data.iter().fold(!0, |crc, b| crc32_update(crc, *b))
+    }
+
+    /// Unset, the pads' output is on; only `0` turns it off.
+    #[test]
+    fn the_output_switch_is_off_at_zero_only() {
+        assert!(output_off(Some(OsStr::new("0"))));
+        assert!(!output_off(None));
+        assert!(!output_off(Some(OsStr::new("1"))));
     }
 
     #[test]

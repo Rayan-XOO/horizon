@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     block_properties::BlockProperty,
-    fluid::FluidTemplate,
+    fluid::FluidKind,
     registry::{BlockRegistry, BlockStateId},
 };
 use horizon_core::geometry::Direction;
@@ -48,6 +48,9 @@ pub struct TreeBlocks {
     flags: Vec<u32>,
     /// Native LeavesBlock DISTANCE (1..=7) values; 0 when absent.
     distance: Vec<u8>,
+    /// Per state, the state with DISTANCE set to 1..=7 (slots 0..7);
+    /// `u32::MAX` where the transition does not exist.
+    distance_states: Vec<u32>,
     /// Block identity (index of the block name) per state.
     block: Vec<u32>,
     pub(crate) properties: Arc<StateProperties>,
@@ -82,6 +85,7 @@ const DEFAULTS: [&str; 20] = [
     "minecraft:dirt",
     "minecraft:mud",
 ];
+const DISTANCE_TEXT: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
 impl TreeBlocks {
     pub(crate) fn build(bindings: &FeatureBlockBindings<'_>) -> Result<Self, DecodeError> {
         let registry: &BlockRegistry = bindings.registry();
@@ -179,13 +183,12 @@ impl TreeBlocks {
                 *flag |= LIQUID;
             }
             if let Some(fluid) = bindings.fluids.state(id) {
-                match fluid.kind().template() {
-                    FluidTemplate::Water if fluid.is_source() => {
-                        *flag |= WATER_SOURCE | WATER_FLUID | ANY_FLUID
-                    }
-                    FluidTemplate::Water => *flag |= WATER_FLUID | ANY_FLUID,
-                    FluidTemplate::Lava => *flag |= LAVA_FLUID | ANY_FLUID,
-                    FluidTemplate::Empty => {}
+                match fluid.kind() {
+                    FluidKind::Water => *flag |= WATER_SOURCE | WATER_FLUID | ANY_FLUID,
+                    FluidKind::FlowingWater => *flag |= WATER_FLUID | ANY_FLUID,
+                    FluidKind::Lava | FluidKind::FlowingLava => *flag |= LAVA_FLUID | ANY_FLUID,
+                    FluidKind::Mod(_) | FluidKind::ModFlowing(_) => *flag |= ANY_FLUID,
+                    FluidKind::Empty => {}
                 }
                 if fluid.is_source() {
                     *flag |= FLUID_SOURCE;
@@ -222,6 +225,18 @@ impl TreeBlocks {
                 }
             }
         }
+        let mut distance_states = vec![u32::MAX; registry.len() * 7];
+        for (index, native) in distance.iter().enumerate() {
+            if *native == 0 {
+                continue;
+            }
+            let id = BlockStateId(index as u32);
+            for (slot, text) in DISTANCE_TEXT[1..].iter().enumerate() {
+                if let Some(state) = properties.with_value(id, "distance", text) {
+                    distance_states[index * 7 + slot] = state.0;
+                }
+            }
+        }
         let mut names = BTreeMap::new();
         let block = (0..registry.len())
             .map(|i| {
@@ -241,6 +256,7 @@ impl TreeBlocks {
         Ok(Self {
             flags,
             distance,
+            distance_states,
             block,
             properties,
             defaults,
@@ -257,6 +273,37 @@ impl TreeBlocks {
     }
     pub(crate) fn is_air(&self, state: BlockStateId) -> bool {
         self.has(state, AIR)
+    }
+    /// Whether `state` is one of the registry's states.
+    pub(crate) fn is_state(&self, state: BlockStateId) -> bool {
+        (state.0 as usize) < self.flags.len()
+    }
+    /// Facts for `registry` where only its air blocks (`minecraft:air`,
+    /// `cave_air`, `void_air`) are classified, for tests of one decorator.
+    #[cfg(test)]
+    pub(crate) fn air_only(registry: &BlockRegistry, properties: Arc<StateProperties>) -> Self {
+        let mut flags = vec![0u32; registry.len()];
+        for name in ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
+            if let Some(state) = registry.default_state(name) {
+                flags[state.0 as usize] |= AIR;
+            }
+        }
+        let distance_states = vec![u32::MAX; flags.len() * 7];
+        Self {
+            distance_states,
+            distance: vec![0; flags.len()],
+            block: (0..flags.len() as u32).collect(),
+            flags,
+            properties,
+            defaults: DEFAULTS
+                .iter()
+                .filter_map(|name| {
+                    registry
+                        .default_state(name)
+                        .map(|id| ((*name).to_owned(), id))
+                })
+                .collect(),
+        }
     }
     /// TreeFeature.validTreePos: air or replaceable by trees.
     pub(crate) fn valid_tree_pos(&self, state: BlockStateId) -> bool {
@@ -282,6 +329,22 @@ impl TreeBlocks {
         value: &str,
     ) -> Option<BlockStateId> {
         self.properties.with_value(state, name, value)
+    }
+    /// The state with DISTANCE set to `distance` (1..=7), from the table
+    /// built in `build`; states without a table entry fall back to `with`.
+    pub(crate) fn with_distance(
+        &self,
+        state: BlockStateId,
+        distance: usize,
+    ) -> Option<BlockStateId> {
+        if let Some(slot) = distance.checked_sub(1)
+            && slot < 7
+            && let Some(&transition) = self.distance_states.get(state.0 as usize * 7 + slot)
+            && transition != u32::MAX
+        {
+            return Some(BlockStateId(transition));
+        }
+        self.with(state, "distance", DISTANCE_TEXT.get(distance).copied()?)
     }
     /// BlockState.trySetValue(RotatedPillarBlock.AXIS, axis).
     pub(crate) fn try_axis(&self, state: BlockStateId, axis: Axis) -> BlockStateId {
@@ -382,7 +445,7 @@ pub(crate) fn dist_manhattan(a: [i32; 3], b: [i32; 3]) -> i32 {
 /// Java HashSet<BlockPos> with native bucket iteration order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct JavaPos(pub [i32; 3]);
-impl crate::java_hash_map::JavaKey for JavaPos {
+impl horizon_core::java_hash_map::JavaKey for JavaPos {
     fn java_hash(&self) -> i32 {
         let [x, y, z] = self.0;
         y.wrapping_add(z.wrapping_mul(31))
@@ -400,7 +463,7 @@ impl crate::java_hash_map::JavaKey for JavaPos {
     }
 }
 #[derive(Default)]
-pub(crate) struct PosSet(crate::java_hash_map::JavaHashMap<JavaPos, ()>);
+pub(crate) struct PosSet(horizon_core::java_hash_map::JavaHashMap<JavaPos, ()>);
 impl PosSet {
     pub(crate) fn insert(&mut self, p: [i32; 3]) -> bool {
         self.0.put(JavaPos(p), ()).is_none()
@@ -455,7 +518,7 @@ mod tests {
         // insertion order within a bucket.
         let mut expected = inserted.to_vec();
         expected.sort_by_key(|p| {
-            let h = crate::java_hash_map::JavaKey::java_hash(&JavaPos(*p)) as u32;
+            let h = horizon_core::java_hash_map::JavaKey::java_hash(&JavaPos(*p)) as u32;
             (h ^ (h >> 16)) & 15
         });
         assert_eq!(set.to_vec(), expected);

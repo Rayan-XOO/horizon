@@ -17,6 +17,11 @@ pub const MAX_ITEMS: usize = 64;
 pub struct Batch {
     pub schema: u32,
     pub install_id: String,
+    /// SHA-256 hex of the install's delete secret (`consent::Consent::delete_hash`), so the
+    /// server can store the hash and require the secret itself on `DELETE`. Empty on batches
+    /// from before it existed (and on a preview, which is never sent).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub delete_hash: String,
     pub items: Vec<Item>,
 }
 
@@ -25,6 +30,7 @@ impl Batch {
         Self {
             schema: crate::SCHEMA,
             install_id: install_id.to_owned(),
+            delete_hash: String::new(),
             items,
         }
     }
@@ -62,6 +68,9 @@ pub fn decode(bytes: &[u8]) -> Result<Batch, String> {
     }
     if !is_install_id(&batch.install_id) {
         return Err("not an install ID".into());
+    }
+    if !batch.delete_hash.is_empty() && !crate::consent::is_delete_hash(&batch.delete_hash) {
+        return Err("not a delete hash".into());
     }
     if batch.items.is_empty() || batch.items.len() > MAX_ITEMS {
         return Err(format!("1 to {MAX_ITEMS} items"));
@@ -137,6 +146,13 @@ mod tests {
         let mut batch = Batch::new("someone", vec![perf()]);
         assert!(decode(&encode(&batch)).unwrap_err().contains("install ID"));
         batch.install_id = ID.into();
+        batch.delete_hash = "not-a-hash".into();
+        assert!(
+            decode(&encode(&batch)).unwrap_err().contains("delete hash"),
+            "a malformed delete hash is refused"
+        );
+        batch.delete_hash = crate::consent::delete_hash_hex("a delete secret");
+        assert_eq!(decode(&encode(&batch)).unwrap(), batch);
         batch.schema = crate::SCHEMA + 1;
         assert!(decode(&encode(&batch)).unwrap_err().contains("schema"));
         batch.schema = crate::SCHEMA;

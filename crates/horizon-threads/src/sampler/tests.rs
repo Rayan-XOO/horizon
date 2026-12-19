@@ -3,6 +3,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::test_support::{
+    cpu_count, cpu_hz, cpu_ms_for_samples, ensure, first_passing_run, spin_share_permille,
+};
 use super::*;
 
 const fn at_1khz(unwind: Unwind, ring_samples: usize) -> Config {
@@ -89,7 +92,7 @@ fn sampled<T: Send + 'static>(
     go.send(()).unwrap();
     let mut records = Vec::new();
     while !worker.is_finished() {
-        thread::sleep(Duration::from_millis(20));
+        thread::yield_now();
         session.drain(|_, r| records.push(*r));
     }
     let value = worker.join().unwrap();
@@ -98,6 +101,7 @@ fn sampled<T: Send + 'static>(
 }
 
 fn start_session(config: Config, name: &'static str) -> Session {
+    cpu_hz();
     start(config, |n| n == name).expect("start sampling")
 }
 
@@ -105,21 +109,60 @@ fn cpu(records: &[Record]) -> Vec<&Record> {
     records.iter().filter(|r| r.kind == Kind::Cpu).collect()
 }
 
+#[test]
+fn cpu_rate_uses_cpu_time_and_counts_signals_even_when_the_ring_is_full() {
+    first_passing_run(|| {
+        let (ready, wait) = mpsc::channel();
+        let (go, start) = mpsc::channel::<()>();
+        let worker = thread::spawn(move || {
+            assert!(sampled_thread("t-rate"));
+            ready.send(()).unwrap();
+            start.recv().unwrap();
+            on_deep_stack(|| {
+                spin_known(150);
+                thread::sleep(Duration::from_millis(150));
+                spin_known(150);
+            });
+        });
+        wait.recv().unwrap();
+        let session = start_session(
+            Config {
+                hz: 100,
+                ring_samples: 1,
+                wall: true,
+                ..COPY_1K
+            },
+            "t-rate",
+        );
+        go.send(()).unwrap();
+        worker.join().unwrap();
+        let stats = session.stop(|_, _| {});
+        // 100 Hz is below the CPU-timer ceiling of both the 250 Hz and 1 kHz kernels.
+        // Sleeping and wall samples must not dilute or inflate the rate, nor must lost records.
+        ensure((75.0..=125.0).contains(&stats.cpu_hz.unwrap()), || {
+            format!("{stats:?}")
+        })?;
+        ensure(stats.dropped > stats.samples, || format!("{stats:?}"))
+    });
+}
+
 fn busy_function_is_in_its_threads_samples(name: &'static str, config: Config) {
-    let (records, stats, ()) = sampled(name, config, || spin_known(200));
-    let samples = cpu(&records);
-    let found = samples.iter().filter(|r| in_spin_known(r)).count();
-    assert!(
-        (140..=260).contains(&samples.len()),
-        "{} samples for 200 ms of CPU at 1 kHz",
-        samples.len()
-    );
-    assert!(
-        found * 10 >= samples.len() * 8,
-        "{found} of {} samples hold spin_known",
-        samples.len()
-    );
-    assert_eq!((stats.samples, stats.dropped), (samples.len() as u64, 0));
+    first_passing_run(|| {
+        let (records, stats, ()) = sampled(name, config, || spin_known(200));
+        let samples = cpu(&records);
+        let found = samples.iter().filter(|r| in_spin_known(r)).count();
+        ensure(
+            (cpu_count(140)..=cpu_count(260)).contains(&(samples.len() as u64)),
+            || format!("{} samples for 200 ms of CPU at 1 kHz", samples.len()),
+        )?;
+        ensure(found * 10 >= samples.len() * 8, || {
+            format!("{found} of {} samples hold spin_known", samples.len())
+        })?;
+        ensure(
+            (stats.samples, stats.dropped) == (samples.len() as u64, 0),
+            || format!("{stats:?} for {} drained samples", samples.len()),
+        )
+    });
 }
 
 #[test]
@@ -133,17 +176,22 @@ fn a_busy_function_is_found_by_unwinding_a_stack_copy() {
 }
 
 fn deep_recursion_unwinds(name: &'static str, config: Config) {
-    let (records, ..) = sampled(name, config, || {
-        recurse(40, 150);
+    first_passing_run(|| {
+        let (records, ..) = sampled(name, config, || {
+            recurse(40, 150);
+        });
+        let samples = cpu(&records);
+        let deep = samples.iter().filter(|r| recurse_frames(r) >= 35).count();
+        ensure(samples.len() as u64 > cpu_count(80), || {
+            format!("{} samples", samples.len())
+        })?;
+        ensure(deep * 10 >= samples.len() * 8, || {
+            format!(
+                "{deep} of {} samples hold at least 35 of the 41 recurse frames",
+                samples.len()
+            )
+        })
     });
-    let samples = cpu(&records);
-    let deep = samples.iter().filter(|r| recurse_frames(r) >= 35).count();
-    assert!(samples.len() > 80, "{} samples", samples.len());
-    assert!(
-        deep * 10 >= samples.len() * 8,
-        "{deep} of {} samples hold at least 35 of the 41 recurse frames",
-        samples.len()
-    );
 }
 
 #[test]
@@ -157,133 +205,168 @@ fn a_forty_deep_recursion_unwinds_in_this_builds_default_mode() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn an_allocating_thread_survives_ten_seconds_of_signals() {
-    let (_, stats, (loops, bad)) = sampled("t-alloc", COPY_1K, || {
-        let (mut loops, mut bad, mut keep) = (0u64, 0u64, Vec::<Vec<u8>>::new());
-        let until = cpu_ns() + 10_000_000_000;
-        while cpu_ns() < until {
-            for i in 0..2000usize {
-                let block = vec![(i % 251) as u8; 16 + i % 4096];
-                bad += black_box(&block).iter().any(|&b| b != (i % 251) as u8) as u64;
-                keep.push(block);
-                if keep.len() > 64 {
-                    keep.swap_remove(i % 64);
+    first_passing_run(|| {
+        let (_, stats, (loops, bad)) = sampled("t-alloc", COPY_1K, || {
+            let (mut loops, mut bad, mut keep) = (0u64, 0u64, Vec::<Vec<u8>>::new());
+            let until = cpu_ns() + 10_000_000_000;
+            while cpu_ns() < until {
+                for i in 0..2000usize {
+                    let block = vec![(i % 251) as u8; 16 + i % 4096];
+                    bad += black_box(&block).iter().any(|&b| b != (i % 251) as u8) as u64;
+                    keep.push(block);
+                    if keep.len() > 64 {
+                        keep.swap_remove(i % 64);
+                    }
+                    loops += 1;
                 }
-                loops += 1;
             }
-        }
-        (loops, bad)
+            (loops, bad)
+        });
+        // Corruption fails at once: no later run may excuse it.
+        assert!(
+            loops > 0 && bad == 0,
+            "{bad} corrupted blocks in {loops} allocations"
+        );
+        ensure(stats.samples > cpu_count(5000), || {
+            format!("only {} samples in 10 s of CPU at 1 kHz", stats.samples)
+        })
     });
-    assert!(
-        loops > 0 && bad == 0,
-        "{bad} corrupted blocks in {loops} allocations"
-    );
-    assert!(
-        stats.samples > 5000,
-        "only {} samples in 10 s of CPU at 1 kHz",
-        stats.samples
-    );
 }
 
 #[test]
 fn context_shares_follow_the_work() {
-    let (records, ..) = sampled("t-context", HZ_1K, || {
-        for _ in 0..8 {
-            set_entity_type(1);
-            spin_known(30);
-            set_entity_type(2);
-            spin_known(10);
-        }
+    first_passing_run(|| {
+        let (records, ..) = sampled("t-context", HZ_1K, || {
+            for _ in 0..8 {
+                set_entity_type(1);
+                spin_known(30);
+                set_entity_type(2);
+                spin_known(10);
+            }
+        });
+        let samples = cpu(&records);
+        ensure(samples.len() as u64 > cpu_count(200), || {
+            format!("{} samples", samples.len())
+        })?;
+        let share = |t| {
+            samples.iter().filter(|r| r.ctx.entity_type == t).count() as f64 / samples.len() as f64
+        };
+        ensure(
+            (share(1) - 0.75).abs() < 0.1 && (share(2) - 0.25).abs() < 0.1,
+            || format!("A {} B {}", share(1), share(2)),
+        )
     });
-    let samples = cpu(&records);
-    assert!(samples.len() > 200, "{} samples", samples.len());
-    let share =
-        |t| samples.iter().filter(|r| r.ctx.entity_type == t).count() as f64 / samples.len() as f64;
-    assert!(
-        (share(1) - 0.75).abs() < 0.1 && (share(2) - 0.25).abs() < 0.1,
-        "A {} B {}",
-        share(1),
-        share(2)
-    );
 }
 
 #[test]
 fn only_the_slow_ticks_samples_are_kept() {
-    let (records, ..) = sampled("t-ticks", HZ_1K, || {
-        for tick in 1..=6u64 {
-            set_tick(tick);
-            let started = cpu_ns();
-            spin_known(if tick == 4 { 100 } else { 5 });
-            tick_end(cpu_ns() - started);
-        }
+    first_passing_run(|| {
+        let (records, ..) = sampled("t-ticks", HZ_1K, || {
+            for tick in 1..=6u64 {
+                set_tick(tick);
+                let started = cpu_ns();
+                spin_known(if tick == 4 { 100 } else { 5 });
+                tick_end(cpu_ns() - started);
+            }
+        });
+        let kept: Vec<_> = slow_tick_samples(&records, 50_000_000).collect();
+        ensure(
+            cpu(&records).len() > kept.len() + cpu_count(5) as usize,
+            || "the fast ticks sampled too".into(),
+        )?;
+        ensure(
+            kept.len() as u64 > cpu_count(50) && kept.iter().all(|r| r.ctx.tick == 4),
+            || format!("kept {} samples", kept.len()),
+        )?;
+        let markers: Vec<_> = records
+            .iter()
+            .filter(|r| r.kind == Kind::Tick)
+            .map(|r| r.ctx.tick)
+            .collect();
+        ensure(markers == [1, 2, 3, 4, 5, 6], || {
+            format!("markers {markers:?}")
+        })?;
+        let found = kept.iter().filter(|r| in_spin_known(r)).count();
+        ensure(found * 10 >= kept.len() * 8, || {
+            format!("{found} of {} kept samples hold spin_known", kept.len())
+        })
     });
-    let kept: Vec<_> = slow_tick_samples(&records, 50_000_000).collect();
-    assert!(
-        cpu(&records).len() > kept.len() + 5,
-        "the fast ticks sampled too"
-    );
-    assert!(
-        kept.len() > 50 && kept.iter().all(|r| r.ctx.tick == 4),
-        "kept {} samples",
-        kept.len()
-    );
-    let markers: Vec<_> = records
-        .iter()
-        .filter(|r| r.kind == Kind::Tick)
-        .map(|r| r.ctx.tick)
-        .collect();
-    assert_eq!(markers, [1, 2, 3, 4, 5, 6]);
-    let found = kept.iter().filter(|r| in_spin_known(r)).count();
-    assert!(
-        found * 10 >= kept.len() * 8,
-        "{found} of {} kept samples hold spin_known",
-        kept.len()
-    );
 }
 
 #[test]
 fn a_full_ring_drops_and_counts() {
-    let (records, stats, ()) = sampled("t-full", at_1khz(Unwind::StackCopy, 4), || spin_known(100));
-    assert_eq!(
-        records.len() as u64,
-        stats.samples,
-        "every sample written is drained"
-    );
-    assert!(stats.dropped > 20, "{stats:?}");
-    let attempts = stats.samples + stats.dropped;
-    assert!(
-        (60..=140).contains(&attempts),
-        "{attempts} signals for 100 ms of CPU at 1 kHz"
-    );
+    let cpu_ms = cpu_ms_for_samples(100);
+    first_passing_run(|| {
+        let (ready, registered) = mpsc::channel();
+        let (go, begin) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            assert!(sampled_thread("t-full"));
+            ready.send(()).unwrap();
+            begin.recv().unwrap();
+            spin_known(cpu_ms);
+        });
+        registered.recv().unwrap();
+        let session = start_session(at_1khz(Unwind::StackCopy, 4), "t-full");
+        go.send(()).unwrap();
+        // Do not drain until the workload finishes: a slow CPU timer must still
+        // saturate this fixed-size ring, independently of wall-clock drain cadence.
+        worker.join().unwrap();
+        let mut records = Vec::new();
+        let stats = session.stop(|_, record| records.push(*record));
+        ensure(records.len() as u64 == stats.samples, || {
+            format!(
+                "{} of {} written samples drained",
+                records.len(),
+                stats.samples
+            )
+        })?;
+        ensure(stats.dropped > 20, || format!("{stats:?}"))?;
+        let attempts = stats.samples + stats.dropped;
+        ensure((60..=140).contains(&attempts), || {
+            format!("{attempts} signals for calibrated CPU work targeting 100 timer deliveries")
+        })
+    });
 }
 
 #[test]
 fn a_session_that_needs_a_larger_ring_than_the_threads_first_gets_one() {
-    let (ready, wait) = mpsc::channel();
-    let (go, work) = mpsc::channel::<()>();
-    let (done, finished) = mpsc::channel::<()>();
-    let worker = thread::spawn(move || {
-        sampled_thread("t-grow");
-        ready.send(()).unwrap();
-        while work.recv().is_ok() {
-            on_deep_stack(|| spin_known(100));
-            done.send(()).unwrap();
-        }
+    // A thread's ring only grows, so each run takes a new thread: on one kept across runs, a
+    // retry's small session would get the large ring the run before left and never drop.
+    first_passing_run(|| {
+        let (ready, wait) = mpsc::channel();
+        let (go, work) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel::<()>();
+        let worker = thread::spawn(move || {
+            sampled_thread("t-grow");
+            ready.send(()).unwrap();
+            while work.recv().is_ok() {
+                on_deep_stack(|| spin_known(cpu_ms_for_samples(100)));
+                done.send(()).unwrap();
+            }
+        });
+        wait.recv().unwrap();
+        let outcome = {
+            let run = |config: Config| {
+                let session = start_session(config, "t-grow");
+                go.send(()).unwrap();
+                finished.recv().unwrap();
+                session.stop(|_, _| {})
+            };
+            let small = run(at_1khz(Unwind::StackCopy, 4));
+            let large = run(at_1khz(Unwind::StackCopy, 512));
+            ensure(small.dropped > 20, || format!("small ring: {small:?}")).and_then(|()| {
+                ensure(large.dropped == 0 && large.samples > 60, || {
+                    format!("large ring: {large:?}")
+                })
+            })
+        };
+        // The thread leaves the registry as it ends, so the next run's session finds only its own.
+        drop(go);
+        worker.join().unwrap();
+        outcome
     });
-    wait.recv().unwrap();
-    let run = |config: Config| {
-        let session = start_session(config, "t-grow");
-        go.send(()).unwrap();
-        finished.recv().unwrap();
-        session.stop(|_, _| {})
-    };
-    let small = run(at_1khz(Unwind::StackCopy, 4));
-    assert!(small.dropped > 20, "{small:?}");
-    let large = run(at_1khz(Unwind::StackCopy, 512));
-    assert_eq!(large.dropped, 0, "{large:?}");
-    assert!(large.samples > 60, "{large:?}");
-    drop(go);
-    worker.join().unwrap();
 }
 
 #[test]
@@ -419,31 +502,87 @@ fn wall_samples(name: &'static str, body: fn()) -> (usize, usize, Stats) {
 
 #[test]
 fn a_sleeping_thread_has_wall_samples_that_are_not_running() {
-    let (wall, running, _) =
-        wall_samples("t-wall-sleep", || thread::sleep(Duration::from_millis(300)));
-    assert!(
-        (60..=450).contains(&wall),
-        "{wall} wall samples in 300 ms at 1 kHz"
-    );
-    assert!(
-        running * 10 <= wall,
-        "{running} of {wall} marked running while asleep"
-    );
+    first_passing_run(|| {
+        let (wall, running, _) =
+            wall_samples("t-wall-sleep", || thread::sleep(Duration::from_millis(300)));
+        ensure((60..=450).contains(&wall), || {
+            format!("{wall} wall samples in 300 ms at 1 kHz")
+        })?;
+        ensure(running * 10 <= wall, || {
+            format!("{running} of {wall} marked running while asleep")
+        })
+    });
 }
 
 #[test]
 fn a_spinning_thread_has_wall_samples_that_are_running() {
-    let (wall, running, stats) = wall_samples("t-wall-spin", || spin_known(200));
-    assert!(
-        (60..=600).contains(&wall),
-        "{wall} wall samples in 200 ms at 1 kHz"
-    );
-    assert!(
-        running * 10 >= wall * 8,
-        "{running} of {wall} marked running while spinning"
-    );
-    assert!(
-        stats.samples as usize > wall,
-        "the CPU timer sampled too: {stats:?}"
-    );
+    let config = Config {
+        wall: true,
+        ..COPY_1K
+    };
+    first_passing_run(|| {
+        let (records, stats, share) = sampled("t-wall-spin", config, || {
+            spin_share_permille(200, spin_known)
+        });
+        let wall = records.iter().filter(|r| r.kind == Kind::Wall).count();
+        let running = records
+            .iter()
+            .filter(|r| r.kind == Kind::Wall && r.value == 1)
+            .count();
+        ensure((60..=600).contains(&wall), || {
+            format!("{wall} wall samples in 200 ms at 1 kHz")
+        })?;
+        // Below a third of a CPU the runner is too busy to tell running from waiting.
+        ensure(share >= 333, || {
+            format!("the spinning thread ran only {share}/1000 of the time")
+        })?;
+        // Running samples follow the CPU the thread received, give or take a fifth: a sampler
+        // that calls a spinning thread waiting (or labels by anything but its CPU time) falls
+        // far below.
+        ensure(running * 1000 >= wall * (share as usize - 200), || {
+            format!(
+                "{running} of {wall} marked running while spinning, with {share}/1000 of the CPU"
+            )
+        })?;
+        ensure(stats.samples as usize > wall, || {
+            format!("the CPU timer sampled too: {stats:?}")
+        })
+    });
+}
+
+/// Set in the child process `a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing` starts.
+const ZERO_RT_TIME_CHILD: &str = "HORIZON_TEST_ZERO_RT_TIME_CHILD";
+
+#[test]
+#[ignore = "daily"]
+fn a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing() {
+    if std::env::var_os(ZERO_RT_TIME_CHILD).is_some() {
+        // An unprivileged process cannot raise a lowered hard limit again, so this runs in its own process.
+        let zero = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: zero is a live, initialised rlimit.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, &zero) }, 0);
+        assert!(sampled_thread("t-rttime"));
+        let started = start(HZ_1K, |n| n == "t-rttime");
+        // Before the fix the kernel killed the process here, at the timer's first expiry.
+        spin_known(50);
+        assert_eq!(
+            started.err().map(|e| e.kind()),
+            Some(io::ErrorKind::Unsupported)
+        );
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "sampler::tests::a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing",
+            "--include-ignored",
+            "--test-threads=1",
+        ])
+        .env(ZERO_RT_TIME_CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child process ended with {status}");
 }

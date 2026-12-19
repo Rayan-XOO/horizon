@@ -40,7 +40,7 @@ pub const SCHEMA: u32 = 1;
 /// (cores, clocks, VRAM, drive, screen, power, form), 2026-10-23.
 pub const CONSENT_VERSION: u32 = 2;
 
-/// The ingest server (`crates/horizon-telemetry-server`, on Railway). `HORIZON_TELEMETRY_URL`
+/// The ingest server (`crates/horizon-telemetry-server`). `HORIZON_TELEMETRY_URL`
 /// overrides it (a local server); `HORIZON_TELEMETRY_URL=off` sends nothing at all, no ping
 /// either (tests and automated runs). What is sent still depends on the player's switches.
 pub const DEFAULT_ENDPOINT: &str = horizon_addresses::TELEMETRY;
@@ -75,6 +75,10 @@ pub(crate) fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// `bytes` random bytes in lowercase hex.
 pub(crate) fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
@@ -87,7 +91,15 @@ pub(crate) fn random_hex(bytes: usize) -> String {
             *b = (nanos >> (8 * (i % 16))) as u8;
         }
     }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    hex(&buf)
+}
+
+/// `bytes` bytes from the OS's randomness in lowercase hex; None when that randomness is
+/// unavailable. For secrets, where the time-based fallback above would be guessable.
+pub(crate) fn random_hex_secure(bytes: usize) -> Option<String> {
+    let mut buf = vec![0u8; bytes];
+    getrandom::fill(&mut buf).ok()?;
+    Some(hex(&buf))
 }
 
 /// Writes `bytes` through a temporary file, so a reader never sees half of it.

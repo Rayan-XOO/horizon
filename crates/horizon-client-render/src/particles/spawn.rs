@@ -1,5 +1,4 @@
-//! Where particles come into the engine: a server's particle packet and a single particle made
-//! where the game asks for one.
+//! Particle creation and server particle-event admission.
 use super::*;
 
 impl ParticleEngine {
@@ -39,16 +38,25 @@ impl ParticleEngine {
             requests.push((options.clone(), p, v));
             return;
         }
+        // `client_particle_added` then `client_particle_options`: a mod may
+        // cancel the particle, or recolour or resize it through its
+        // options, before it is made; without a listener this costs one
+        // check.
+        let Some(options) = self.particle_added(options, p, v) else {
+            return;
+        };
+        let options = &*options;
         let seed = self.seeds.next_long();
+        let pending_before = self.pending.len();
         if let Some(mut particle) = self.make(options, p, v, seed) {
-            *self.made.entry(options.ty.name()).or_default() += 1;
+            self.made_counts[options.ty as usize] += 1;
             // Resource packs' Polytone particle modifiers (#11486), once as it spawns.
             if let Some(registry) = &self.polytone
                 && registry.modifies_particles()
             {
                 let id = match &options.mod_particle {
                     Some(name) => name.clone(),
-                    None => format!("minecraft:{}", options.ty.name()),
+                    None => format!("minecraft:{}", options.ty.name()).into(),
                 };
                 polytone::modify(registry, &id, options.source.as_deref(), &mut particle);
             }
@@ -60,14 +68,27 @@ impl ParticleEngine {
                 && self
                     .particles
                     .iter()
-                    .chain(self.pending.iter())
+                    .chain(self.pending.iter().filter_map(PendingParticle::ordinary))
                     .filter(|q| q.ty == ParticleType::SporeBlossomAir)
                     .count()
                     >= SPORE_BLOSSOM_LIMIT
             {
                 return;
             }
-            self.pending.push(particle);
+            self.pending.push(PendingParticle::Ordinary(particle));
+        } else if self.pending.len() > pending_before {
+            // `make` queued a non-quad particle instead of returning one
+            // (the elder guardian apparition): it was still made.
+            self.made_counts[options.ty as usize] += 1;
         }
+    }
+}
+
+/// `Mth.nextDouble(random, min, max)`.
+pub(super) fn next_double_between(random: &mut impl RandomSource, min: f64, max: f64) -> f64 {
+    if min >= max {
+        min
+    } else {
+        random.next_double() * (max - min) + min
     }
 }

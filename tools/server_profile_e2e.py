@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -192,7 +191,7 @@ def check_horizon(bins, resources, scratch, out):
 
 def check_vanilla(bins, resources, scratch, out):
     """A server that is not Horizon: the request is refused before it is sent, and a bare capture holds the client side."""
-    jar = lab.LOCAL / 'minecraft' / lab.VERSION / 'jars' / 'server.jar'
+    jar = lab.GAME / 'jars/server.jar'
     if not jar.exists():
         print('vanilla: skipped, no server jar')
         return
@@ -231,7 +230,7 @@ def main():
     out.mkdir(parents=True)
     os.environ.update(lab.game_env())
     resources = lab.RESOURCES
-    with tempfile.TemporaryDirectory(prefix='server-profile-e2e-') as scratch:
+    with lab.temp_folder('server-profile-e2e-') as scratch:
         try:
             check_horizon(bins, resources, Path(scratch), out)
             check_vanilla(bins, resources, Path(scratch), out)

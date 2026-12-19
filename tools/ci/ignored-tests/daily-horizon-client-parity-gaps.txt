@@ -1,0 +1,6 @@
+# Daily (prepared-resource) tests for the projectile/cart parity fixes.
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+horizon-client game::creatures::breeze_random_tests::a_second_hit_on_the_same_breeze_neither_deflects_nor_hits lib daily resources
+horizon-client game::fangs::tests::loaded_fangs_owner_resolves_at_bite_time_not_at_load lib daily resources
+horizon-client game::minecarts::tests::a_new_cart_picks_up_then_continues_only_after_a_collision lib daily resources
+horizon-client game::remote::tests::a_remote_minecart_wobbles_from_its_synched_hurt_counters lib daily resources

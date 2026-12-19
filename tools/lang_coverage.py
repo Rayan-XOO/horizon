@@ -43,6 +43,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -62,28 +63,268 @@ def shown(path: Path) -> str:
         return str(path)
 
 
-def placeholders(text: str) -> list[str]:
-    """The fields the code fills in, sorted, as `lang.rs` counts them: `%s`, `%d`, `%f`,
-    `%1$s`, `%.2f`, `%%`. A percent sign that starts none of them ("100% is") is plain text."""
-    found: list[str] = []
-    rest = text
-    while (at := rest.find("%")) != -1:
-        rest = rest[at + 1:]
-        spec = next((i for i, c in enumerate(rest) if c not in "0123456789$."), len(rest))
-        after = rest[spec:spec + 1]
-        if after in ("s", "d", "f", "%"):
-            end = spec + 1
-            found.append("%" + rest[:end])
-            rest = rest[end:]
-    return sorted(found)
+USIZE_MAX = 2**64 - 1
 
 
-HOLE = re.compile(r"\{([A-Za-z0-9_]+)\}")
+def usize(digits: str) -> int | None:
+    """Rust's `digits.parse::<usize>().ok()`, without building an int from thousands of digits."""
+    significant = digits.lstrip("0") or "0"
+    if len(significant) > len(str(USIZE_MAX)):
+        return None
+    value = int(significant)
+    return value if value <= USIZE_MAX else None
+
+
+def translation_pieces(template: str) -> list[str | int] | None:
+    """The game's `translation_pieces` (`crates/horizon-client-core/src/text.rs`), the parser its
+    formatter runs: literal text (a str, `%%` already a percent sign) and the argument index each
+    field takes (an int; `%0$s` asks for USIZE_MAX), in order. `%s` takes the next argument, `%n$s`
+    the n-th; a percent sign that starts no conversion ("100% sure", "%.2f") is text. None where the
+    game shows the template as written whatever its arguments: another letter such as `%d` or `%q`,
+    a `%` at the end, `%1$` or `%1$%`. `tests/fixtures/translation_templates.json` pins this
+    against the game's own test."""
+    pieces: list[str | int] = []
+    literal: list[str] = []
+    following = 0
+    i = 0
+    while i < len(template):
+        if template[i] != "%":
+            literal.append(template[i])
+            i += 1
+            continue
+        j = digits = i + 1
+        while j < len(template) and template[j] in "0123456789":
+            j += 1
+        number = None
+        if j > digits and j < len(template) and template[j] == "$":
+            number = usize(template[digits:j])
+            j += 1
+        else:
+            j = digits
+        conversion = template[j] if j < len(template) else None
+        if conversion == "%" and number is None:
+            literal.append("%")
+            i = j + 1
+        elif conversion is not None and conversion != "%" and not (
+                conversion.isascii() and conversion.isalpha()):
+            literal.append("%")
+            i += 1
+        elif conversion == "s":
+            if number is None:
+                index = following
+                following += 1
+            else:
+                index = (number - 1) % (USIZE_MAX + 1)  # Rust's `wrapping_sub(1)`
+            if literal:
+                pieces.append("".join(literal))
+                literal = []
+            pieces.append(index)
+            i = j + 1
+        else:
+            return None
+    if literal:
+        pieces.append("".join(literal))
+    return pieces
+
+
+def format_translation(template: str, args: list[str]) -> str:
+    """The game's `format_translation` on plain text: the template as written when its parser
+    refuses it or it asks for an argument the call lacks."""
+    pieces = translation_pieces(template)
+    if pieces is None or any(isinstance(piece, int) and piece >= len(args) for piece in pieces):
+        return template
+    return "".join(args[piece] if isinstance(piece, int) else piece for piece in pieces)
+
+
+def template(text: str) -> tuple[list[int], str] | None:
+    """How the game reads `text` as a template: the argument indices it fills in, once per use and
+    sorted, and its literal text; None where it shows the template as written whatever the
+    arguments (`%0$s` included: no call has an argument at USIZE_MAX). `lang.rs`'s bundled-file
+    test computes the same from the game's parser."""
+    pieces = translation_pieces(text)
+    if pieces is None or USIZE_MAX in pieces:
+        return None
+    return (sorted(piece for piece in pieces if isinstance(piece, int)),
+            "".join(piece for piece in pieces if isinstance(piece, str)))
+
+
+UNFORMATTABLE_FILE = ROOT / "tools/lang_unformattable.json"
+
+
+def unformattable(body: str | None = None) -> set[str]:
+    """The keys whose English text the game cannot format: they are read as plain text, never
+    formatted, so their translations only have to fill in no argument. The list may only shrink:
+    `tests/test_lang_coverage.py` and `lang.rs` pin its keys, and `lang.rs` fails on a listed key
+    whose English formats."""
+    return set(json.loads(UNFORMATTABLE_FILE.read_text(encoding="utf-8") if body is None else body))
+
+
+def formats_like(key: str, english: str, text: str, plain: set[str] | None = None) -> bool:
+    """A translation the game can format, filling in the same arguments as the English text, and
+    still showing a percent sign where English writes one as `%%`."""
+    want, got = template(english), template(text)
+    if key in (unformattable() if plain is None else plain):
+        return (want or ([], ""))[0] == (got or ([], ""))[0]
+    if got is None or want is None or got[0] != want[0]:
+        return False
+    return "%%" not in english or "%" in got[1]
+
+
+# Unicode's bidirectional embedding, override and isolate controls: one a translation adds can
+# turn the rest of a line around.
+BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def stray_controls(english: str, text: str) -> list[str]:
+    """The control characters (C0, DEL, C1) and bidi controls `text` must not carry: a line break
+    is always allowed, a tab and a bidi control only where its English text has one, any other
+    control character never. `lang.rs`'s bundled-file test applies the same rule."""
+    return sorted({c for c in text if c != "\n" and (
+        c not in english if c == "\t" or c in BIDI_CONTROLS else unicodedata.category(c) == "Cc")})
+
+
+# What a translated string may carry beyond its English text (docs/translations.md, "Rules"). The
+# text comes from an open Crowdin project, so the limits assume a hostile writer. `lang.rs`'s
+# bundled-file test applies the same rules; `tests/fixtures/translation_text_rules.json` pins both.
+LENGTH_FACTOR = 4  # at most this many times the English length, in characters...
+LENGTH_SLACK = 80  # ...or the English length plus this many, whichever is more
+MAX_RUN = 60  # the longest run without a break, unless the English text has a longer one
+MAX_MARKS = 4  # the most combining marks in a row, unless the English text has more
+
+# Invisible characters a translation may carry only where its English text has the same one:
+# zero-width space and word joiner, line and paragraph separators, the byte order mark, the soft
+# hyphen, the combining grapheme joiner, the Mongolian vowel separator, the Hangul fillers and the
+# interlinear annotation controls. Tag characters, noncharacters and private-use characters are
+# checked by range (`invisible`).
+INVISIBLE = frozenset("\u200b\u2060\u2028\u2029\ufeff\u00ad\u034f\u180e"
+                      "\u115f\u1160\u3164\uffa0\ufff9\ufffa\ufffb")
+# Openers of a bidi embedding or override (closed by U+202C) and of an isolate (closed by U+2069).
+EMBEDDINGS, ISOLATES = frozenset("\u202a\u202b\u202d\u202e"), frozenset("\u2066\u2067\u2068")
+# Character tables both sides read, written by tools/gen_lang_unicode_tables.py from the Unicode
+# Character Database: "spaceless" letters of scripts written without spaces between words, which
+# the game's wrapper cuts where a line overflows, so they don't count towards a token;
+# "combining" marks; and "transparent" characters (format characters, emoji modifiers and other
+# grapheme extenders) that neither count as a mark nor end a row of them.
+UNICODE_TABLES_FILE = ROOT / "tools/lang_unicode_tables.json"
+UNICODE_TABLES = ("spaceless", "combining", "transparent")
+_TABLES: dict[str, list[tuple[int, int]]] = {}
+
+
+def _in_table(name: str, c: str) -> bool:
+    """`c` in one of the sorted, disjoint range lists of tools/lang_unicode_tables.json."""
+    if not _TABLES:
+        body = json.loads(UNICODE_TABLES_FILE.read_text(encoding="utf-8"))
+        _TABLES.update({key: [tuple(r) for r in body[key]] for key in UNICODE_TABLES})
+    table, o = _TABLES[name], ord(c)
+    low, high = 0, len(table)
+    while low < high:
+        middle = (low + high) // 2
+        if table[middle][1] < o:
+            low = middle + 1
+        else:
+            high = middle
+    return low < len(table) and table[low][0] <= o
+
+
+def invisible(c: str) -> bool:
+    o = ord(c)
+    return (c in INVISIBLE or 0xE0000 <= o <= 0xE007F  # tags
+            or 0xFDD0 <= o <= 0xFDEF or o & 0xFFFE == 0xFFFE  # noncharacters
+            or 0xE000 <= o <= 0xF8FF or 0xF0000 <= o <= 0xFFFFD or 0x100000 <= o <= 0x10FFFD)
+
+
+def variation_selector(c: str) -> bool:
+    o = ord(c)
+    return (0xFE00 <= o <= 0xFE0F or 0xE0100 <= o <= 0xE01EF
+            or 0x180B <= o <= 0x180D or o == 0x180F)  # Mongolian free variation selectors
+
+
+def formatting_codes(text: str) -> list[str]:
+    """The legacy codes in `text`, in order: a `§` takes the character after it, whatever it is,
+    and the game draws neither (`Text::resolve_legacy`); an ASCII code is matched without case.
+    A `§` at the end is a code of its own ("")."""
+    found, i = [], 0
+    while (at := text.find("§", i)) != -1:
+        code = text[at + 1:at + 2]
+        found.append(code.lower() if code.isascii() else code)  # to_ascii_lowercase
+        i = at + 2
+    return found
+
+
+def longest_run(text: str) -> int:
+    """The most characters one token holds that the game's wrapper cannot break inside: a token is
+    what lies between spaces and line breaks (`Font::split_lines` breaks there only), and letters of
+    a script written without spaces do not count, since a line of them is cut where it overflows."""
+    return max((sum(1 for c in token if not _in_table("spaceless", c))
+                for line in text.split("\n") for token in line.split(" ")), default=0)
+
+
+def most_marks(text: str) -> int:
+    """The most combining marks in a row; a transparent character between them (a joiner, a
+    direction mark, an emoji modifier) neither counts nor ends the row."""
+    most = current = 0
+    for c in text:
+        if _in_table("transparent", c):
+            continue
+        current = current + 1 if _in_table("combining", c) else 0
+        most = max(most, current)
+    return most
+
+
+def bidi_balanced(english: str, text: str) -> bool:
+    """Every bidi embedding, override and isolate `text` opens it closes, nested, and it opens no
+    more of each than its English text does."""
+    if any(text.count(c) > english.count(c) for c in EMBEDDINGS | ISOLATES):
+        return False
+    open_: list[str] = []
+    for c in text:
+        if c in EMBEDDINGS or c in ISOLATES:
+            open_.append(c)
+        elif c in "\u202c\u2069":
+            closes = EMBEDDINGS if c == "\u202c" else ISOLATES
+            if not open_ or open_.pop() not in closes:
+                return False
+    return not open_
+
+
+def text_problem(english: str, text: str) -> str | None:
+    """The first rule `text`, a translation of `english`, breaks, by its name in
+    `tests/fixtures/translation_text_rules.json`, or None."""
+    if stray_controls(english, text):
+        return "control"
+    for i, c in enumerate(text):
+        if invisible(c) and c not in english:
+            return "invisible"
+        if variation_selector(c) and (i == 0 or text[i - 1].isspace()
+                                      or variation_selector(text[i - 1])):
+            return "invisible"
+    if most_marks(text) > max(MAX_MARKS, most_marks(english)):
+        return "combining_marks"
+    if not bidi_balanced(english, text):
+        return "bidi"
+    if formatting_codes(text) != formatting_codes(english):
+        return "formatting_code"
+    if text.count("\n") > 2 * english.count("\n"):
+        return "line_break"
+    if len(text) > max(LENGTH_FACTOR * len(english), len(english) + LENGTH_SLACK):
+        return "length"
+    if longest_run(text) > max(MAX_RUN, longest_run(english)):
+        return "unbroken_run"
+    return None
+
+
+# (no HOLE regex: holes() below reads placeholders the way the Rust test does)
 
 
 def holes(text: str) -> set[str]:
-    """The `{name}` a launcher string fills in (`trf`)."""
-    return set(HOLE.findall(text))
+    """The `{name}` a launcher string fills in (`trf`), read as the Rust catalog test
+    reads it (`launcher/src/i18n/tests.rs`): every `{` opens a hole that ends at the
+    next `}`, whatever characters the name holds (a hyphen included)."""
+    found = set()
+    for part in text.split("{")[1:]:
+        if "}" in part:
+            found.add(part.split("}", 1)[0])
+    return found
 
 
 def entry_lines(body: str) -> list[str]:
@@ -174,17 +415,19 @@ def game_rows(directory: Path, codes: set[str],
         missing = sorted(set(english) - set(entries))
         extra = sorted(set(entries) - set(english))
         changed = []
+        plain = unformattable()
         for key in sorted(set(entries) & set(english)):
-            want, got = placeholders(english[key]), placeholders(entries[key])
-            if want != got:
+            if not formats_like(key, english[key], entries[key], plain):
                 changed.append({"key": key, "english": english[key], "value": entries[key]})
         same = [] if lang.code == "en_us" else sorted(
             key for key in set(entries) & set(english) if entries[key] == english[key])
+        # A blank value is a gap, not a translation (see `unreviewed`), so it never covers its key.
+        translated = sum(1 for key in english if entries.get(key, "").strip())
         rows.append({
             "code": lang.code,
             "path": shown(lang.path),
             "keys": len(entries),
-            "coverage": (len(english) - len(missing)) / len(english),
+            "coverage": translated / len(english),
             "missing": missing,
             "extra": extra,
             "placeholders": changed,
@@ -210,6 +453,8 @@ def launcher_rows(directory: Path, codes: set[str], review: Path | None = None) 
     the entries no person checked. Its key set is the code's job (`i18n/tests.rs`)."""
     rows = []
     for path in sorted(directory.glob("*.json")):
+        if path.name == "en.json":
+            continue  # the English source catalog Crowdin translates from, not a language
         if codes and path.stem not in codes:
             continue
         lang = LangFile(path)
@@ -275,7 +520,8 @@ def print_game_keys(rows: list[dict]) -> None:
         print_groups(row, [("missing", "missing"), ("extra", "not in the reference"),
                            ("empty", "empty"), ("same", "identical to English")])
         for bad in row["placeholders"]:
-            print(f"\n{row['code']}: {bad['key']} changes the placeholders of the English text")
+            print(f"\n{row['code']}: {bad['key']} changes the placeholders of the English text, "
+                  "or the game cannot format it")
             print(f"  english: {bad['english']}")
             print(f"  {row['code']}: {bad['value']}")
 
@@ -322,22 +568,12 @@ def print_unreviewed(kind: str, rows: list[dict], english: dict[str, str] | None
             print(f"    {row['code']}: {text.get(key, '')}")
 
 
-def mark_reviewed(lang: Path, record_path: Path, keys: list[str]) -> list[str]:
-    """Records `keys` of `lang` as checked by a person, in their present text, and drops the
-    record's keys the file no longer has. Returns the keys `lang` does not have."""
-    entries = LangFile(lang).entries
-    record = {key: text for key, text in reviewed(record_path).items() if key in entries}
-    unknown = [key for key in keys if key not in entries]
-    for key in keys:
-        if key in entries:
-            record[key] = entries[key]
-    ordered = {key: record[key] for key in entries if key in record}
-    if ordered:
+def write_review(record_path: Path, record: dict[str, str]) -> None:
+    if record:
         record_path.parent.mkdir(parents=True, exist_ok=True)
-        record_path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        record_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     elif record_path.exists():
         record_path.unlink()
-    return unknown
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -500,19 +736,32 @@ def mark_command(args, codes: set[str]) -> int:
         print("--mark-reviewed needs keys, on the command line or in --keys-file", file=sys.stderr)
         return 2
     # Each key goes to the first folder that has it; a key none has is reported against them all.
+    # Check all inputs before writing: a broken file must not erase reviews or leave a partial update.
     left = list(keys)
+    updates = []
     for kind, lang in found:
-        entries = LangFile(lang).entries
+        source = LangFile(lang)
+        if source.problem:
+            print(f"{shown(lang)}: {source.problem}", file=sys.stderr)
+            return 2
+        entries = source.entries
         mine = [key for key in left if key in entries]
         left = [key for key in left if key not in entries]
         if not mine and len(found) > 1:
             continue
+        record_path = args.review_dir / kind / lang.name
         try:
-            mark_reviewed(lang, args.review_dir / kind / lang.name, mine)
+            record = reviewed(record_path)
         except ValueError as error:
             print(error, file=sys.stderr)
             return 2
-        print(f"{len(mine)} entries of {shown(lang)} recorded as reviewed")
+        record.update((key, entries[key]) for key in mine)
+        # Keep file order and drop keys the language no longer has.
+        ordered = {key: record[key] for key in entries if key in record}
+        updates.append((lang, record_path, ordered, len(mine)))
+    for lang, record_path, record, count in updates:
+        write_review(record_path, record)
+        print(f"{count} entries of {shown(lang)} recorded as reviewed")
     for key in left:
         print(f"{' or '.join(shown(lang) for _, lang in found)} has no key {key!r}", file=sys.stderr)
     return 1 if left else 0

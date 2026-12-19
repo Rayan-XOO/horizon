@@ -391,10 +391,13 @@ public final class VanillaMobAiOracle {
         }
 
         static void capture(Packet<?> packet) {
+            // The sound, its volume and pitch, and the SoundSource the packet carries.
             if (packet instanceof ClientboundSoundPacket p) {
-                SOUNDS.add(p.getSound().value().location() + " " + f(p.getVolume()) + " " + f(p.getPitch()));
+                SOUNDS.add(p.getSound().value().location() + " " + f(p.getVolume()) + " " + f(p.getPitch())
+                    + " " + p.getSource().getName());
             } else if (packet instanceof ClientboundSoundEntityPacket p) {
-                SOUNDS.add(p.getSound().value().location() + " " + f(p.getVolume()) + " " + f(p.getPitch()));
+                SOUNDS.add(p.getSound().value().location() + " " + f(p.getVolume()) + " " + f(p.getPitch())
+                    + " " + p.getSource().getName());
             }
         }
 
@@ -524,7 +527,18 @@ public final class VanillaMobAiOracle {
                     CommonListenerCookie cookie = CommonListenerCookie.createInitial(new GameProfile(PLAYER_UUID, "horizon-ai"), false);
                     player = new ServerPlayer(this, level, cookie.gameProfile(), cookie.clientInformation());
                     Connection connection = new Connection(PacketFlow.SERVERBOUND);
-                    new EmbeddedChannel(connection);
+                    // Entity events go to tracking connections, not PlayerList.broadcast.
+                    new EmbeddedChannel(new io.netty.channel.ChannelOutboundHandlerAdapter() {
+                        @Override
+                        public void write(io.netty.channel.ChannelHandlerContext ctx, Object msg,
+                                          io.netty.channel.ChannelPromise promise) throws Exception {
+                            if (msg instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket p
+                                    && (byte) get(p, "eventId") == 66) {
+                                SOUNDS.add("entity 66");
+                            }
+                            ctx.write(msg, promise);
+                        }
+                    }, connection);
                     this.getPlayerList().placeNewPlayer(connection, player, cookie);
                     // A client that has finished loading: otherwise the player stays invulnerable
                     // until 60 of the server ticks between scenarios have passed, so whether mobs can
@@ -646,6 +660,9 @@ public final class VanillaMobAiOracle {
                         case "strength" -> method(net.minecraft.world.entity.animal.equine.Llama.class, "setStrength", int.class)
                             .invoke(mob, Integer.parseInt(v));
                         case "dead" -> mob.setHealth(0.0F);
+                        // An armadillo's state (Armadillo.switchToState): idle, rolling, scared or unrolling.
+                        case "state" -> ((net.minecraft.world.entity.animal.armadillo.Armadillo) mob).switchToState(
+                            net.minecraft.world.entity.animal.armadillo.Armadillo.ArmadilloState.valueOf(v.toUpperCase(java.util.Locale.ROOT)));
                         // effect=<name>:<amplifier>, never running out.
                         case "effect" -> {
                             String[] ea = v.split(":");
@@ -660,6 +677,11 @@ public final class VanillaMobAiOracle {
                         case "hand" -> {
                             String[] ic = v.split("\\*");
                             mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new net.minecraft.world.item.ItemStack(
+                                BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.parse(ic[0])), Integer.parseInt(ic[1])));
+                        }
+                        case "offhand" -> {
+                            String[] ic = v.split("\\*");
+                            mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new net.minecraft.world.item.ItemStack(
                                 BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.parse(ic[0])), Integer.parseInt(ic[1])));
                         }
                         case "cooldown" -> {
@@ -827,6 +849,11 @@ public final class VanillaMobAiOracle {
                     level.tickBlockEntities();
                 } else if (!heartPositions.isEmpty()) level.tickBlockEntities();
                 managerTick.invoke(manager);
+                // `ChunkMap.tick`'s `ServerEntity.sendChanges` after the entity
+                // ticks: `updateDataBeforeSync` flips the shared invisibility
+                // flag from the effects only now, so goals next tick read it
+                // as of this sync (the probe's post-tick step, as production).
+                for (Entity e : ENTS) if (!e.isRemoved()) e.updateDataBeforeSync();
                 // Villagers the tick spawned (babies), the iron golems they summoned and a heart's
                 // creakings tick from the next one, in the order they were added, with a seeded
                 // random of their own. Other newcomers (animal babies, dropped items) are left out,
@@ -841,6 +868,14 @@ public final class VanillaMobAiOracle {
                     int made = created.indexOf(e);
                     if (made >= 0) {
                         // A heart's creaking: seeded when it was created.
+                        if (s.name.equals("heart_hurt")) {
+                            // The scripted player never ticks or acknowledges chunk sends.
+                            // Subscribe it directly to the heart's newly tracked protector.
+                            var tracked = (Map<?, ?>) get(level.getChunkSource().chunkMap, "entityMap");
+                            @SuppressWarnings("unchecked")
+                            var viewers = (java.util.Set<Object>) get(tracked.get(e.getId()), "seenBy");
+                            viewers.add(player.connection);
+                        }
                         LABELS.put(e, index);
                         ENTS.add(e);
                         seeds.add(1000L + made);
@@ -879,7 +914,11 @@ public final class VanillaMobAiOracle {
                         .stream().mapToInt(item -> item.getItem().getCount()).sum();
                     out.println(t + " leads " + leads);
                 }
-                for (String sound : SOUNDS) out.println(t + " sound " + sound);
+                for (String event : SOUNDS) {
+                    if (event.startsWith("entity ")) {
+                        if (s.name.equals("heart_hurt")) out.println(t + " " + event);
+                    } else out.println(t + " sound " + event);
+                }
                 for (var w : watched.entrySet()) {
                     BlockState now = level.getBlockState(w.getKey());
                     if (now != w.getValue()) {
@@ -1137,6 +1176,19 @@ public final class VanillaMobAiOracle {
                 // NeutralMob anger left (the angry texture), -1 when calm.
                 long end = wolf.getPersistentAngerEndTime();
                 sb.append("	wolf ").append(end > 0 ? end - wolf.level().getGameTime() : -1);
+            }
+            var mainHand = m.getMainHandItem();
+            var offHand = m.getOffhandItem();
+            if (mainHand.is(net.minecraft.world.item.Items.CROSSBOW)
+                    || offHand.is(net.minecraft.world.item.Items.CROSSBOW)) {
+                // Charged-projectile counts per hand (the `charged_projectiles`
+                // component), so the comparison verifies which crossbow the
+                // goal charged (`getWeaponHoldingHand`).
+                var mainCharged = mainHand.get(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES);
+                var offCharged = offHand.get(net.minecraft.core.component.DataComponents.CHARGED_PROJECTILES);
+                sb.append("\tcrossbow ")
+                    .append(mainCharged == null ? 0 : mainCharged.size()).append(' ')
+                    .append(offCharged == null ? 0 : offCharged.size());
             }
             if (m instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
                 // Flags (roll 2, stung 4, nectar 8), anger left, ticks without nectar, flower cooldown, flower.

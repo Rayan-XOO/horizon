@@ -5,7 +5,8 @@
 //!
 //! What goes through it: Horizon's releases and the launcher's own update, Minecraft's files and
 //! Java from Mojang, Modrinth, CurseForge, Horizon's mod registry, pictures, Microsoft sign-in,
-//! Tailscale's API, and the jars a modpack import downloads. A local address never does, and the
+//! Tailscale's API, the jars a modpack import downloads, and the crates and horizon-mixins a
+//! native build's Cargo downloads ([`for_programs`]). A local address never does, and the
 //! Servers page's calls to a game server's API (`servers.rs`) build their agent without it: they
 //! are on loopback and asked every second.
 //!
@@ -36,6 +37,55 @@ pub fn for_url(url: &str) -> Option<ureq::Proxy> {
     spec_for(url).and_then(|spec| horizon_port_pack::net::parse(&spec))
 }
 
+/// Whether `url` is on this computer: `localhost` (or a name under it), a loopback IP, as the
+/// test fixtures serve plain http on the loopback. A DNS name that merely looks like one is not.
+/// The host is read with the HTTP clients' own URL parser (reqwest's `Url`, the same WHATWG
+/// parser ureq uses), not a raw-string split: the two disagree on a backslash in the authority
+/// (`http://evil.example\@localhost/x` connects to `evil.example`), and classifying by the
+/// string while fetching by the parse would let such an address pass as loopback.
+pub(crate) fn loopback(url: &str) -> bool {
+    let Some(host) = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+    else {
+        return false;
+    };
+    let host = host
+        .trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether a fetch may start at `url`: https anywhere, or http on the loopback only. A profile
+/// or manifest naming an http repository must not be able to make the launcher fetch its jars
+/// (and the `.sha1` files that vouch for them) in the clear.
+pub(crate) fn secure_url(url: &str) -> bool {
+    match horizon_port_pack::net::scheme_of(url) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("https") => true,
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") => loopback(url),
+        _ => false,
+    }
+}
+
+/// `location` against `current`, as the clients resolve a redirect: the absolute address the
+/// next hop would reach, for [`secure_url`] to judge before it is asked for. A loopback-initial
+/// ureq agent cannot follow redirects itself (`https_only` is off for its own plain-http hop, so
+/// ureq would follow a `302` to a plain-http remote address unchecked); its callers follow
+/// hop by hop through this instead.
+pub(crate) fn redirect_target(current: &str, location: &str) -> Option<String> {
+    reqwest::Url::parse(current)
+        .ok()?
+        .join(location)
+        .ok()
+        .map(|joined| joined.to_string())
+}
+
 /// `builder`, reaching `url` through the proxy when one is set. For the parts that ask for a few
 /// addresses; the ones that fetch file after file keep their agent instead (`keep`).
 pub fn agent(builder: ureq::AgentBuilder, url: &str) -> ureq::AgentBuilder {
@@ -45,21 +95,34 @@ pub fn agent(builder: ureq::AgentBuilder, url: &str) -> ureq::AgentBuilder {
     }
 }
 
+/// The launcher's setting for the programs it starts that download by themselves, in curl's
+/// spelling, which they read: a native build's Cargo (`CARGO_HTTP_PROXY`), fetching crates and
+/// horizon-mixins. None without one: they read the environment's then, as the launcher does.
+pub fn for_programs() -> Option<String> {
+    setting().map(crate::downloads::proxy_address)
+}
+
 /// Why `spec` can't be used as a proxy, or None when it can (empty means none).
 pub fn refuse(spec: &str) -> Option<String> {
     let spec = spec.trim();
     if spec.is_empty() {
         return None;
     }
+    if horizon_port_pack::net::host_of(spec).is_some_and(|host| host.starts_with('[')) {
+        return Some(horizon_port_pack::net::IPV6_UNSUPPORTED.into());
+    }
     // `ureq` takes `http://` without a host, which would leave a download failing with nothing
     // said about the proxy.
     if horizon_port_pack::net::parse(spec).is_none()
         || horizon_port_pack::net::host_of(spec).is_none_or(str::is_empty)
     {
-        return Some(format!(
-            "{} isn't a proxy address. Write it as http://host:port or socks5://host:port.",
-            horizon_port_pack::net::redacted(spec)
-        ));
+        // Never the setting itself: Settings and the CLI show this, and it can hold a password
+        // or a query.
+        return Some(
+            "This isn't a proxy address. Write it as http://host:port or socks5://host:port, \
+             with no path or query."
+                .into(),
+        );
     }
     None
 }
@@ -114,6 +177,55 @@ mod tests {
     fn a_local_address_takes_no_proxy() {
         assert_eq!(spec_for("http://127.0.0.1:8130/api/v1/status"), None);
         assert_eq!(spec_for("http://localhost/api/v1/status"), None);
+        // The spellings `secure_url` allows as loopback are the ones reached directly:
+        // a plain-http loopback address must never travel to a proxy in the clear.
+        for url in [
+            "http://localhost./api/v1/status",
+            "http://2130706433/api/v1/status",
+            "http://0x7f000001/api/v1/status",
+            "http://[0:0:0:0:0:0:0:1]:9000/x",
+        ] {
+            assert!(secure_url(url), "{url}");
+            assert_eq!(spec_for(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_fetch_must_be_https_except_on_the_loopback() {
+        for url in [
+            "https://repo1.maven.org/maven2/org/x.jar",
+            "https://127.0.0.1:8443/x.jar",
+            "http://127.0.0.1:8130/api/v1/status",
+            "http://127.34.0.9/x.jar",
+            "http://localhost:8000/sdk.tar.gz",
+            "http://sub.localhost/x",
+            "http://[::1]:9000/x",
+            "https://user@maven.example/x",
+        ] {
+            assert!(secure_url(url), "{url}");
+        }
+        for url in [
+            "http://repo1.maven.org/maven2/org/x.jar",
+            "http://maven.fabricmc.net/org/x.jar.sha1",
+            "http://127.example.com/x",
+            "http://127.0.0.1.evil.example/x",
+            "http://example.localhost.evil.example/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://0.0.0.0/x",
+            "ftp://maven.example/x",
+            "file:///tmp/x.jar",
+            "data/a.jar",
+            "http://user@evil.example/x",
+            // A backslash ends the authority for the clients' parser, so these
+            // connect to the first host, not the loopback name after the `\@`.
+            "http://remote.example\\@localhost/org/lib/1.0/lib-1.0.jar",
+            "http://evil.example\\@127.0.0.1/x.jar",
+        ] {
+            assert!(!secure_url(url), "{url}");
+        }
+        assert!(!loopback("http://remote.example\\@localhost/x.jar"));
+        assert!(loopback("http://user@[::1]:9000/x"));
+        assert!(!loopback("https://example.com/x"));
     }
 
     /// An address the launcher knows nothing about is one nothing is written for either.
@@ -139,8 +251,42 @@ mod tests {
     #[test]
     fn a_refused_address_keeps_its_credentials_to_itself() {
         let why = refuse("socks3://user:secret@127.0.0.1:7891").unwrap();
-        assert!(why.starts_with("socks3://***@127.0.0.1:7891 "), "{why}");
+        assert!(
+            !why.contains("secret") && !why.contains("127.0.0.1"),
+            "{why}"
+        );
         let why = refuse("http://user:secret@").unwrap();
         assert!(!why.contains("secret"), "{why}");
+    }
+
+    #[test]
+    fn a_proxy_address_with_a_query_is_refused_without_repeating_it() {
+        let why = refuse("http://user:SECRET@proxy.local:3128/?code=SECRET").unwrap();
+        assert!(
+            !why.contains("SECRET") && !why.contains("proxy.local"),
+            "{why}"
+        );
+        assert!(refuse("http://proxy.local?code=SECRET").is_some());
+        // An `@` in the query, which a split at the last `@` would read as credentials.
+        let why = refuse("http://proxy.local:3128?x=SECRET@evil.example:1").unwrap();
+        assert!(!why.contains("SECRET") && !why.contains("evil"), "{why}");
+        assert_eq!(refuse("http://user:p@ss@proxy.local:3128"), None);
+        // A percent-encoded query in the host.
+        let why = refuse("http://proxy.local%3Fcode%3DSECRET:3128").unwrap();
+        assert!(
+            !why.contains("SECRET") && !why.contains("proxy.local"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn an_ipv6_proxy_address_is_refused_with_its_own_reason() {
+        for spec in ["http://[::1]:3128", "socks5://u:p@[2001:db8::1]:1080/"] {
+            assert_eq!(
+                refuse(spec).as_deref(),
+                Some("IPv6 proxy addresses aren't supported; use a host name or an IPv4 address."),
+                "{spec}"
+            );
+        }
     }
 }

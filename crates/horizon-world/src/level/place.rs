@@ -16,7 +16,28 @@ use horizon_core::{
     random::RandomSource,
 };
 
-/// A player's use-item-on-block action (`UseOnContext` inputs).
+/// Whether a placement comes from a player (`BlockPlaceContext` with a player)
+/// or from a non-player directional placer (`DirectionalPlaceContext`, such as
+/// a dispenser or a landing falling block).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlacementSource {
+    /// A player's placement (`BlockPlaceContext` with `getPlayer() != null`).
+    Player {
+        /// Player view yaw in degrees (`getYRot`).
+        yaw: f32,
+        /// Player view pitch in degrees (`getXRot`).
+        pitch: f32,
+        /// `isSecondaryUseActive` (sneaking).
+        sneaking: bool,
+    },
+    /// A non-player directional placement (`DirectionalPlaceContext`).
+    Directional {
+        /// Facing direction passed to `DirectionalPlaceContext`.
+        direction: Direction,
+    },
+}
+
+/// A player's or directional placer's use-item-on-block action (`UseOnContext` inputs).
 #[derive(Clone, Debug)]
 pub struct PlaceContext {
     /// The block that was hit (`BlockHitResult.getBlockPos`).
@@ -27,11 +48,8 @@ pub struct PlaceContext {
     pub hit: Vec3,
     /// `BlockHitResult.isInside`.
     pub inside: bool,
-    /// Player view rotation in degrees (`getYRot`, `getXRot`).
-    pub yaw: f32,
-    pub pitch: f32,
-    /// `isSecondaryUseActive` (sneaking).
-    pub sneaking: bool,
+    /// Who or what is placing the block (player view vs directional placer).
+    pub source: PlacementSource,
     /// The item in hand (registry name, e.g. `minecraft:oak_stairs`).
     pub item: String,
     /// `Player.canUseGameMasterBlocks` (creative operator); gates command,
@@ -45,6 +63,30 @@ pub enum PlaceOutcome {
     Placed { pos: BlockPos, state: BlockStateId },
     /// `InteractionResult.FAIL`.
     Failed,
+    /// `InteractionResult.FAIL` because `ScaffoldingBlockItem`'s walk stepped
+    /// above the build limit: vanilla tells a server player the limit
+    /// (`sendBuildLimitMessage(true, maxY)`) on the way. `limit` is that maxY.
+    FailedTooHigh { limit: i32 },
+}
+
+/// What a placement would write (`Behaviours::placement_preview`): the block,
+/// and the second half `Block.setPlacedBy` adds for a bed, door or tall plant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacementPreview {
+    /// Where the block goes.
+    pub pos: BlockPos,
+    /// The state it is placed in.
+    pub state: BlockStateId,
+    /// The companion half, when the block places one.
+    pub companion: Option<(BlockPos, BlockStateId)>,
+}
+
+impl PlaceContext {
+    /// The neighbour opposite the clicked face of the actual placement position.
+    pub fn placed_against_pos(&self, placed_pos: BlockPos) -> BlockPos {
+        let [x, y, z] = self.face.opposite().normal();
+        placed_pos.offset(x, y, z)
+    }
 }
 
 /// `BlockPlaceContext` after resolving the replaced position: what
@@ -53,8 +95,8 @@ pub enum PlaceOutcome {
 /// (`LevelAccess::before_state_for_placement`).
 #[derive(Clone, Debug)]
 pub struct PlacementContext {
-    /// Where the block would go (`getClickedPos`): the clicked block itself
-    /// when it can be replaced, else the block beside it.
+    /// Where the block would go (`getClickedPos`). Directional placements
+    /// always use `hit_pos`; only players offset beside an occupied block.
     pub pos: BlockPos,
     /// The block that was clicked (`getHitResult().getBlockPos`).
     pub hit_pos: BlockPos,
@@ -65,11 +107,8 @@ pub struct PlacementContext {
     /// `BlockHitResult.isInside`: the click hit the inside of the clicked
     /// block's shape.
     pub inside: bool,
-    /// The placer's rotation, in degrees (`getRotation`).
-    pub yaw: f32,
-    pub pitch: f32,
-    /// `isSecondaryUseActive`: the player placing it is sneaking.
-    pub sneaking: bool,
+    /// Who or what is placing the block (player view vs directional placer).
+    pub source: PlacementSource,
     /// The item in the placer's hand (`getItemInHand().getItem()`), as its
     /// registry name: `minecraft:oak_stairs`.
     pub item: String,
@@ -149,31 +188,128 @@ fn rotation_segment_of(direction: Direction) -> i32 {
 }
 
 impl PlacementContext {
-    fn horizontal_direction(&self) -> Direction {
-        from_y_rot(f64::from(self.yaw))
+    pub(crate) fn is_directional(&self) -> bool {
+        matches!(self.source, PlacementSource::Directional { .. })
     }
-    fn nearest_looking_directions(&self) -> [Direction; 6] {
-        let mut directions = ordered_by_nearest(self.yaw, self.pitch);
-        if self.replace_clicked {
-            return directions;
+    /// `UseOnContext.isSecondaryUseActive` / `DirectionalPlaceContext.isSecondaryUseActive`.
+    pub(crate) fn sneaking(&self) -> bool {
+        match self.source {
+            PlacementSource::Player { sneaking, .. } => sneaking,
+            PlacementSource::Directional { .. } => false,
         }
-        let target = self.face.opposite();
-        if let Some(index) = directions.iter().position(|d| *d == target)
-            && index > 0
-        {
-            directions.copy_within(0..index, 1);
-            directions[0] = target;
+    }
+    /// `UseOnContext.getRotation` / `DirectionalPlaceContext.getRotation`.
+    pub(crate) fn rotation(&self) -> f32 {
+        match self.source {
+            PlacementSource::Player { yaw, .. } => yaw,
+            PlacementSource::Directional { direction } => {
+                (super::query::data_2d(direction) * 90) as f32
+            }
         }
-        directions
     }
-    fn nearest_looking_direction(&self) -> Direction {
-        ordered_by_nearest(self.yaw, self.pitch)[0]
+    /// `UseOnContext.getHorizontalDirection` / `DirectionalPlaceContext.getHorizontalDirection`.
+    pub(crate) fn horizontal_direction(&self) -> Direction {
+        match self.source {
+            PlacementSource::Player { yaw, .. } => from_y_rot(f64::from(yaw)),
+            PlacementSource::Directional { direction } => {
+                if is_horizontal(direction) {
+                    direction
+                } else {
+                    Direction::North
+                }
+            }
+        }
     }
-    fn nearest_looking_vertical(&self) -> Direction {
-        if self.pitch < 0.0 {
-            Direction::Up
-        } else {
-            Direction::Down
+    /// `BlockPlaceContext.getNearestLookingDirections` /
+    /// `DirectionalPlaceContext.getNearestLookingDirections`.
+    pub(crate) fn nearest_looking_directions(&self) -> [Direction; 6] {
+        match self.source {
+            PlacementSource::Player { yaw, pitch, .. } => {
+                let mut directions = ordered_by_nearest(yaw, pitch);
+                if self.replace_clicked {
+                    return directions;
+                }
+                let target = self.face.opposite();
+                if let Some(index) = directions.iter().position(|d| *d == target)
+                    && index > 0
+                {
+                    directions.copy_within(0..index, 1);
+                    directions[0] = target;
+                }
+                directions
+            }
+            PlacementSource::Directional { direction } => match direction {
+                Direction::Down => [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                    Direction::Up,
+                ],
+                Direction::Up => [
+                    Direction::Down,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                ],
+                Direction::North => [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::South,
+                ],
+                Direction::South => [
+                    Direction::Down,
+                    Direction::South,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::North,
+                ],
+                Direction::West => [
+                    Direction::Down,
+                    Direction::West,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                ],
+                Direction::East => [
+                    Direction::Down,
+                    Direction::East,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::West,
+                ],
+            },
+        }
+    }
+    /// `BlockPlaceContext.getNearestLookingDirection` /
+    /// `DirectionalPlaceContext.getNearestLookingDirection`.
+    pub(crate) fn nearest_looking_direction(&self) -> Direction {
+        match self.source {
+            PlacementSource::Player { yaw, pitch, .. } => ordered_by_nearest(yaw, pitch)[0],
+            PlacementSource::Directional { .. } => Direction::Down,
+        }
+    }
+    /// `BlockPlaceContext.getNearestLookingVerticalDirection` calls
+    /// `Direction.getFacingAxis(player, Y)`, which reads `player.getViewXRot`.
+    /// `DirectionalPlaceContext` has no player and no override, so refuse
+    /// `SpeleothemBlock.getStateForPlacement` rather than dereferencing null.
+    pub(crate) fn nearest_looking_vertical(&self) -> Option<Direction> {
+        match self.source {
+            PlacementSource::Player { pitch, .. } => Some(if pitch < 0.0 {
+                Direction::Up
+            } else {
+                Direction::Down
+            }),
+            PlacementSource::Directional { .. } => None,
         }
     }
     fn click_y(&self) -> f64 {
@@ -202,25 +338,29 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         for class in &data.chain {
             return match class {
                 Class::Candle => {
-                    (!ctx.sneaking && self.item_is(ctx, block) && b.table.int(state, p.candles) < 4)
+                    (!ctx.sneaking()
+                        && self.item_is(ctx, block)
+                        && b.table.int(state, p.candles) < 4)
                         || default(self)
                 }
                 Class::SeaPickle => {
-                    (!ctx.sneaking && self.item_is(ctx, block) && b.table.int(state, p.pickles) < 4)
+                    (!ctx.sneaking()
+                        && self.item_is(ctx, block)
+                        && b.table.int(state, p.pickles) < 4)
                         || default(self)
                 }
                 Class::TurtleEgg => {
-                    (!ctx.sneaking && self.item_is(ctx, block) && b.table.int(state, p.eggs) < 4)
+                    (!ctx.sneaking() && self.item_is(ctx, block) && b.table.int(state, p.eggs) < 4)
                         || default(self)
                 }
                 Class::FlowerBed => {
-                    (!ctx.sneaking
+                    (!ctx.sneaking()
                         && self.item_is(ctx, block)
                         && b.table.int(state, p.flower_amount) < 4)
                         || default(self)
                 }
                 Class::LeafLitter => {
-                    (!ctx.sneaking
+                    (!ctx.sneaking()
                         && self.item_is(ctx, block)
                         && b.table.int(state, p.segment_amount) < 4)
                         || default(self)
@@ -295,7 +435,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let fluid = self.fluid_at(ctx.pos);
         let mut answer = None;
         self.level
-            .before_state_for_placement(default, ctx, fluid, &mut answer);
+            .before_state_for_placement(self.ticks, default, ctx, fluid, &mut answer);
         match answer {
             // A mod's answer, for a state of the block being placed, as
             // vanilla's `getStateForPlacement` returns its own `defaultBlockState`
@@ -310,10 +450,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Some(None) => return None,
             _ => {}
         }
-        self.placement_at(block, 0, ctx)
+        self.place_with_waterlogged(block, ctx)
     }
 
-    fn placement_at(
+    pub(crate) fn placement_at(
         &mut self,
         block: BlockId,
         depth: usize,
@@ -354,8 +494,12 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let horizontal = ctx.horizontal_direction();
         Some(match class {
             Class::AbstractBed => {
+                // `AbstractBedBlock.getStateForPlacement`: the head half must be
+                // replaceable and inside the world border.
                 let relative = rel(pos, horizontal);
-                if self.can_be_replaced(self.state(relative), ctx) {
+                if self.can_be_replaced(self.state(relative), ctx)
+                    && self.level.within_world_border(relative)
+                {
                     Some(table.set_dir(default, p.facing, horizontal))
                 } else {
                     None
@@ -391,7 +535,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             }
             Class::Skull => {
                 let state = sup!()?;
-                Some(table.set_int(state, p.rotation, rotation_segment(ctx.yaw)))
+                Some(table.set_int(state, p.rotation, rotation_segment(ctx.rotation())))
             }
             Class::WallSkull => {
                 let mut state = sup!()?;
@@ -432,13 +576,15 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     }
                 }
             }
-            Class::Banner => {
-                Some(table.set_int(default, p.rotation, rotation_segment(ctx.yaw + 180.0)))
-            }
+            Class::Banner => Some(table.set_int(
+                default,
+                p.rotation,
+                rotation_segment(ctx.rotation() + 180.0),
+            )),
             Class::StandingSign => Some(wl(table.set_int(
                 default,
                 p.rotation,
-                rotation_segment(ctx.yaw + 180.0),
+                rotation_segment(ctx.rotation() + 180.0),
             ))),
             Class::Barrel | Class::Command | Class::Dispenser => Some(table.set_dir(
                 default,
@@ -557,12 +703,14 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let above_pos = above(pos);
                 let above_state = self.state(above_pos);
                 let below_hanging = b
-                    .tag("minecraft:all_hanging_signs")
+                    .hot_tags
+                    .all_hanging_signs
+                    .as_deref()
                     .is_some_and(|tag| b.in_set(above_state, tag));
-                let direction = from_y_rot(f64::from(ctx.yaw));
+                let direction = from_y_rot(f64::from(ctx.rotation()));
                 let mut attached_to_middle =
-                    !b.collision_face_full(above_state, Direction::Down) || ctx.sneaking;
-                if below_hanging && !ctx.sneaking {
+                    !b.collision_face_full(above_state, Direction::Down) || ctx.sneaking();
+                if below_hanging && !ctx.sneaking() {
                     if b.instance_of(above_state, Class::WallHangingSign) {
                         if axis_of(b.facing(above_state)) == axis_of(direction) {
                             attached_to_middle = false;
@@ -584,7 +732,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let segment = if !attached_to_middle {
                     rotation_segment_of(direction.opposite())
                 } else {
-                    rotation_segment(ctx.yaw + 180.0)
+                    rotation_segment(ctx.rotation() + 180.0)
                 };
                 Some(wl(table.set_int(
                     table.set_bool(default, p.attached, attached_to_middle),
@@ -736,7 +884,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let mut facing = horizontal.opposite();
                 let face = ctx.face;
                 if is_horizontal(face)
-                    && ctx.sneaking
+                    && ctx.sneaking()
                     && let Some(neighbour_facing) =
                         self.chest_candidate_partner_facing(default, pos, face.opposite())
                     && axis_of(neighbour_facing) != axis_of(face)
@@ -748,7 +896,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                         "left"
                     };
                 }
-                if kind == "single" && !ctx.sneaking {
+                if kind == "single" && !ctx.sneaking() {
                     if self.chest_candidate_partner_facing(default, pos, clockwise(facing))
                         == Some(facing)
                     {
@@ -938,8 +1086,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 for direction in HORIZONTAL {
                     let neighbour = self.rel_state(pos, direction);
                     let sturdy = b.is_face_sturdy(neighbour, direction.opposite());
-                    let connect =
-                        self.fence_connects_to(default, neighbour, sturdy, direction.opposite());
+                    let connect = self.fence_connects_to(
+                        pos,
+                        default,
+                        neighbour,
+                        sturdy,
+                        direction.opposite(),
+                    );
                     state = table.set_bool(state, self.direction_prop(direction), connect);
                 }
                 Some(wl(state))
@@ -957,7 +1110,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     state = table.set_bool(
                         state,
                         self.direction_prop(direction),
-                        self.bars_attach_to(neighbour, sturdy),
+                        self.bars_attach_to(pos, default, neighbour, sturdy, direction),
                     );
                 }
                 Some(wl(state))
@@ -972,6 +1125,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 .map(|direction| {
                     let neighbour = self.rel_state(pos, direction);
                     self.wall_connects_to(
+                        pos,
+                        default,
                         neighbour,
                         b.is_face_sturdy(neighbour, direction.opposite()),
                         direction.opposite(),
@@ -1058,9 +1213,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             Class::Leaves => {
                 let state = wl(table.set_bool(default, p.persistent, true));
                 let mut distance = 7;
-                for direction in Direction::ALL {
-                    distance =
-                        distance.min(self.leaf_distance_at(self.rel_state(pos, direction)) + 1);
+                for neighbour in self.level.cardinal_blocks(pos) {
+                    distance = distance.min(self.leaf_distance_at(neighbour) + 1);
                     if distance == 1 {
                         break;
                     }
@@ -1154,7 +1308,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 Some(table.set_bool(default, p.snowy, snowy))
             }
             Class::Speleothem => {
-                let default_tip = ctx.nearest_looking_vertical().opposite();
+                let Some(vertical) = ctx.nearest_looking_vertical() else {
+                    return Some(None);
+                };
+                let default_tip = vertical.opposite();
                 let tip = if self.is_valid_speleothem_placement(block, pos, default_tip) {
                     default_tip
                 } else if self.is_valid_speleothem_placement(block, pos, default_tip.opposite()) {
@@ -1162,7 +1319,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 } else {
                     return Some(None);
                 };
-                let thickness = self.speleothem_thickness_for(block, pos, tip, !ctx.sneaking);
+                let thickness = self.speleothem_thickness_for(block, pos, tip, !ctx.sneaking());
                 let state = table.set_dir(default, p.vertical_direction, tip);
                 Some(wl(table.set_text(state, p.thickness, thickness)))
             }
@@ -1340,7 +1497,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let facing = b.facing(state);
         let attach = |side: Direction, face: Direction| {
             let attach_state = self.rel_state(pos, side);
-            if b.tag("minecraft:wall_hanging_signs")
+            if b.hot_tags
+                .wall_hanging_signs
+                .as_deref()
                 .is_some_and(|tag| b.in_set(attach_state, tag))
             {
                 axis_of(b.facing(attach_state)) == axis_of(facing)
@@ -1404,7 +1563,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let p = b.props;
         let base = tip.opposite();
         let is_with = |state: BlockStateId, direction: Direction| {
-            b.tag("minecraft:speleothems")
+            b.hot_tags
+                .speleothems
+                .as_deref()
                 .is_some_and(|tag| b.in_set(state, tag))
                 && b.table.dir(state, p.vertical_direction) == Some(direction)
         };
@@ -1472,34 +1633,24 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
 
-    /// `Block.setPlacedBy` for the blocks that place companions.
-    fn set_placed_by(&mut self, pos: BlockPos, state: BlockStateId) {
+    /// The second half `Block.setPlacedBy` places beside `pos`: a bed's
+    /// head, a door's or a tall plant's upper half.
+    fn placed_companion(
+        &mut self,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
         let b = self.b;
         let p = b.props;
         let data = b.data(state);
         let block = b.block(state);
         if data.is(Class::AbstractBed) {
-            let other = rel(pos, b.facing(state));
-            self.set_block_and_update(other, b.table.set_text(state, p.part, "head"));
-        } else if data.is(Class::Crafter) {
-            if b.table.bool(state, p.triggered) {
-                self.schedule_tick(pos, block, 4);
-            }
-        } else if data.is(Class::Diode) {
-            if self.diode_should_turn_on(pos, state) {
-                self.schedule_tick(pos, block, 1);
-            }
+            Some((
+                rel(pos, b.facing(state)),
+                b.table.set_text(state, p.part, "head"),
+            ))
         } else if data.is(Class::Door) {
-            self.set_block_and_update(above(pos), b.table.set_text(state, p.half, "upper"));
-        } else if data.is(Class::DriedGhast) {
-            // DriedGhastBlock.setPlacedBy: the place sound, the water one when waterlogged.
-            let sound = if b.table.bool(state, p.waterlogged) {
-                "minecraft:block.dried_ghast.place_in_water"
-            } else {
-                "minecraft:block.dried_ghast.place"
-            };
-            self.sound(pos, &sound.into(), 1.0, 1.0);
-        } else if data.is(Class::PitcherCrop) {
+            Some((above(pos), b.table.set_text(state, p.half, "upper")))
         } else if data.is(Class::SmallDripleaf) {
             let above_pos = above(pos);
             let upper = b.table.set_dir(
@@ -1512,8 +1663,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 .table
                 .with_bool(upper, p.waterlogged, water)
                 .unwrap_or(upper);
-            self.set_block_and_update(above_pos, upper);
-        } else if data.is(Class::DoublePlant) {
+            Some((above_pos, upper))
+        } else if data.is(Class::DoublePlant) && !data.is(Class::PitcherCrop) {
             let above_pos = above(pos);
             let upper = b.table.set_text(b.default_of(block), p.half, "upper");
             let water = self.is_water_at(above_pos);
@@ -1521,7 +1672,48 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 .table
                 .with_bool(upper, p.waterlogged, water)
                 .unwrap_or(upper);
-            self.set_block_and_update(above_pos, upper);
+            Some((above_pos, upper))
+        } else {
+            None
+        }
+    }
+
+    /// `Block.setPlacedBy` for the blocks that place companions.
+    fn set_placed_by(&mut self, pos: BlockPos, state: BlockStateId) {
+        if let Some((at, companion)) = self.placed_companion(pos, state) {
+            self.set_block_and_update(at, companion);
+            return;
+        }
+        let b = self.b;
+        let p = b.props;
+        let data = b.data(state);
+        let block = b.block(state);
+        if data.is(Class::Crafter) {
+            if b.table.bool(state, p.triggered) {
+                self.schedule_tick(pos, block, 4);
+            }
+        } else if data.is(Class::Diode) {
+            if self.diode_should_turn_on(pos, state) {
+                self.schedule_tick(pos, block, 1);
+            }
+        } else if data.is(Class::DriedGhast) {
+            // DriedGhastBlock.setPlacedBy: the place sound, the water one when waterlogged.
+            let sound = if b.table.bool(state, p.waterlogged) {
+                "minecraft:block.dried_ghast.place_in_water"
+            } else {
+                "minecraft:block.dried_ghast.place"
+            };
+            self.sound(pos, &sound.into(), 1.0, 1.0);
+        } else if block == b.named.wither_skeleton_skull
+            || block == b.named.wither_skeleton_wall_skull
+        {
+            // WitherSkullBlock.setPlacedBy (WitherWallSkullBlock delegates to
+            // it): the caller checks the wither pattern at the placed skull.
+            self.emit(LevelEvent::BlockEvent {
+                pos,
+                state,
+                kind: "wither",
+            });
         } else if data.is(Class::PistonBase) {
             self.piston_check_if_extend(pos, state);
         } else if data.is(Class::TripWireHook) {
@@ -1560,34 +1752,50 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         b.air()
     }
 
-    /// `BlockItem.place` (and its subclasses' overrides).
-    /// `BlockPlaceContext` resolution, `updatePlacementContext` and the item's
-    /// `getPlacementState` (survival and obstruction checks included).
-    pub(crate) fn placement(
-        &mut self,
-        input: &PlaceContext,
-    ) -> Option<(PlacementContext, super::data::ItemBinding, BlockStateId)> {
-        let b = self.b;
-        let binding = b.item_binding(&input.item).cloned()?;
+    /// `BlockPlaceContext.getClickedPos` / `DirectionalPlaceContext.getClickedPos`.
+    /// Resolve once with the selected source: even `canBeReplaced` can read it.
+    fn resolve_placement(&self, input: &PlaceContext) -> PlacementContext {
         let mut ctx = PlacementContext {
             pos: input.clicked_pos,
             hit_pos: input.clicked_pos,
             face: input.face,
             hit: input.hit,
             inside: input.inside,
-            yaw: input.yaw,
-            pitch: input.pitch,
-            sneaking: input.sneaking,
+            source: input.source,
             item: input.item.clone(),
             replace_clicked: true,
         };
-        ctx.replace_clicked = self.can_be_replaced(self.state(input.clicked_pos), &ctx);
-        if !ctx.replace_clicked {
-            ctx.pos = rel(input.clicked_pos, input.face);
+        if let Some(source) = self.level.placement_source(&ctx) {
+            ctx.source = source;
         }
-        if !ctx.replace_clicked && !self.can_be_replaced(self.state(ctx.pos), &ctx) {
-            return None;
+        ctx.replace_clicked = self.can_be_replaced(self.state(ctx.hit_pos), &ctx);
+        if !ctx.replace_clicked && !ctx.is_directional() {
+            ctx.pos = rel(ctx.hit_pos, ctx.face);
         }
+        ctx
+    }
+
+    /// `BlockPlaceContext.canPlace` and `DirectionalPlaceContext.canPlace`.
+    pub(super) fn replaceable_placement(&self, input: &PlaceContext) -> Option<PlacementContext> {
+        let ctx = self.resolve_placement(input);
+        (ctx.replace_clicked
+            || (!ctx.is_directional() && self.can_be_replaced(self.state(ctx.pos), &ctx)))
+        .then_some(ctx)
+    }
+
+    /// `BlockItem.place` (and its subclasses' overrides).
+    /// `BlockPlaceContext` resolution, `updatePlacementContext` and the item's
+    /// `getPlacementState` (survival and obstruction checks included).
+    ///
+    /// `StandingAndWallBlockItem.getPlacementState`: both vanilla and mod items
+    /// ask each block for its own state in the same context.
+    pub(crate) fn placement(
+        &mut self,
+        input: &PlaceContext,
+    ) -> Option<(PlacementContext, super::data::ItemBinding, BlockStateId)> {
+        let b = self.b;
+        let binding = b.item_binding(&input.item).cloned()?;
+        let mut ctx = self.replaceable_placement(input)?;
         if binding.kind == ItemKind::Scaffolding {
             ctx = self.scaffolding_update_context(&ctx, binding.block)?;
         }
@@ -1638,7 +1846,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn place(&mut self, input: &PlaceContext) -> PlaceOutcome {
         let b = self.b;
         let Some((ctx, binding, state)) = self.placement(input) else {
-            return PlaceOutcome::Failed;
+            return if self.scaffolding_too_high {
+                PlaceOutcome::FailedTooHigh {
+                    limit: self.level.max_y() - 1,
+                }
+            } else {
+                PlaceOutcome::Failed
+            };
         };
         if !self.is_in_valid_bounds(ctx.pos) {
             return PlaceOutcome::Failed;
@@ -1661,7 +1875,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             self.set_placed_by(ctx.pos, placed);
         }
         let placed = self.state(ctx.pos);
-        let sounds = b.data(placed).sounds.clone();
+        let own = b.data(placed).sounds.clone();
+        let sounds = self.level.place_sound_type(ctx.pos, placed, own);
         self.emit(LevelEvent::Sound {
             pos: ctx.pos,
             sound: sounds.place.clone(),
@@ -1676,7 +1891,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `ScaffoldingBlockItem.updatePlacementContext`.
     fn scaffolding_update_context(
-        &self,
+        &mut self,
         ctx: &PlacementContext,
         block: BlockId,
     ) -> Option<PlacementContext> {
@@ -1689,7 +1904,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 Some(ctx.clone())
             };
         }
-        let direction = if ctx.sneaking {
+        let direction = if ctx.sneaking() {
             if ctx.inside {
                 ctx.face.opposite()
             } else {
@@ -1704,6 +1919,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let mut placement = rel(pos, direction);
         while horizontal_distance < 7 {
             if !self.is_in_valid_bounds(placement) {
+                // `!level.isClientSide() && player instanceof ServerPlayer &&
+                // placementPos.getY() > maxY`: here only the height test is the
+                // walk's; the player half is the caller's (a dispenser or a
+                // mob places with no player to tell).
+                if !self.level.is_client_side() && placement.y >= self.level.max_y() {
+                    self.scaffolding_too_high = true;
+                }
                 break;
             }
             let replaced = self.state(placement);
@@ -1736,6 +1958,23 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
 }
 
 impl Behaviours {
+    /// The `Block.setPlacedBy` step of a placement, for a block already written at `pos` (a bed's
+    /// head, a door's upper half), when the block standing there is `state`'s block, except a
+    /// dried ghast's, which only plays its place sound. Nothing is written otherwise; the
+    /// write itself is the caller's (`Level.setBlock`).
+    pub fn set_placed_by_state<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) {
+        let mut sim = self.sim(level, ticks);
+        let placed = sim.state(pos);
+        if self.block(placed) == self.block(state) && !self.data(placed).is(Class::DriedGhast) {
+            sim.set_placed_by(pos, placed);
+        }
+    }
     /// `BlockItem.place` for the item in `ctx`: resolves the replaced
     /// position, computes `getStateForPlacement`, checks survival and entity
     /// obstruction, writes the block (flags 11), runs `setPlacedBy` (second
@@ -1763,25 +2002,28 @@ impl Behaviours {
             face: ctx.face,
             hit: ctx.hit,
             inside: ctx.inside,
-            yaw: ctx.yaw,
-            pitch: ctx.pitch,
-            sneaking: ctx.sneaking,
+            source: ctx.source,
             item: ctx.item.clone(),
             replace_clicked: true,
         };
         sim.can_be_replaced(sim.state(ctx.clicked_pos), &inner)
     }
-    /// The position and state `BlockItem.place` would place for `ctx`, without
-    /// writing anything (None when vanilla's placement fails).
-    pub fn placement_state<L: LevelAccess + ?Sized>(
+    /// What `BlockItem.place` would place for `ctx`, without writing anything
+    /// (None when vanilla's placement fails).
+    pub fn placement_preview<L: LevelAccess + ?Sized>(
         &self,
         level: &mut L,
         ticks: &mut Ticks,
         ctx: &PlaceContext,
-    ) -> Option<(BlockPos, BlockStateId)> {
-        self.sim(level, ticks)
-            .placement(ctx)
-            .map(|(ctx, _, state)| (ctx.pos, state))
+    ) -> Option<PlacementPreview> {
+        let mut sim = self.sim(level, ticks);
+        let (placement, _, state) = sim.placement(ctx)?;
+        let companion = sim.placed_companion(placement.pos, state);
+        Some(PlacementPreview {
+            pos: placement.pos,
+            state,
+            companion,
+        })
     }
     /// `getStateForPlacement` of `block` for `ctx` without placing anything
     /// (`None` when vanilla refuses the placement). The position is resolved
@@ -1794,22 +2036,192 @@ impl Behaviours {
         input: &PlaceContext,
     ) -> Option<BlockStateId> {
         let mut sim = self.sim(level, ticks);
-        let mut ctx = PlacementContext {
-            pos: input.clicked_pos,
-            hit_pos: input.clicked_pos,
-            face: input.face,
-            hit: input.hit,
-            inside: input.inside,
-            yaw: input.yaw,
-            pitch: input.pitch,
-            sneaking: input.sneaking,
-            item: input.item.clone(),
+        let ctx = sim.resolve_placement(input);
+        sim.state_for_placement(block, &ctx)
+    }
+    /// `Block.getStateForPlacement(context)` for `block` using the supplied
+    /// `PlacementContext` as written, borrowing `signal_ticks` for read-only
+    /// signal inputs (comparator outputs and moving pistons) while keeping any
+    /// scheduled ticks in an empty scratch `Ticks`.
+    pub fn state_for_placement_context<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        signal_ticks: &Ticks,
+        block: BlockId,
+        ctx: &PlacementContext,
+    ) -> Option<BlockStateId> {
+        let mut scratch_ticks = Ticks::new(0);
+        let mut sim = Sim {
+            b: self,
+            level,
+            ticks: &mut scratch_ticks,
+            signal_ticks: Some(signal_ticks),
+            wire_signal_off: std::cell::Cell::new(false),
+            scaffolding_too_high: false,
+        };
+        sim.state_for_placement(block, ctx)
+    }
+}
+
+#[cfg(test)]
+mod placed_against_tests {
+    use super::*;
+
+    #[test]
+    fn placed_against_uses_actual_placement_position() {
+        let clicked = BlockPos::new(10, 20, 30);
+        for face in Direction::ALL {
+            let ctx = PlaceContext {
+                clicked_pos: clicked,
+                face,
+                hit: Vec3::new(0.0, 0.0, 0.0),
+                inside: false,
+                source: PlacementSource::Player {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                },
+                item: String::new(),
+                can_use_game_master_blocks: false,
+            };
+            let [x, y, z] = face.normal();
+            // A solid clicked block puts the new block beside it.
+            assert_eq!(ctx.placed_against_pos(clicked.offset(x, y, z)), clicked);
+            // A replaceable clicked block is itself the placement position.
+            assert_eq!(ctx.placed_against_pos(clicked), clicked.offset(-x, -y, -z));
+        }
+    }
+
+    #[test]
+    fn directional_placement_source_follows_vanilla_overrides() {
+        let base = |source: PlacementSource| PlacementContext {
+            pos: BlockPos::new(1, 2, 3),
+            hit_pos: BlockPos::new(1, 2, 3),
+            face: Direction::Up,
+            hit: Vec3::new(1.5, 2.0, 3.5),
+            inside: false,
+            source,
+            item: String::new(),
             replace_clicked: true,
         };
-        ctx.replace_clicked = sim.can_be_replaced(sim.state(input.clicked_pos), &ctx);
-        if !ctx.replace_clicked {
-            ctx.pos = rel(input.clicked_pos, input.face);
+
+        // A south-facing player (yaw 0, pitch 0) vs a south-facing directional placer.
+        let player = base(PlacementSource::Player {
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: true,
+        });
+        let directional_south = base(PlacementSource::Directional {
+            direction: Direction::South,
+        });
+        assert_ne!(player.source, directional_south.source);
+        assert!(player.sneaking());
+        assert!(!directional_south.sneaking());
+        assert_eq!(player.horizontal_direction(), Direction::South);
+        assert_eq!(directional_south.horizontal_direction(), Direction::South);
+        assert_eq!(player.nearest_looking_direction(), Direction::South);
+        assert_eq!(
+            directional_south.nearest_looking_direction(),
+            Direction::Down
+        );
+        assert_eq!(player.nearest_looking_vertical(), Some(Direction::Down));
+        assert_eq!(directional_south.nearest_looking_vertical(), None);
+
+        // DirectionalPlaceContext.getHorizontalDirection returns North for Up/Down.
+        for vertical in [Direction::Up, Direction::Down] {
+            let ctx = base(PlacementSource::Directional {
+                direction: vertical,
+            });
+            assert_eq!(ctx.horizontal_direction(), Direction::North);
+            assert_eq!(ctx.rotation(), -90.0);
+            assert_eq!(ctx.nearest_looking_direction(), Direction::Down);
+            assert_eq!(ctx.nearest_looking_vertical(), None);
         }
-        sim.state_for_placement(block, &ctx)
+
+        // DirectionalPlaceContext.getRotation = get2DDataValue() * 90.
+        for (dir, expected_rot) in [
+            (Direction::South, 0.0),
+            (Direction::West, 90.0),
+            (Direction::North, 180.0),
+            (Direction::East, 270.0),
+        ] {
+            let ctx = base(PlacementSource::Directional { direction: dir });
+            assert_eq!(ctx.horizontal_direction(), dir);
+            assert_eq!(ctx.rotation(), expected_rot);
+        }
+
+        // All 6 DirectionalPlaceContext.getNearestLookingDirections switch arms.
+        let expected_orders = [
+            (
+                Direction::Down,
+                [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                    Direction::Up,
+                ],
+            ),
+            (
+                Direction::Up,
+                [
+                    Direction::Down,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                    Direction::South,
+                    Direction::West,
+                ],
+            ),
+            (
+                Direction::North,
+                [
+                    Direction::Down,
+                    Direction::North,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::South,
+                ],
+            ),
+            (
+                Direction::South,
+                [
+                    Direction::Down,
+                    Direction::South,
+                    Direction::East,
+                    Direction::West,
+                    Direction::Up,
+                    Direction::North,
+                ],
+            ),
+            (
+                Direction::West,
+                [
+                    Direction::Down,
+                    Direction::West,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::East,
+                ],
+            ),
+            (
+                Direction::East,
+                [
+                    Direction::Down,
+                    Direction::East,
+                    Direction::South,
+                    Direction::Up,
+                    Direction::North,
+                    Direction::West,
+                ],
+            ),
+        ];
+        for (dir, expected) in expected_orders {
+            let ctx = base(PlacementSource::Directional { direction: dir });
+            assert_eq!(ctx.nearest_looking_directions(), expected);
+        }
     }
 }

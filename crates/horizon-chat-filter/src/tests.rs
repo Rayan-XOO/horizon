@@ -108,6 +108,17 @@ fn a_custom_list_has_the_same_syntax() {
     assert!(!f.matches("me h"));
 }
 
+#[test]
+fn a_large_custom_list_keeps_rules_past_the_u16_boundary() {
+    let list = "alpha\n".repeat(65_536) + "~omega\n";
+    let filter = Filter::new(&list);
+    assert_eq!(filter.len(), 65_537);
+    assert!(filter.matches("alpha"));
+    assert!(filter.matches("omega"));
+    assert!(filter.matches("o me ga"));
+    assert!(!filter.matches("hello"));
+}
+
 fn guard(config: Config) -> Guard {
     Guard::new(config, filter(), None)
 }
@@ -242,24 +253,7 @@ fn the_filter_never_shortens_an_operators_mute() {
 }
 
 #[test]
-fn durations_read_and_print() {
-    assert_eq!(parse_duration("10m"), Some(10 * MIN));
-    assert_eq!(parse_duration("2h"), Some(120 * MIN));
-    assert_eq!(parse_duration("1d"), Some(24 * 60 * MIN));
-    assert_eq!(parse_duration("1w"), Some(7 * 24 * 60 * MIN));
-    assert_eq!(parse_duration("30s"), Some(30_000));
-    for bad in [
-        "",
-        "m",
-        "0m",
-        "-1m",
-        "1.5h",
-        "10",
-        "10x",
-        "99999999999999999w",
-    ] {
-        assert_eq!(parse_duration(bad), None, "{bad}");
-    }
+fn durations_print() {
     assert_eq!(duration_text(61_000), "2 minutes");
     assert_eq!(duration_text(MIN), "1 minute");
     assert_eq!(duration_text(2 * 60 * MIN), "2 hours");
@@ -309,6 +303,28 @@ fn log_lines_have_the_time_the_player_and_the_text() {
 }
 
 #[test]
+fn a_logged_text_or_name_cannot_forge_a_line() {
+    let line = log_line(
+        NOW,
+        "Ann\r\nBob",
+        1,
+        "chat",
+        1,
+        Action::Refused,
+        "a\rb\u{85}c\u{2028}d\u{2029}e\u{b}f\u{c}g",
+    );
+    assert!(!line.contains(|c: char| c.is_control() || c == '\u{2028}' || c == '\u{2029}'));
+    assert!(line.contains(" Ann  Bob "));
+    assert!(line.ends_with(": a b c d e f g"));
+    // A long text is cut, with a marker.
+    let long = log_line(NOW, "Ann", 1, "book", 1, Action::Refused, &"x".repeat(5000));
+    assert!(long.len() < 1200 && long.ends_with("...[cut]"));
+    // A chat line (256) is kept whole.
+    let chat = "y".repeat(256);
+    assert!(log_line(NOW, "Ann", 1, "chat", 1, Action::Refused, &chat).ends_with(&chat));
+}
+
+#[test]
 fn a_message_costs_little() {
     // A long message through the whole list stays far below a tick (debug builds included).
     let f = filter();
@@ -329,17 +345,121 @@ fn an_allow_line_without_letters_allows_nothing() {
 }
 
 #[test]
-fn duration_parts_preserve_rounding_without_overflow() {
-    for (millis, expected) in [
-        (1, (1, DurationUnit::Minute)),
-        (60_000, (1, DurationUnit::Minute)),
-        (61_000, (2, DurationUnit::Minute)),
-        (3_600_000, (60, DurationUnit::Minute)),
-        (3_600_001, (2, DurationUnit::Hour)),
-        (172_800_000, (48, DurationUnit::Hour)),
-        (172_800_001, (3, DurationUnit::Day)),
-        (i64::MAX, (106_751_991_168, DurationUnit::Day)),
+fn a_punishment_that_lasts_no_time_is_refused() {
+    let mut config = Config {
+        mute_minutes: 0,
+        ..Config::default()
+    };
+    assert!(
+        config.check().is_err(),
+        "mute_minutes = 0 with mute_after = 2"
+    );
+    config.mute_minutes = 10;
+    config.tempban_hours = 0;
+    assert!(
+        config.check().is_err(),
+        "tempban_hours = 0 with tempban_after = 3"
+    );
+    // Turned off, the length no longer matters.
+    config.mute_after = 0;
+    config.tempban_after = 0;
+    assert!(config.check().is_ok());
+}
+
+#[test]
+fn invisible_letters_dont_split_a_word() {
+    // The Hangul fillers are letters that render as nothing; the others are no letters at all.
+    let plain = Text::new("nigger");
+    for c in [
+        '\u{115F}',
+        '\u{1160}',
+        '\u{3164}',
+        '\u{FFA0}',
+        '\u{2800}',
+        '\u{180E}',
+        '\u{34F}',
+        '\u{61C}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{FE0F}',
+        '\u{E0041}',
     ] {
-        assert_eq!(duration_parts(millis), expected);
+        let t = Text::new(&format!("nig{c}ger"));
+        assert_eq!(t.runs, plain.runs, "U+{:X} splits the word", c as u32);
+        assert!(filter().matches(&format!("n{c}igger")), "U+{:X}", c as u32);
     }
+}
+
+#[test]
+fn an_allowed_prefix_excuses_only_what_it_matches() {
+    let f = filter();
+    // Allowed on its own, but not as the start of a longer word with a listed one after it.
+    assert!(!f.matches("snigger"));
+    assert!(f.matches("sniggernigger"));
+    assert!(f.matches("snigger.nigger"));
+    assert!(f.matches("sniggerrnigger"));
+    assert!(!f.matches("sniggerer"));
+}
+
+#[test]
+fn an_allowed_whole_word_is_excused_though_a_prefix_would_leave_a_listed_word() {
+    let f = Filter::new("!foobar\n!foo*\nbar");
+    assert!(!f.matches("foobar"));
+    // The prefix alone leaves `bar` behind, as in another word.
+    assert!(f.matches("foobarx"));
+    assert!(f.matches("bar"));
+}
+
+#[test]
+fn a_prefix_excuses_every_repeat_of_its_last_letter() {
+    let f = Filter::new("!ab*\nbc");
+    assert!(!f.matches("abbc"));
+    assert!(!f.matches("abbbbc"));
+    assert!(f.matches("abbxbc"));
+    assert!(f.matches("bc"));
+}
+
+#[test]
+fn what_an_allowed_prefix_leaves_is_part_of_the_longer_word() {
+    // An allow of the rest does not excuse it: the rest is no word of its own.
+    let f = Filter::new("!foo*\n!bar\nbar");
+    assert!(f.matches("foobar"));
+    assert!(!f.matches("bar"));
+    // Nor does an allowed prefix of the rest.
+    let f = Filter::new("!foo*\n!bar*\nbarx");
+    assert!(f.matches("foobarx"));
+    assert!(!f.matches("foo"));
+    // A whole-word block is a word as written: it does not strike the end of a longer word.
+    let f = Filter::new("!foo*\n=bar");
+    assert!(!f.matches("foobar"));
+    assert!(f.matches("bar"));
+    assert!(f.matches("a bar"));
+    // A blocked word inside the left-over text still counts, and one inside the allowed part does not.
+    let f = Filter::new("!foo*\nbar\noo");
+    assert!(f.matches("foobar"));
+    assert!(!f.matches("foo"));
+}
+
+#[test]
+fn the_longest_allowed_prefix_decides_what_is_left_to_scan() {
+    let f = Filter::new("!ab*\n!abc*\ncd\nef");
+    // `abcd` is covered by `!abc*`; scanning after the shorter `!ab*` would flag `cd`.
+    assert!(!f.matches("abcd"));
+    // A blocked word after the longest prefix still counts.
+    assert!(f.matches("abcef"));
+    // An entirely allowed word is not flagged.
+    assert!(!f.matches("abc"));
+    assert!(!f.matches("ab"));
+    // With only the shorter prefix matching, what it leaves is scanned.
+    assert!(!f.matches("abxd"));
+    assert!(f.matches("abef"));
+}
+
+#[test]
+fn overlapping_allowed_prefixes_cost_one_scan() {
+    // Many overlapping prefixes at the start of a long word each leave a scan of the rest.
+    let f = Filter::new("!a*\n!ab*\n!aba*\n!abab*\nzz");
+    let text = "ab".repeat(200);
+    assert!(!f.matches(&text));
+    assert!(f.matches(&format!("{text}zz")));
 }

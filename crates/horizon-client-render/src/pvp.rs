@@ -4,6 +4,9 @@
 //! Horizon Settings > PvP & HUD. Every option is off by default, so the game looks like
 //! vanilla until the player changes one, and none of them shows anything vanilla doesn't
 //! already tell the player.
+/// What the renderer reads of these options each frame (`gfx::Frame::look`), through the look.
+pub use horizon_hooks::look::Frame;
+use horizon_hooks::look::Look;
 
 /// Colours the PvP options pick from. `Inverted` is vanilla's crosshair blend: the colour
 /// under it, inverted.
@@ -263,15 +266,6 @@ impl ViewWeather {
         Self::ALL.into_iter().find(|c| c.name() == s)
     }
 }
-/// The day time this player sees with `fixed` set: the same day (the moon's phase follows the
-/// world's), at that time.
-pub fn view_day_time(world: i64, fixed: Option<ViewTime>) -> i64 {
-    match fixed {
-        Some(t) => world.div_euclid(24000) * 24000 + t.day_time(),
-        None => world,
-    }
-}
-
 /// The crosshair's look. Its defaults draw vanilla's: a 15-pixel cross, one pixel thick,
 /// inverting what is under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -528,24 +522,36 @@ impl Hit {
     }
 }
 
-/// What the renderer reads of these options each frame (`FrameInputs::pvp`); the default is
-/// vanilla's look.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Frame {
-    /// The block outline's stroke ([`Outline::stroke`]).
-    pub outline: Option<(u32, f32)>,
-    /// The hurt overlay texel ([`Hit::texel`]), 0 for vanilla's.
-    pub hurt_texel: u32,
-    /// The glint's colour ([`Tweaks::glint_texel`]), 0 for vanilla's.
-    pub glint: u32,
-}
 impl Pvp {
-    pub fn frame(&self) -> Frame {
-        Frame {
-            outline: self.outline.stroke(),
-            hurt_texel: self.hit.texel(),
-            glint: self.tweaks.glint_texel(),
-        }
+    /// What the engine reads of these options (`horizon_hooks::look`): all it draws differently.
+    /// Sets PvP & HUD's fields of `look`, the others' stay.
+    pub fn apply(&self, look: &mut Look) {
+        let (c, t) = (self.combat, self.tweaks);
+        look.legacy_pose = c.legacy;
+        look.hide_attack_indicator = c.legacy && !c.indicator;
+        look.mute_attack_sounds = c.legacy && c.sounds;
+        look.hide_attack_particles = c.legacy;
+        look.frame.outline = self.outline.stroke();
+        look.frame.hurt_texel = self.hit.texel();
+        look.frame.glint = t.glint_texel();
+        look.shield_size = t.shield_size;
+        look.totem_scale = f32::from(t.totem_size) / 100.0;
+        look.fire_lower = f32::from(t.fire_lower) / 100.0;
+        look.clear_lava = t.clear_lava;
+        look.clear_water = t.clear_water;
+        look.chat.timestamps = self.chat.timestamps;
+        look.chat.compact = self.chat.compact;
+        look.chat.copy = self.chat.copy;
+        look.chat.search = self.chat.search;
+        look.hide_effect_icons = self.hud.effects;
+        look.time_of_day = t.time.map(ViewTime::day_time);
+        look.weather = t.weather.map(ViewWeather::levels);
+    }
+    /// [`Pvp::apply`] on vanilla's look.
+    pub fn look(&self) -> Look {
+        let mut look = Look::default();
+        self.apply(&mut look);
+        look
     }
 }
 
@@ -695,6 +701,11 @@ pub struct Tweaks {
     pub clear_water: bool,
     /// Lava fog as with Fire Resistance (vanilla's clearest), without the effect.
     pub clear_lava: bool,
+    /// 1.8.9's sneak camera: the eye height jumps instead of easing halfway.
+    pub sneak_snap: bool,
+    /// 1.8.9's crouch pose: the legs rise and the head drops only a little
+    /// instead of the body and arms sinking (see `mobs::anim::crouch_offsets`).
+    pub legacy_crouch_pose: bool,
     /// The time of day this player sees, `None` for the world's. Never sent to the server.
     pub time: Option<ViewTime>,
     /// The weather this player sees, `None` for the world's. Never sent to the server.
@@ -710,6 +721,8 @@ impl Default for Tweaks {
             glint: None,
             clear_water: false,
             clear_lava: false,
+            sneak_snap: false,
+            legacy_crouch_pose: false,
             time: None,
             weather: None,
         }
@@ -741,15 +754,6 @@ pub struct ChatOptions {
     /// Ctrl+F in the chat searches the chat's messages.
     pub search: bool,
 }
-impl ChatOptions {
-    /// What `chat::Chat` lays its lines out with.
-    pub fn qol(&self) -> crate::chat::ChatQol {
-        crate::chat::ChatQol {
-            timestamps: self.timestamps,
-            compact: self.compact,
-        }
-    }
-}
 
 /// Combat feel (`docs/pvp.md`): how fights look. Legacy draws them as 1.8.9 did; what the
 /// game sends to a server never changes, so a vanilla server and its anticheat see 26.3.
@@ -765,21 +769,6 @@ pub struct Combat {
     /// cooldown, no sweep, 1.8 weapon damage, effects, enchantments and critical hits
     /// (`horizon_client::legacy_combat`). Never used as a client of a server.
     pub rules: bool,
-}
-impl Combat {
-    /// Whether this client leaves out sound `name` a server sent: under Legacy with its
-    /// sounds, the `entity.player.attack.*` family (strong, weak, crit, sweep, knockback,
-    /// nodamage), which 1.9 brought with the attack cooldown.
-    pub fn mutes_sound(&self, name: &str) -> bool {
-        let name = name.strip_prefix("minecraft:").unwrap_or(name);
-        self.legacy && self.sounds && name.starts_with("entity.player.attack.")
-    }
-    /// Whether this client leaves out particles of `ty` a server sent: under Legacy, the
-    /// sweep and the damage hearts, which 1.9 brought (1.8.9's hits show crits only).
-    pub fn hides_particle(&self, ty: crate::particles::ParticleType) -> bool {
-        use crate::particles::ParticleType as T;
-        self.legacy && matches!(ty, T::SweepAttack | T::DamageIndicator)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -906,6 +895,8 @@ impl Pvp {
             }
             "clearWater" => t.clear_water = flag(value, t.clear_water),
             "clearLava" => t.clear_lava = flag(value, t.clear_lava),
+            "sneakSnap" => t.sneak_snap = flag(value, t.sneak_snap),
+            "legacyCrouchPose" => t.legacy_crouch_pose = flag(value, t.legacy_crouch_pose),
             "chatTimestamps" => self.chat.timestamps = flag(value, self.chat.timestamps),
             "chatCompact" => self.chat.compact = flag(value, self.chat.compact),
             "chatCopy" => self.chat.copy = flag(value, self.chat.copy),
@@ -1021,7 +1012,7 @@ impl Pvp {
         let t = &self.tweaks;
         let _ = write!(
             out,
-            "numericEnchants:{}\nlowFire:{}\nshieldSize:{}\ntotemSize:{}\nglintColour:{}\nclearWater:{}\nclearLava:{}\n",
+            "numericEnchants:{}\nlowFire:{}\nshieldSize:{}\ntotemSize:{}\nglintColour:{}\nclearWater:{}\nclearLava:{}\nsneakSnap:{}\nlegacyCrouchPose:{}\n",
             t.numeric_enchants,
             t.fire_lower,
             t.shield_size,
@@ -1029,6 +1020,8 @@ impl Pvp {
             t.glint.map_or("off", Colour::name),
             t.clear_water,
             t.clear_lava,
+            t.sneak_snap,
+            t.legacy_crouch_pose,
         );
         let _ = write!(
             out,
@@ -1176,6 +1169,10 @@ opts! {
         "Under water, see as far as vanilla lets you after 30 seconds there, from the start.";
     ClearLava, "clear_lava", "Clear lava",
         "In lava, see as far as vanilla's Fire Resistance lets you, without the effect.";
+    SneakSnap, "sneak_snap", "Snap camera on sneak",
+        "Sneaking moves your view down at once instead of easing, as in 1.8.9.";
+    LegacyCrouchPose, "legacy_crouch_pose", "1.8 crouch pose",
+        "In third person, a crouching model bends as in 1.8.9: the legs rise and the head drops only a little, instead of the body sinking.";
     ViewTime, "view_time", "Time of day",
         "The time of day you see: the sky and its light only. The world's time goes on and nothing is sent to the server.";
     ViewWeather, "view_weather", "Weather",
@@ -1269,7 +1266,18 @@ pub fn rows() -> Vec<Result<Opt, &'static str>> {
     rows.push(Ok(NumericEnchants));
     rows.push(Ok(GlintColour));
     rows.push(Err("horizon.pvp.header.visual"));
-    rows.extend([FireLower, ShieldSize, TotemSize, ClearWater, ClearLava].map(Ok));
+    rows.extend(
+        [
+            FireLower,
+            ShieldSize,
+            TotemSize,
+            ClearWater,
+            ClearLava,
+            SneakSnap,
+            LegacyCrouchPose,
+        ]
+        .map(Ok),
+    );
     rows.push(Err("horizon.pvp.header.view"));
     rows.extend([ViewTime, ViewWeather].map(Ok));
     rows.push(Err("horizon.pvp.header.chat"));
@@ -1296,7 +1304,8 @@ impl Opt {
             HudClockCorner => Some(HudClock),
             HudReachCorner => Some(HudReach),
             HudSpeedCorner => Some(HudSpeed),
-            FireLower | ShieldSize | TotemSize | GlintColour | ClearWater | ClearLava => None,
+            FireLower | ShieldSize | TotemSize | GlintColour | ClearWater | ClearLava
+            | SneakSnap | LegacyCrouchPose => None,
             ViewTime | ViewWeather => None,
             ChatTimestamps | ChatCompact | ChatCopy | ChatSearch => None,
             CombatFeel | CombatIndicator | CombatSounds | CombatRules => None,
@@ -1337,6 +1346,8 @@ impl Opt {
             Opt::NumericEnchants => p.tweaks.numeric_enchants,
             Opt::ClearWater => p.tweaks.clear_water,
             Opt::ClearLava => p.tweaks.clear_lava,
+            Opt::SneakSnap => p.tweaks.sneak_snap,
+            Opt::LegacyCrouchPose => p.tweaks.legacy_crouch_pose,
             Opt::ChatTimestamps => p.chat.timestamps,
             Opt::ChatCompact => p.chat.compact,
             Opt::ChatCopy => p.chat.copy,
@@ -1488,6 +1499,8 @@ impl Opt {
             Opt::GlintColour => t.glint = solid_or_off(t.glint),
             Opt::ClearWater => t.clear_water = !t.clear_water,
             Opt::ClearLava => t.clear_lava = !t.clear_lava,
+            Opt::SneakSnap => t.sneak_snap = !t.sneak_snap,
+            Opt::LegacyCrouchPose => t.legacy_crouch_pose = !t.legacy_crouch_pose,
             Opt::ViewTime => {
                 let all: Vec<_> = std::iter::once(None)
                     .chain(ViewTime::ALL.map(Some))
@@ -1649,7 +1662,7 @@ mod tests {
         let t = p.tweaks;
         assert_eq!((t.fire_lower, t.shield_size, t.totem_size), (10, 50, 25));
         assert_eq!(t.glint, Some(Colour::White));
-        assert!(t.clear_water && t.clear_lava);
+        assert!(t.clear_water && t.clear_lava && t.sneak_snap && t.legacy_crouch_pose);
         assert_eq!(
             (t.time, t.weather),
             (Some(ViewTime::Morning), Some(ViewWeather::Clear))
@@ -1674,6 +1687,46 @@ mod tests {
         assert!(p.parse_line("crosshairColour", "plaid") && p.crosshair.colour == Colour::White);
         assert!(!p.parse_line("fullbright", "true"));
         assert!(p.parse_line("totemSize", "5") && p.tweaks.totem_size == TOTEM_SIZES.0);
+    }
+
+    #[test]
+    fn sneak_snap_cycles_both_ways_and_round_trips() {
+        let mut p = Pvp::default();
+        assert!(!p.tweaks.sneak_snap);
+        Opt::SneakSnap.cycle(&mut p, false);
+        assert!(p.tweaks.sneak_snap);
+        assert_eq!(Opt::SneakSnap.switch(&p), Some(true));
+        let mut text = String::new();
+        p.serialize(&mut text);
+        assert!(text.lines().any(|l| l == "sneakSnap:true"), "{text}");
+        let mut read = Pvp::default();
+        for line in text.lines() {
+            let (k, v) = line.split_once(':').unwrap();
+            assert!(read.parse_line(k, v), "{k}");
+        }
+        assert_eq!(read, p);
+        Opt::SneakSnap.cycle(&mut read, true);
+        assert!(!read.tweaks.sneak_snap);
+    }
+
+    #[test]
+    fn legacy_crouch_pose_cycles_both_ways_and_round_trips() {
+        let mut p = Pvp::default();
+        assert!(!p.tweaks.legacy_crouch_pose);
+        Opt::LegacyCrouchPose.cycle(&mut p, false);
+        assert!(p.tweaks.legacy_crouch_pose);
+        assert_eq!(Opt::LegacyCrouchPose.switch(&p), Some(true));
+        let mut text = String::new();
+        p.serialize(&mut text);
+        assert!(text.lines().any(|l| l == "legacyCrouchPose:true"), "{text}");
+        let mut read = Pvp::default();
+        for line in text.lines() {
+            let (k, v) = line.split_once(':').unwrap();
+            assert!(read.parse_line(k, v), "{k}");
+        }
+        assert_eq!(read, p);
+        Opt::LegacyCrouchPose.cycle(&mut read, true);
+        assert!(!read.tweaks.legacy_crouch_pose);
     }
 
     #[test]
@@ -1705,18 +1758,6 @@ mod tests {
         let mut fresh = crate::settings::Settings::default();
         apply_preset(&mut fresh);
         assert_eq!(fresh.extras.pvp.tweaks.fire_lower, PRESET_FIRE_LOWER);
-    }
-
-    #[test]
-    fn a_fixed_time_keeps_the_worlds_day() {
-        // Day 9 at 5000: the moon's phase (the day number) stays, the time of day is the chosen.
-        let world = 9 * 24000 + 5000;
-        assert_eq!(view_day_time(world, None), world);
-        assert_eq!(
-            view_day_time(world, Some(ViewTime::Midnight)),
-            9 * 24000 + 18000
-        );
-        assert_eq!(view_day_time(-100, Some(ViewTime::Noon)), -24000 + 6000);
     }
 
     #[test]
@@ -1805,31 +1846,59 @@ mod tests {
         }
     }
 
+    /// Legacy leaves out what 1.9 added to a hit: its sounds only with the sounds option, the
+    /// sweep and hearts always; the indicator stays when kept. Modern changes nothing.
     #[test]
-    fn legacy_leaves_out_what_1_9_added_to_a_hit() {
-        use crate::particles::ParticleType as T;
-        let modern = Combat::default();
-        let legacy = Combat {
-            legacy: true,
-            ..Combat::default()
-        };
-        let sounds = Combat {
-            sounds: true,
-            ..legacy
-        };
-        for name in [
-            "minecraft:entity.player.attack.strong",
-            "entity.player.attack.sweep",
-            "minecraft:entity.player.attack.nodamage",
-        ] {
-            assert!(sounds.mutes_sound(name), "{name}");
-            assert!(!legacy.mutes_sound(name), "only with the sounds option");
-            assert!(!modern.mutes_sound(name));
-        }
-        // 1.8.9 had the hurt sound: it stays.
-        assert!(!sounds.mutes_sound("minecraft:entity.player.hurt"));
-        assert!(legacy.hides_particle(T::SweepAttack) && legacy.hides_particle(T::DamageIndicator));
-        assert!(!legacy.hides_particle(T::Crit) && !legacy.hides_particle(T::EnchantedHit));
-        assert!(!modern.hides_particle(T::SweepAttack));
+    fn combat_feel_reaches_the_look() {
+        let mut pvp = Pvp::default();
+        assert_eq!(pvp.look(), Look::default(), "vanilla's look");
+        let strong = "minecraft:entity.player.attack.strong";
+        pvp.combat.legacy = true;
+        let look = pvp.look();
+        assert!(look.legacy_pose && look.hide_attack_particles && look.hide_attack_indicator);
+        assert!(!look.mutes_sound(strong), "only with the sounds option");
+        pvp.combat.sounds = true;
+        pvp.combat.indicator = true;
+        let look = pvp.look();
+        assert!(look.mutes_sound(strong) && !look.hide_attack_indicator);
+    }
+
+    #[test]
+    fn view_time_weather_and_sizes_reach_the_look() {
+        let mut pvp = Pvp::default();
+        pvp.tweaks.time = Some(ViewTime::Midnight);
+        pvp.tweaks.weather = Some(ViewWeather::Thunder);
+        pvp.tweaks.totem_size = 50;
+        pvp.tweaks.fire_lower = 40;
+        let look = pvp.look();
+        assert_eq!(look.day_time(9 * 24000 + 5000), 9 * 24000 + 18000);
+        assert_eq!(look.weather, Some((1.0, 1.0)));
+        assert_eq!((look.totem_scale, look.fire_lower), (0.5, 0.4));
+    }
+
+    #[test]
+    fn shield_chat_fluids_and_frame_colours_reach_the_look() {
+        let mut pvp = Pvp::default();
+        pvp.tweaks.shield_size = 60;
+        pvp.tweaks.clear_lava = true;
+        pvp.tweaks.clear_water = true;
+        pvp.tweaks.glint = Some(Colour::Red);
+        pvp.chat.timestamps = true;
+        pvp.chat.compact = true;
+        pvp.chat.copy = true;
+        pvp.chat.search = true;
+        pvp.hud.effects = true;
+        pvp.outline.custom = true;
+        pvp.hit.custom = true;
+        let look = pvp.look();
+        assert_eq!(look.shield_size, 60);
+        assert!(look.clear_lava && look.clear_water);
+        assert_eq!(look.frame.glint.to_le_bytes(), [255, 0, 0, 255]);
+        // Vanilla's colours at 40% and 30%, turned on with their first settings.
+        assert_eq!(look.frame.outline, Some((0x6600_0000, 1.0)));
+        let [r, g, b, a] = crate::overlay::HURT_TEXEL;
+        assert_eq!(look.frame.hurt_texel, u32::from_le_bytes([r, g, b, a]));
+        assert!(look.chat.timestamps && look.chat.compact && look.chat.copy && look.chat.search);
+        assert!(look.hide_effect_icons);
     }
 }

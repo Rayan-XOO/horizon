@@ -1,0 +1,3 @@
+# A passenger breeze emits no ground particles; its long-jump trail still draws.
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities.
+horizon-client game::breezes::tests::a_passenger_breeze_crumbles_nothing_but_its_jump_trail_still_draws lib daily resources

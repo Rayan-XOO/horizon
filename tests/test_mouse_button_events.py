@@ -14,19 +14,21 @@ class MouseButtonEventsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
     def test_order_cancellation_release_and_synthetic_input(self):
         source = "".join((ROOT / "crates/horizon-client/src" / path).read_text(encoding="utf-8")
-                         for path in ("game/window_handler.rs", "game.rs"))
-        outer = method(source.replace("pub(super) fn", "fn"), "handle_window_event")
-        dispatch = outer[outer.index("        if let WindowEvent::MouseInput { state, button, .. } = &event {"):]
+                          for path in ("game/runtime/window_handler.rs", "game.rs"))
+        outer = method(source.replace("pub(super) fn", "fn"), "handle_window_event_as")
+        # Exercise dispatch after Ctrl-click emulation, not the earlier raw input capture.
+        dispatch = outer[outer.rindex("        if let WindowEvent::MouseInput { state, button, .. } = &event {"):]
         fixture = r"""
 use std::collections::HashSet;
 #[derive(Clone, Copy, PartialEq)] enum ElementState { Pressed, Released }
-enum WindowEvent { MouseInput { state: ElementState, button: i32 }, Other }
+enum WindowEvent { MouseInput { state: ElementState, button: i32 }, Resized(()), Other }
 fn glfw_button(button: i32) -> i32 { button }
 fn glfw_modifiers(modifiers: u32) -> u32 { modifiers }
 struct Game { physical_buttons: HashSet<i32>, modifiers: u32, synthetic: bool, cancel: bool,
               early: bool, calls: Vec<&'static str> }
 impl Game {
     fn pad_synthetic_input(&self) -> bool { self.synthetic }
+    fn pad_mod_screen_input(&self) -> bool { false }
     fn native_mouse_button_pre(&mut self, button: i32, pressed: bool, modifiers: u32, canceled: &mut bool) {
         assert_eq!((button, modifiers), (2, 5));
         assert_eq!(self.physical_buttons.contains(&button), pressed);
@@ -37,6 +39,13 @@ impl Game {
         assert_eq!(self.physical_buttons.contains(&button), pressed);
         self.calls.push("post");
     }
+    fn mod_mappings_button(&mut self, button: i32, pressed: bool) {
+        assert_eq!(button, 2);
+        assert_eq!(self.physical_buttons.contains(&button), pressed);
+        self.calls.push("mappings");
+    }
+    fn settle_title_mode(&mut self) {}
+    fn notify_window_resize(&mut self) {}
     fn handle_window_event_inner(&mut self, _: (), _: WindowEvent) {
         self.calls.push("handle");
         if self.early { return; }
@@ -50,9 +59,9 @@ DISPATCH
 fn dispatch_order_and_bookkeeping() {
     for state in [ElementState::Pressed, ElementState::Released] {
         for (cancel, synthetic, early, expected) in [
-            (false, false, false, vec!["pre", "handle", "finish", "post"]),
+            (false, false, false, vec!["pre", "mappings", "handle", "finish", "post"]),
             (true, false, false, vec!["pre"]),
-            (false, false, true, vec!["pre", "handle", "post"]),
+            (false, false, true, vec!["pre", "mappings", "handle", "post"]),
             (true, true, false, vec!["handle", "finish"])] {
             let mut game = Game { physical_buttons: HashSet::from([2]), modifiers: 5,
                 synthetic, cancel, early, calls: vec![] };

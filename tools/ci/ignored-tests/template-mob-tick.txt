@@ -1,0 +1,6 @@
+# general_entity_tick for a mob of a type declared from a vanilla template (#20596), through the real creature pass.
+horizon-client game::creatures::template_tick::template_tick_tests::a_panicking_template_tick_rolls_back_and_the_pass_goes_on lib daily resources
+horizon-client game::creatures::template_tick::template_tick_tests::a_template_mob_hears_its_own_tick_after_the_template_tick_each_pass lib daily resources
+horizon-client game::creatures::template_tick::template_tick_tests::a_template_mob_tick_runs_between_its_own_pre_and_post lib daily resources
+horizon-client game::creatures::template_tick::template_tick_tests::a_vanilla_mob_with_the_same_part_hears_no_tick lib daily resources
+horizon-client game::creatures::template_tick::template_tick_tests::a_static_mannequin_template_mob_still_hears_its_tick lib daily resources

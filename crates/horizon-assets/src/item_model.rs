@@ -1,7 +1,7 @@
 //! The 26.3 client item definitions (`assets/<ns>/items/*.json`): the model
 //! tree (`model`, `composite`, `condition`, `select`, `range_dispatch`,
-//! `special`, `bundle/selected_item`, `empty`), its properties and tints, and
-//! the resolver that turns one stack into render layers
+//! `special`, `neoforge:fluid_container`, `bundle/selected_item`, `empty`), its
+//! properties and tints, and the resolver that turns one stack into render layers
 //! (`ItemModelResolver.updateForTopItem`).
 //!
 //! Baked geometry lives in [`crate::item_bake`]; this module decides *which*
@@ -17,9 +17,20 @@ use std::{
 };
 
 mod component_predicate;
+mod fluid_container;
 mod foreign;
+mod mod_properties;
 mod special;
+mod static_mask;
+pub use fluid_container::{FluidAppearance, FluidContainer, FluidContainerTextures};
+pub use mod_properties::{
+    SpecialModelSlot, is_item_model_type, is_mod_id, is_range_property, is_select_property,
+    is_skull_kind, is_tint_source, keep_mod_ids, register_item_models, register_range_properties,
+    register_select_properties, register_skull_kinds, register_special_model_types,
+    register_tint_sources, special_model_slot,
+};
 pub use special::{SpecialKind, SpecialModel};
+pub use static_mask::StaticComponentMask;
 
 type Result<T> = std::result::Result<T, DecodeError>;
 
@@ -181,6 +192,10 @@ impl DisplayContext {
         Self::Fixed,
         Self::OnShelf,
     ];
+    pub const COUNT: usize = Self::ALL.len();
+    pub const fn index(self) -> usize {
+        self as usize
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -271,6 +286,18 @@ pub fn identifier(name: &str) -> Result<String> {
     }
     Ok(format!("{namespace}:{path}"))
 }
+/// Whether `name` is already a canonical `namespace:path` identifier (so [`identifier`] would
+/// return `Ok(name.to_owned())` without allocation).
+fn is_canonical_identifier(name: &str) -> bool {
+    let Some((namespace, path)) = name.split_once(':') else {
+        return false;
+    };
+    let valid = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.-".contains(&c);
+    !namespace.is_empty()
+        && !path.contains(':')
+        && namespace.bytes().all(valid)
+        && path.bytes().all(|c| valid(c) || c == b'/')
+}
 fn ident(v: &Value) -> Result<String> {
     identifier(&string(v)?)
 }
@@ -300,7 +327,7 @@ fn non_negative(v: &Value) -> Result<i32> {
     }
     Ok(i)
 }
-/// `ExtraCodecs.RGB_COLOR_CODEC`: an int, or three floats in 0..1.
+/// `ExtraCodecs.RGB_COLOR_CODEC`: an int (kept raw), or three floats in 0..1 (opaque).
 fn rgb(v: &Value) -> Result<i32> {
     if v.is_array() {
         let [r, g, b] = vector::<3>(v)?;
@@ -419,7 +446,29 @@ pub enum ItemModelNode {
         transformation: Option<Mat4>,
         model: SpecialModel,
     },
+    /// A `minecraft:special` model of a type a native mod registered
+    /// (`register_special_model_renderer`): per stack, its renderer answers which resource models
+    /// draw, each posed and tinted, with `base`'s display transforms, particle and GUI light.
+    RegisteredSpecial {
+        base: String,
+        transformation: Option<Mat4>,
+        /// The `model` object's `type`, resolved to its renderer's slot.
+        slot: SpecialModelSlot,
+        /// The `model` object, converted once at load.
+        config: Arc<horizon_core::nbt::Tag>,
+    },
+    FluidContainer(FluidContainer),
     BundleSelectedItem,
+    /// A node of a type a native mod registered (`register_item_models`): per stack, its mod
+    /// answers which of `models`, by name, draw (`item_model_update`).
+    Registered {
+        kind: String,
+        transformation: Option<Mat4>,
+        /// The node's JSON object, converted once at load.
+        config: Arc<horizon_core::nbt::Tag>,
+        /// The node's `models` object: named nodes decoded and baked as any other.
+        models: Vec<(String, ItemModelNode)>,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct SwitchCase {
@@ -473,7 +522,11 @@ impl ItemModelNode {
                 on_true: Box::new(Self::decode(required(m, "on_true")?)?),
                 on_false: Box::new(Self::decode(required(m, "on_false")?)?),
             },
-            "minecraft:select" if foreign::property_is_foreign(m)? => {
+            // A mod's registered property is read per stack; no case matches any other foreign one.
+            "minecraft:select"
+                if foreign::property_is_foreign(m)?
+                    && !is_select_property(&ident(required(m, "property")?)?) =>
+            {
                 // No case can match a property Horizon cannot read.
                 let fallback = get(m, "fallback").map(Self::decode).transpose()?;
                 foreign::wrap(fallback.unwrap_or(Self::Empty), optional_transformation(m)?)
@@ -505,7 +558,9 @@ impl ItemModelNode {
                 }
             }
             "minecraft:range_dispatch" => {
-                let foreign_property = foreign::property_is_foreign(m)?;
+                // A mod's registered property is read per stack; any other foreign one is 0.
+                let foreign_property = foreign::property_is_foreign(m)?
+                    && !is_range_property(&ident(required(m, "property")?)?);
                 let mut entries = list(required(m, "entries")?)?
                     .iter()
                     .map(|e| {
@@ -539,28 +594,56 @@ impl ItemModelNode {
                         .transpose()?,
                 }
             }
-            "minecraft:special" if SpecialModel::is_foreign(required(m, "model")?) => {
-                // The mod's own renderer is not run: the base model stands in.
-                Self::Model(ModelLeaf {
-                    model: ident(required(m, "base")?)?,
-                    transformation: optional_transformation(m)?,
-                    tints: Vec::new(),
-                })
+            "minecraft:special" => {
+                let model = required(m, "model")?;
+                let base = ident(required(m, "base")?)?;
+                let transformation = optional_transformation(m)?;
+                // A type a mod registered, vanilla's included, is drawn by its renderer; any other
+                // type that isn't vanilla's is an error naming it (`SpecialModel::decode`), so the
+                // item draws the missing model.
+                match registered_special_type(model)? {
+                    Some(slot) => Self::RegisteredSpecial {
+                        base,
+                        transformation,
+                        slot,
+                        config: Arc::new(
+                            horizon_core::json_nbt::json_to_tag(model)
+                                .map_err(|_| err("invalid special model data"))?,
+                        ),
+                    },
+                    None => Self::Special {
+                        base,
+                        transformation,
+                        model: SpecialModel::decode(model)?,
+                    },
+                }
             }
-            "minecraft:special" => Self::Special {
-                base: ident(required(m, "base")?)?,
-                transformation: optional_transformation(m)?,
-                model: SpecialModel::decode(required(m, "model")?)?,
-            },
             "minecraft:bundle/selected_item" => Self::BundleSelectedItem,
-            other if foreign::is_foreign(other) => foreign::decode_node(other, m),
-            _ => return Err(err("unknown item model type")),
+            // NeoForge's own item model type, which the engine owns. It is matched ahead of
+            // the types mods register, so no mod can take it over.
+            "neoforge:fluid_container" => Self::FluidContainer(FluidContainer::decode(m)?),
+            kind if is_item_model_type(kind) => Self::Registered {
+                kind: kind.to_owned(),
+                transformation: optional_transformation(m)?,
+                config: Arc::new(
+                    horizon_core::json_nbt::json_to_tag(v)
+                        .map_err(|_| err("invalid item model data"))?,
+                ),
+                models: match m.get("models") {
+                    None => Vec::new(),
+                    Some(models) => object(models)?
+                        .iter()
+                        .map(|(name, node)| Ok((name.clone(), Self::decode(node)?)))
+                        .collect::<Result<_>>()?,
+                },
+            },
+            other => return Err(err(&format!("unknown item model type {other}"))),
         })
     }
     /// Every model resource id the tree can ask for.
     pub fn dependencies(&self, out: &mut Vec<String>) {
         match self {
-            Self::Empty | Self::BundleSelectedItem => {}
+            Self::Empty | Self::BundleSelectedItem | Self::FluidContainer(_) => {}
             Self::Model(leaf) => out.push(leaf.model.clone()),
             Self::Composite { models, .. } => models.iter().for_each(|m| m.dependencies(out)),
             Self::Condition {
@@ -581,9 +664,22 @@ impl ItemModelNode {
                 entries.iter().for_each(|(_, m)| m.dependencies(out));
                 fallback.iter().for_each(|f| f.dependencies(out));
             }
-            Self::Special { base, .. } => out.push(base.clone()),
+            Self::Special { base, .. } | Self::RegisteredSpecial { base, .. } => {
+                out.push(base.clone())
+            }
+            Self::Registered { models, .. } => {
+                models.iter().for_each(|(_, m)| m.dependencies(out));
+            }
         }
     }
+}
+/// The slot of a `minecraft:special` model's `model` object's `type` when a native mod
+/// registered it.
+fn registered_special_type(model: &Value) -> Result<Option<SpecialModelSlot>> {
+    Ok(special_model_slot(&ident(required(
+        object(model)?,
+        "type",
+    )?)?))
 }
 impl SwitchCase {
     fn decode(property: &SelectProperty, v: &Value) -> Result<Self> {
@@ -612,14 +708,31 @@ impl SwitchCase {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TintSource {
     Constant(i32),
-    CustomModelData { index: i32, default: i32 },
+    CustomModelData {
+        index: i32,
+        default: i32,
+    },
     Dye(i32),
-    Grass { temperature: f32, downfall: f32 },
+    Grass {
+        temperature: f32,
+        downfall: f32,
+    },
     Firework(i32),
     Potion(i32),
     Team(i32),
+    /// A source a native mod registered (`register_tint_sources`), read through
+    /// [`ItemEnv::item_tint_source`] with its entry in the model's `tints`.
+    Mod {
+        id: String,
+        config: Arc<horizon_core::nbt::Tag>,
+    },
 }
 impl TintSource {
+    /// Whether this tint depends only on static model data (never on stack components,
+    /// owner, level, or host [`ItemEnv`] callbacks).
+    pub fn is_constant(&self) -> bool {
+        matches!(self, Self::Constant(_))
+    }
     fn decode(v: &Value) -> Result<Self> {
         let m = object(v)?;
         let default = || rgb(required(m, "default")?);
@@ -645,6 +758,13 @@ impl TintSource {
             "minecraft:firework" => Self::Firework(default()?),
             "minecraft:potion" => Self::Potion(default()?),
             "minecraft:team" => Self::Team(default()?),
+            other if is_tint_source(other) => Self::Mod {
+                id: other.to_owned(),
+                config: Arc::new(
+                    horizon_core::json_nbt::json_to_tag(v)
+                        .map_err(|_| err("unknown item tint source"))?,
+                ),
+            },
             // A mod's own tint source, which its Java code computes: untinted here.
             other if foreign::is_foreign(other) => Self::Constant(-1),
             _ => return Err(err("unknown item tint source")),
@@ -705,6 +825,9 @@ impl ConditionProperty {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SelectProperty {
+    /// A property a native mod registered (`register_select_properties`), read through
+    /// [`ItemEnv::item_model_select_property`]; its `when` values are strings.
+    Custom(String),
     CustomModelData(i32),
     MainHand,
     ChargeType,
@@ -722,7 +845,11 @@ pub enum SelectProperty {
 }
 impl SelectProperty {
     fn decode(m: &Map<String, Value>) -> Result<Self> {
-        Ok(match ident(required(m, "property")?)?.as_str() {
+        let property = ident(required(m, "property")?)?;
+        if is_select_property(&property) {
+            return Ok(Self::Custom(property));
+        }
+        Ok(match property.as_str() {
             "minecraft:custom_model_data" => {
                 Self::CustomModelData(get(m, "index").map_or(Ok(0), non_negative)?)
             }
@@ -747,9 +874,10 @@ impl SelectProperty {
     /// A `when` value in canonical form (identifiers normalised).
     fn decode_value(&self, v: &Value) -> Result<Value> {
         Ok(match self {
-            Self::CustomModelData(_) | Self::BlockState(_) | Self::LocalTime { .. } => {
-                Value::String(string(v)?)
-            }
+            Self::Custom(_)
+            | Self::CustomModelData(_)
+            | Self::BlockState(_)
+            | Self::LocalTime { .. } => Value::String(string(v)?),
             Self::MainHand => match string(v)?.as_str() {
                 s @ ("left" | "right") => Value::String(s.to_owned()),
                 _ => return Err(err("invalid arm")),
@@ -766,7 +894,9 @@ impl SelectProperty {
                 DisplayContext::by_name(&s).ok_or_else(|| err("invalid display context"))?;
                 Value::String(s)
             }
-            Self::Component(_) => v.clone(),
+            Self::Component(component) => {
+                crate::component_codec::canonicalize_component_json(component, v.clone())
+            }
         })
     }
 }
@@ -832,6 +962,9 @@ impl PartialEq for NeedleState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NumericProperty {
+    /// A property a native mod registered (`register_range_properties`), read through
+    /// [`ItemEnv::item_model_range_property`].
+    Custom(String),
     BundleFullness,
     Compass {
         wobble: bool,
@@ -860,7 +993,11 @@ pub enum NumericProperty {
 impl NumericProperty {
     fn decode(m: &Map<String, Value>) -> Result<Self> {
         let normalize = || get(m, "normalize").map_or(Ok(true), boolean);
-        Ok(match ident(required(m, "property")?)?.as_str() {
+        let property = ident(required(m, "property")?)?;
+        if is_range_property(&property) {
+            return Ok(Self::Custom(property));
+        }
+        Ok(match property.as_str() {
             "minecraft:custom_model_data" => {
                 Self::CustomModelData(get(m, "index").map_or(Ok(0), non_negative)?)
             }
@@ -915,7 +1052,7 @@ impl NumericProperty {
 
 /// The item components a stack carries: a prototype plus an explicit patch
 /// (`None` removes a prototype component).
-pub type Components = BTreeMap<String, Value>;
+pub type Components = serde_json::Map<String, Value>;
 
 /// A stack's components read in place: its patch first, then its item's defaults. Reading one copies
 /// nothing, where [`ItemModels::components`] clones the defaults for a stack with a patch (an enchanted
@@ -1035,6 +1172,64 @@ pub trait ItemEnv {
     fn item_model_property(&self, _property: &str, _stack: &StackView) -> bool {
         false
     }
+    /// A mod's registered numeric `range_dispatch` property, 0 when no mod answers.
+    fn item_model_range_property(&self, _property: &str, _stack: &StackView) -> f32 {
+        0.0
+    }
+    /// A mod's registered categorical `select` property, `None` (the fallback) when no
+    /// mod answers.
+    fn item_model_select_property(&self, _property: &str, _stack: &StackView) -> Option<String> {
+        None
+    }
+    /// A mod's registered tint source for `stack`, with its entry in the model's `tints`:
+    /// ARGB, white when no mod answers.
+    fn item_tint_source(
+        &self,
+        _source: &str,
+        _config: &horizon_core::nbt::Tag,
+        _stack: &StackView,
+    ) -> i32 {
+        -1
+    }
+    /// The fluid `stack` holds (`FluidUtil.getFirstStackContained`), or `None` when it
+    /// holds none. The game answers for vanilla's buckets and asks a mod's own items
+    /// (`contained_fluid`); a container nothing answers for draws its declared fluid.
+    fn stack_fluid(&self, _stack: &StackView) -> Option<&str> {
+        None
+    }
+    /// What `fluid` draws with in an item: its still sprite and the tint
+    /// `FluidContentsTint` gives a stack holding it. `None` for a fluid the host has no
+    /// model for, `minecraft:empty` included; the resolver draws the missing sprite for
+    /// those, except the empty fluid, which draws nothing.
+    fn fluid_appearance(&self, _fluid: &str) -> Option<FluidAppearance> {
+        None
+    }
+    /// A mod's registered node type for `stack`, with the node's object and the surroundings
+    /// `ItemModel.update` reads (`ctx`): push the names of the node's `models` to draw, in order.
+    /// None draw when no mod answers.
+    fn item_model_update(
+        &self,
+        _kind: &str,
+        _config: &horizon_core::nbt::Tag,
+        _stack: &StackView,
+        _ctx: &Context,
+        _models: &mut Vec<String>,
+    ) {
+    }
+    /// What a mod's registered special model type (`slot`) draws for `stack` in the model node
+    /// of `base` and the model object `config` (the same allocation for the node until resources
+    /// reload): the resource models its renderer answered, each posed in the model's space and
+    /// tinted, prepared for drawing when the answer was accepted. `None` when its renderer refused
+    /// or failed, and the layer draws the missing model; nothing draws for an empty answer.
+    fn special_model_parts(
+        &self,
+        _slot: SpecialModelSlot,
+        _base: &str,
+        _config: &Arc<horizon_core::nbt::Tag>,
+        _stack: &StackView,
+    ) -> Option<PreparedParts> {
+        None
+    }
     /// `PotionContents.getColorOr` for the potion/effects part: the mixed
     /// effect colour, or `None` when the contents have no visible effects.
     fn potion_effect_color(&self, _potion_contents: &Value) -> Option<i32> {
@@ -1089,14 +1284,70 @@ pub enum FoilType {
 pub enum LayerContent {
     /// A cuboid model resource, baked by [`crate::item_bake`].
     Model { model: String },
+    /// One `item/generated` layer of a sprite, its pixels kept only where `mask`'s
+    /// are opaque: NeoForge's `bakeItemMaskQuads`.
+    Sprite {
+        sprite: String,
+        mask: Option<String>,
+    },
     /// `MissingItemModel`.
     Missing,
+    /// A special renderer refused this stack. Unlike a missing resource, this also refuses
+    /// any containing special renderer's answer.
+    Refused,
+    /// What a mod's registered special model type drew for the stack, prepared for drawing
+    /// (`ItemEnv::special_model_parts`): each part's geometry is its own model's quads, posed
+    /// under the layer's transform; the display transforms, particle and GUI light are `base`'s,
+    /// as vanilla's `SpecialModelWrapper` takes them from its base model.
+    Parts(PreparedParts),
     Special {
         base: String,
         model: SpecialModel,
         /// What `extractArgument` reads from the stack.
         argument: Value,
     },
+}
+/// A special model renderer's answer as the item renderer prepared it to draw, its models baked
+/// once (`item_render::PreparedSpecial` in the client), so a draw looks nothing up by name. Kept
+/// as long as the answer is; equal only to itself.
+#[derive(Clone)]
+pub struct PreparedParts(pub Arc<dyn std::any::Any + Send + Sync>);
+impl std::fmt::Debug for PreparedParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PreparedParts")
+    }
+}
+impl PartialEq for PreparedParts {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+/// What a [`SpecialPart`] draws: a resource model of the packs or a nested item stack.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpecialPartKind {
+    /// The model's id (`mymod:item/skillet_pan`), drawn as the model resource itself.
+    Model(String),
+    /// A nested item stack, resolved through the item model resolver at draw time under
+    /// `display`.
+    Stack {
+        stack: StackView,
+        display: DisplayContext,
+    },
+}
+/// One resource model or nested item stack a mod's special model renderer draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpecialPart {
+    /// What this part draws: a resource model of the packs or a nested item stack.
+    pub kind: SpecialPartKind,
+    /// Where it is drawn, in the special model's space (blocks, as the base model's elements
+    /// over 16). For a [`SpecialPartKind::Stack`] part, places the inner item's centre.
+    pub pose: Mat4,
+    /// ARGB per tint index, as an item model's `tints`; a quad whose index is past them draws
+    /// white. Not used for a [`SpecialPartKind::Stack`] part.
+    pub tints: Vec<i32>,
+    /// Optional per-layer item display transform; when `None`, inherits the base model's display
+    /// transform.
+    pub item_transform: Option<crate::model::ItemTransform>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
@@ -1115,15 +1366,22 @@ pub struct ResolvedItem {
 #[derive(Default)]
 pub struct ItemModels {
     pub definitions: BTreeMap<String, ClientItem>,
-    pub prototypes: BTreeMap<String, Components>,
+    pub prototypes: Arc<BTreeMap<String, Value>>,
 }
 
 impl ItemModels {
+    fn prototype(&self, item: &str) -> &Components {
+        static NONE: std::sync::LazyLock<Components> = std::sync::LazyLock::new(Components::new);
+        self.prototypes
+            .get(item)
+            .and_then(Value::as_object)
+            .unwrap_or(&NONE)
+    }
+
     /// The stack's components: its item's defaults with the stack's patch on top. A stack
     /// with no patch (most stacks a screen draws) borrows the defaults instead of copying them.
     pub fn components(&self, stack: &StackView) -> std::borrow::Cow<'_, Components> {
-        static NONE: Components = BTreeMap::new();
-        let prototype = self.prototypes.get(&stack.item).unwrap_or(&NONE);
+        let prototype = self.prototype(&stack.item);
         if stack.patch.is_empty() {
             return std::borrow::Cow::Borrowed(prototype);
         }
@@ -1131,9 +1389,8 @@ impl ItemModels {
     }
     /// The stack's components, read in place (see [`ComponentsView`]).
     pub fn components_view<'a>(&'a self, stack: &'a StackView) -> ComponentsView<'a> {
-        static NONE: Components = BTreeMap::new();
         ComponentsView {
-            prototype: self.prototypes.get(&stack.item).unwrap_or(&NONE),
+            prototype: self.prototype(&stack.item),
             patch: &stack.patch,
         }
     }
@@ -1157,8 +1414,7 @@ impl ItemModels {
         let Some(Value::String(model_id)) = components.get("minecraft:item_model") else {
             return;
         };
-        let id = identifier(model_id).unwrap_or_else(|_| model_id.clone());
-        let definition = self.definitions.get(&id);
+        let definition = self.definition_for(model_id);
         out.oversized_in_gui = definition.is_some_and(|d| d.oversized_in_gui);
         let mut state = Resolve {
             models: self,
@@ -1171,6 +1427,56 @@ impl ItemModels {
             Some(d) => state.node(out, &d.model, &Mat4::IDENTITY),
             None => state.missing(out, &Mat4::IDENTITY),
         }
+    }
+    fn definition_for(&self, model_id: &str) -> Option<&ClientItem> {
+        if is_canonical_identifier(model_id) {
+            self.definitions.get(model_id)
+        } else {
+            let id = identifier(model_id).unwrap_or_else(|_| model_id.to_owned());
+            self.definitions.get(&id)
+        }
+    }
+    fn static_definition(&self, item: &str) -> Option<&ClientItem> {
+        if item == "minecraft:air" {
+            return None;
+        }
+        let prototype = self.prototypes.get(item)?.as_object()?;
+        if prototype_has_foil(item, prototype) {
+            return None;
+        }
+        let Value::String(model_id) = prototype.get("minecraft:item_model")? else {
+            return None;
+        };
+        let definition = self.definition_for(model_id)?;
+        definition
+            .model
+            .is_static_without_components()
+            .then_some(definition)
+    }
+    /// Whether a plain stack of `item` (count > 0, no component patch, no prototype foil)
+    /// resolves identically regardless of [`Context`] or [`ItemEnv`].
+    pub fn is_static_item(&self, item: &str) -> bool {
+        self.static_definition(item).is_some()
+    }
+    /// Every prototype item id whose plain stack resolves statically (see [`Self::is_static_item`]).
+    pub fn static_item_ids(&self) -> Vec<String> {
+        self.prototypes
+            .keys()
+            .filter(|item| self.is_static_item(item))
+            .cloned()
+            .collect()
+    }
+    /// Resolve a plain stack of `item` (count > 0, no component patch) without constructing a
+    /// [`StackView`], [`Context`], or calling [`ItemEnv`]. Returns `None` for air or any item
+    /// whose definition is dynamic, missing, or carries prototype foil.
+    pub fn resolve_static(&self, item: &str) -> Option<ResolvedItem> {
+        let definition = self.static_definition(item)?;
+        let mut out = ResolvedItem {
+            layers: Vec::new(),
+            oversized_in_gui: definition.oversized_in_gui,
+        };
+        append_static_node(&mut out, &definition.model, &Mat4::IDENTITY);
+        Some(out)
     }
     /// `ItemModelResolver.shouldPlaySwapAnimation`.
     pub fn hand_animation_on_swap(&self, stack: &StackView) -> bool {
@@ -1205,8 +1511,72 @@ struct Resolve<'a> {
     env: &'a dyn ItemEnv,
 }
 
+/// A `Transformation` of scale `(1, 1, z)` as `FaceBakery.bakeVertex` applies a model
+/// state's: about `BLOCK_MIDDLE` (0.5, 0.5, 0.5), in the model's 0..1 space.
+fn depth_scale(z: f32) -> Mat4 {
+    Mat4::IDENTITY
+        .translate([0.5; 3])
+        .scale([1.0, 1.0, z])
+        .translate([-0.5; 3])
+}
+
 fn compose(parent: &Mat4, own: &Option<Mat4>) -> Mat4 {
     own.as_ref().map_or(*parent, |t| parent.mul(t))
+}
+
+fn prototype_has_foil(item: &str, prototype: &Components) -> bool {
+    if let Some(v) = prototype.get("minecraft:enchantment_glint_override") {
+        return v.as_bool().unwrap_or(false);
+    }
+    let enchanted = prototype
+        .get("minecraft:enchantments")
+        .is_some_and(enchantments_present);
+    enchanted
+        || (item == "minecraft:compass" && prototype.contains_key("minecraft:lodestone_tracker"))
+}
+
+fn append_static_node(out: &mut ResolvedItem, node: &ItemModelNode, parent: &Mat4) {
+    match node {
+        ItemModelNode::Empty => {}
+        ItemModelNode::Model(leaf) => {
+            let transform = compose(parent, &leaf.transformation);
+            let tints = leaf
+                .tints
+                .iter()
+                .map(|t| match t {
+                    TintSource::Constant(v) => *v,
+                    _ => unreachable!("is_static_without_components guarantees constant tints"),
+                })
+                .collect();
+            out.layers.push(Layer {
+                content: LayerContent::Model {
+                    model: leaf.model.clone(),
+                },
+                tints,
+                foil: FoilType::None,
+                transform,
+            });
+        }
+        ItemModelNode::Composite {
+            models,
+            transformation,
+        } => {
+            let child = compose(parent, transformation);
+            for m in models {
+                append_static_node(out, m, &child);
+            }
+        }
+        ItemModelNode::Condition { .. }
+        | ItemModelNode::Select { .. }
+        | ItemModelNode::RangeDispatch { .. }
+        | ItemModelNode::Special { .. }
+        | ItemModelNode::RegisteredSpecial { .. }
+        | ItemModelNode::FluidContainer(_)
+        | ItemModelNode::BundleSelectedItem
+        | ItemModelNode::Registered { .. } => {
+            unreachable!("is_static_without_components rejected dynamic node")
+        }
+    }
 }
 
 impl Resolve<'_> {
@@ -1365,13 +1735,125 @@ impl Resolve<'_> {
                     transform,
                 });
             }
+            ItemModelNode::RegisteredSpecial {
+                base,
+                transformation,
+                slot,
+                config,
+            } => {
+                let content = match self
+                    .env
+                    .special_model_parts(*slot, base, config, self.stack)
+                {
+                    Some(prepared) => LayerContent::Parts(prepared),
+                    None => LayerContent::Refused,
+                };
+                out.layers.push(Layer {
+                    content,
+                    tints: Vec::new(),
+                    foil: if self.has_foil() {
+                        FoilType::Standard
+                    } else {
+                        FoilType::None
+                    },
+                    transform: compose(parent, transformation),
+                });
+            }
+            ItemModelNode::FluidContainer(container) => {
+                self.fluid_container(out, container, parent);
+            }
             ItemModelNode::BundleSelectedItem => {
                 if let Some(selected) = self.bundle_selected() {
                     self.models
                         .append_layers(out, &selected, self.ctx, self.env);
                 }
             }
+            ItemModelNode::Registered {
+                kind,
+                transformation,
+                config,
+                models,
+            } => {
+                let mut drawn = Vec::new();
+                self.env
+                    .item_model_update(kind, config, self.stack, self.ctx, &mut drawn);
+                let child = compose(parent, transformation);
+                for name in &drawn {
+                    if let Some((_, model)) = models.iter().find(|(key, _)| key == name) {
+                        self.node(out, model, &child);
+                    }
+                }
+            }
         }
+    }
+    /// `DynamicFluidContainerModel.bakeModelForFluid`: the base layer, then the held
+    /// fluid's still sprite through the `fluid` mask, then the cover. The fluid layer is
+    /// baked under `FLUID_TRANSFORM` and the cover under `COVER_TRANSFORM` (offsets 403-415,
+    /// 617-629), Z scales of 1.002 and 1.004 (`<clinit>` 0-83) that `FaceBakery` applies
+    /// about the block's middle: each sits a little further out than the one below it.
+    fn fluid_container(&self, out: &mut ResolvedItem, container: &FluidContainer, parent: &Mat4) {
+        let textures = &container.textures;
+        // `update`: the fluid the stack holds, else the model's own (offsets 0-29).
+        let held = self.env.stack_fluid(self.stack);
+        let drawn = held.unwrap_or(&container.fluid);
+        if let Some(base) = &textures.base {
+            self.sprite_layer(out, base, None, Vec::new(), parent);
+        }
+        // `fluid != EMPTY ? FluidStateModelSet.get(fluid).stillMaterial() : null` (offsets
+        // 129-145): a fluid the host has no model for gets `ModelBakery.MissingModels.fluid`,
+        // the missing sprite with no tint source, so it draws `missingno` untinted.
+        let appearance = self.env.fluid_appearance(drawn).or_else(|| {
+            (drawn != "minecraft:empty").then(|| FluidAppearance {
+                still: crate::item_bake::MISSING_SPRITE.to_owned(),
+                tint: -1,
+            })
+        });
+        if let (Some(mask), Some(appearance)) = (&textures.fluid, appearance) {
+            // `FluidContentsTint` colours the layer from the fluid the stack holds, not the one
+            // drawn: a stack holding none gets the empty fluid's model, which has no tint source,
+            // so -1, even while the declared fluid is drawn. A stack that holds one draws that
+            // same fluid, so its tint is the appearance already looked up.
+            let tint = if held.is_some() { appearance.tint } else { -1 };
+            let parent = parent.mul(&depth_scale(1.002));
+            self.sprite_layer(out, &appearance.still, Some(mask), vec![tint], &parent);
+        }
+        // The cover is always the mask (`bakeItemMaskQuads(baker, 0, cover, drawn, ...)`, offsets
+        // 631-639). With `cover_is_mask` it picks out the parts of `base` drawn again over the
+        // fluid, so it needs a base (offsets 147-164); otherwise the cover draws itself.
+        if let Some(cover) = &textures.cover {
+            let drawn = if container.cover_is_mask {
+                textures.base.as_deref()
+            } else {
+                Some(cover.as_str())
+            };
+            if let Some(drawn) = drawn {
+                let parent = parent.mul(&depth_scale(1.004));
+                self.sprite_layer(out, drawn, Some(cover), Vec::new(), &parent);
+            }
+        }
+    }
+    /// One `item/generated` layer, which [`crate::item_bake::bake_sprite_layer`] extrudes.
+    fn sprite_layer(
+        &self,
+        out: &mut ResolvedItem,
+        sprite: &str,
+        mask: Option<&str>,
+        tints: Vec<i32>,
+        parent: &Mat4,
+    ) {
+        out.layers.push(Layer {
+            content: LayerContent::Sprite {
+                sprite: sprite.to_owned(),
+                mask: mask.map(str::to_owned),
+            },
+            tints,
+            foil: if self.has_foil() {
+                FoilType::Standard
+            } else {
+                FoilType::None
+            },
+            transform: *parent,
+        });
     }
     fn item_in_compass_tag(&self) -> bool {
         // `ItemTags.COMPASSES`: the compass and the recovery compass.
@@ -1435,6 +1917,10 @@ impl Resolve<'_> {
     fn select_value(&self, property: &SelectProperty) -> Option<Value> {
         let owner = self.ctx.owner;
         match property {
+            SelectProperty::Custom(property) => self
+                .env
+                .item_model_select_property(property, self.stack)
+                .map(Value::String),
             SelectProperty::CustomModelData(i) => self
                 .component("minecraft:custom_model_data")
                 .and_then(|d| custom_data_at(d, "strings", *i))
@@ -1490,12 +1976,17 @@ impl Resolve<'_> {
             SelectProperty::ContextDimension => {
                 self.ctx.level.map(|l| Value::String(l.dimension.clone()))
             }
-            SelectProperty::Component(component) => self.component(component).cloned(),
+            SelectProperty::Component(component) => self
+                .component(component)
+                .map(|v| crate::component_codec::canonicalize_component_json(component, v.clone())),
         }
     }
     fn numeric(&self, property: &NumericProperty) -> f32 {
         let owner = self.ctx.owner;
         match property {
+            NumericProperty::Custom(property) => {
+                self.env.item_model_range_property(property, self.stack)
+            }
             NumericProperty::BundleFullness => self
                 .env
                 .bundle_fullness(self.stack, &self.components.to_map()),
@@ -1706,6 +2197,7 @@ impl Resolve<'_> {
                     .and_then(|o| o.team_color)
                     .unwrap_or(*default),
             ),
+            TintSource::Mod { id, config } => self.env.item_tint_source(id, config, self.stack),
         }
     }
 }
@@ -1809,6 +2301,8 @@ fn binary_search(entries: &[(f32, ItemModelNode)], key: f32) -> std::result::Res
     Err(low as usize)
 }
 
+#[cfg(test)]
+mod fluid_container_tests;
 #[cfg(test)]
 mod foreign_tests;
 #[cfg(test)]

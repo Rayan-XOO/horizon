@@ -53,6 +53,7 @@ fn quad(z: f32) -> [crate::mesher::Vertex; 4] {
 
 #[test]
 fn the_sun_leaves_its_own_alpha_over_the_sky() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Gpu::new() else { return };
     let color = gpu.texture(T::Rgba8Unorm);
     let depth = gpu.texture(T::Depth32Float);
@@ -81,13 +82,13 @@ fn the_sun_leaves_its_own_alpha_over_the_sky() {
         },
     );
     assert!(post.sky.is_some(), "{:?}", post.notes);
-    let hud = HudBatch::new(SIZE);
+    let hud = HudBatch::scratch(SIZE);
     let mut frame = fixture_frame(&hud);
     frame.title = false;
     frame.skybox = true;
     let sun = quad(100.0);
     frame.celestial = &sun;
-    let pixels = gpu.render(&mut post, &color, &depth, &frame, &mut |_, _, _, _| {});
+    let pixels = gpu.render(&mut post, &color, &depth, &frame, &mut |_, _, _, _, _| {});
     // The top four rows see the sky disc (sky_depth_tests); the sun covers the whole view.
     for (i, p) in pixels[..4 * SIZE[0] as usize].iter().enumerate() {
         assert!(

@@ -14,26 +14,44 @@
   swapped in by renaming, then restarted); a bare `horizon-launcher` binary, as launchers before
   the app shipped, finds the binary inside the zip and replaces only itself.
 
+## The command line tool
+
+Horizon.app is the command line too: `Horizon.app/Contents/MacOS/horizon-launcher versions` does
+what `horizon-launcher versions` does anywhere else. Dragging the app to Applications puts nothing
+on Terminal's PATH, so when the launcher starts from the app it links `horizon-launcher` into
+`~/.local/bin` and, if that folder isn't on the PATH already, adds one marked line to the startup
+file of your shell (`~/.zshrc` on macOS, `~/.bash_profile`, fish's `conf.d/horizon.fish`, else
+`~/.profile`). Open a new Terminal to use it. `horizon-launcher cli-path --remove`, or the switch
+in Settings › About, takes the link and the line away.
+
 ## Signing and notarization
 
-Releases are signed with Ludovic's **Developer ID** ("Developer ID Application: Ludovic Marie
-(YYJU63HSD4)"), with the hardened runtime and a secure timestamp, then **notarized** by Apple and
-**stapled**, so Gatekeeper opens them on any Mac without a warning, offline too:
+### Launcher
 
-- the launcher (`package.sh`): Horizon.app is signed, notarized and stapled first, so the zip the
-  launcher updates itself from and the .dmg both hold it stapled; then the .dmg is signed,
-  notarized and stapled. The script ends with what Gatekeeper says of each, which must read
-  `accepted` and `source=Notarized Developer ID`.
-- the game (`.github/workflows/release.yml`): `horizon-client`, `horizon-ctl` and
-  `horizon-prepare` are signed right after they are built (so the checks and the 1500-frame smoke
-  run use them as players will), and the zip is notarized. Programs outside a bundle can't hold a
-  ticket: Gatekeeper asks Apple online the first time each one runs.
+The [launcher workflow](../../.github/workflows/launcher.yml) uses Developer ID only for builds
+on `main` on the signing Mac with the repository variable `MACOS_SIGN_IDENTITY` set. A build off
+`main`, a run without that variable, or a manual run with `hosted_macos` enabled uses
+[ad hoc signing](#gatekeeper-with-an-ad-hoc-build) for the app and skips notarization.
+This includes hosted runs on `main` even when the repository has a signing identity.
+
+On the signing Mac, [package.sh](package.sh) signs Horizon.app with the hardened runtime and a
+secure timestamp, then notarizes and staples it before creating the update zip and disk image.
+It signs, notarizes and staples the .dmg separately. Both Gatekeeper checks must report
+`accepted` and `source=Notarized Developer ID`.
+
+When running the script locally, the default is ad hoc signing. Set `MACOS_SIGN_IDENTITY` to a
+Developer ID Application identity to sign the app and disk image. Also set `MACOS_NOTARY_PROFILE`
+to notarize and staple both.
 
 No entitlements are needed. The launcher checks an update's signature before swapping the new
 Horizon.app in, and again where it lands; when it doesn't hold, the old app is put back.
 
-The switch is the repository variable `MACOS_SIGN_IDENTITY`: set to the identity's name, the
-builds sign and notarize; empty (as in forks), they are signed **ad hoc** as before.
+### Game
+
+The [Nightly workflow](../../.github/workflows/nightly-build.yml) passes `developer_id: false`.
+The [game build](../../.github/workflows/game-build.yml) signs each macOS program ad hoc and
+skips notarization in this case. Developer ID signing and zip notarization require both
+`developer_id: true` and a nonempty `MACOS_SIGN_IDENTITY`.
 
 ### The signing keychain on the Mac mini
 
@@ -42,7 +60,7 @@ LaunchAgent whose jobs run in their own security session, where the login keycha
 So signing uses a keychain of its own, `~/Library/Keychains/horizon-signing.keychain-db`,
 holding only the Developer ID identity, Apple's "Developer ID Certification Authority" and the
 notarytool profile `horizon-notary` (an App Store Connect API key of Horizon's own Apple team,
-YYJU63HSD4, the team of the Developer ID above; never a key of another team). Its password is the item "Horizon signing keychain" in the Agents vault.
+YYJU63HSD4, the team of the signing identity; never a key of another team). Its password is the item "Horizon signing keychain" in the Agents vault.
 `keychain.sh unlock` (each job's first macOS step) reads it with the fleet's 1Password service
 account, unlocks the keychain, checks the identity and the profile are there and hands both to
 the later steps; `keychain.sh lock` ends the job. Nothing secret is in the repository or on
@@ -89,3 +107,43 @@ downloading:
 
 After that it opens normally, and its own updates don't ask again (they aren't downloaded by a
 browser, so they carry no quarantine flag).
+
+## Homebrew cask
+
+On a Mac with [Homebrew](https://brew.sh), the launcher installs from the tap repository
+`horizon-rust/homebrew-tap`:
+
+```sh
+brew tap horizon-rust/tap
+brew install --cask horizon
+```
+
+`Casks/horizon.rb` installs `Horizon.app` from the release's `horizon-launcher-macos-*.dmg`
+(`arm64` on Apple Silicon, `x64` on Intel). `packaging/macos/homebrew-cask.sh render VERSION SHA256SUMS OUT`
+writes the cask with the release's `version` and both `.dmg` SHA-256 checksums; `auto_updates true`
+tells Homebrew that the launcher updates itself, so `brew upgrade --cask horizon` is only needed to
+move to a newer launcher release (or use `brew upgrade --cask` as usual).
+
+`.github/workflows/launcher.yml`'s `homebrew` job runs after `publish` on every real `main` release
+and commits that cask to the tap with:
+
+```sh
+GH_TOKEN=... TAP_REPOSITORY=horizon-rust/homebrew-tap packaging/macos/homebrew-cask.sh update VERSION SHA256SUMS
+```
+
+It reads `dist/SHA256SUMS` (the release's signed checksum list) and changes nothing when the cask
+already has the same content. Setting it up:
+
+1. Create the public repository `horizon-rust/homebrew-tap` with a `main` branch (a README is
+   enough; the job creates `Casks/horizon.rb` on the first release) and add a README with the
+   install commands above. `brew tap horizon-rust/tap` finds `horizon-rust/homebrew-tap`
+   automatically.
+2. Create a fine-grained personal access token scoped to `horizon-rust/homebrew-tap` with
+   **Contents: Read and write**, and store it as the `HOMEBREW_TAP_TOKEN` secret of the repository's
+   `release` environment. While the secret is unset (forks, the first setup), the job prints a
+   notice and succeeds without touching the tap.
+3. Optionally set the repository variable `HOMEBREW_TAP_REPOSITORY` (default
+   `horizon-rust/homebrew-tap`) or `TAP_BRANCH` (default `main`) when running the script by hand.
+
+The cask points at the release's signed, notarized `.dmg`; a fork's ad hoc build still installs,
+but Gatekeeper warns on its first start ([Gatekeeper with an ad hoc build](#gatekeeper-with-an-ad-hoc-build)).

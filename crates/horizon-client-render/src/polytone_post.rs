@@ -6,7 +6,6 @@ use crate::environment::Frame;
 use crate::post_chain::{Extras, InternalTarget};
 use horizon_polytone::expr::Program;
 use serde_json::Value as Json;
-use std::path::Path;
 
 /// A `polytone/post_chains/<path>.json`.
 struct Chain {
@@ -45,55 +44,44 @@ pub struct PolyGlobals {
 impl PolyGlobals {
     /// The std140 block: `mat4, mat4, float, float, float, ivec3, vec3`.
     pub fn bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(176);
-        for m in [self.projection, self.model_view] {
-            out.extend(m.to_cols_array().iter().flat_map(|v| v.to_le_bytes()));
-        }
-        for v in [self.sun_angle, self.day_time, self.delta_time, 0.0] {
-            out.extend(v.to_le_bytes());
-        }
-        let block = self.player.map(f64::floor);
-        for v in block {
-            out.extend((v as i32).to_le_bytes());
-        }
-        out.extend(0i32.to_le_bytes());
-        for i in 0..3 {
-            out.extend(((block[i] - self.player[i]) as f32).to_le_bytes());
-        }
-        out.extend(0f32.to_le_bytes());
+        let mut out = vec![0; 176];
+        self.write_block(&mut out);
         out
+    }
+
+    /// Write straight into a frame's zeroed slot, including when there is no post chain.
+    pub(crate) fn write_block(&self, out: &mut [u8]) {
+        let block = self.player.map(f64::floor);
+        let words = out.as_chunks_mut::<4>().0;
+        words[..16].copy_from_slice(&self.projection.to_cols_array().map(f32::to_le_bytes));
+        words[16..32].copy_from_slice(&self.model_view.to_cols_array().map(f32::to_le_bytes));
+        words[32..35].copy_from_slice(
+            &[self.sun_angle, self.day_time, self.delta_time].map(f32::to_le_bytes),
+        );
+        for (i, coord) in block.into_iter().enumerate() {
+            words[36 + i] = (coord as i32).to_le_bytes();
+            words[40 + i] = ((coord - self.player[i]) as f32).to_le_bytes();
+        }
     }
 }
 
 /// Every `.json` under `assets/<namespace>/polytone/<kind>`, by its implicit id.
-fn files(root: &Path, kind: &str) -> Vec<(String, Json)> {
+fn files(
+    root: &horizon_assets::resource_source::ResourceSource,
+    kind: &str,
+) -> Vec<(String, Json)> {
     let mut out = Vec::new();
-    let namespaces = std::fs::read_dir(root.join("assets"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    for namespace in namespaces {
-        let mut stack = vec![namespace.path().join("polytone").join(kind)];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                let relative = path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned();
-                let Some(id) = horizon_polytone::implicit_id(&relative, kind) else {
-                    continue;
-                };
-                match horizon_world::json_file::read::<Json>(&path) {
-                    Ok(json) => out.push((id, json)),
-                    Err(e) => log::warn!("{relative}: {e}"),
-                }
-            }
+    for relative in root.list("assets/") {
+        let Some(id) = horizon_polytone::implicit_id(&relative, kind) else {
+            continue;
+        };
+        match root
+            .read_to_string(&relative)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Json>(&s).ok())
+        {
+            Some(json) => out.push((id, json)),
+            None => log::warn!("{relative}: invalid post configuration"),
         }
     }
     out
@@ -117,7 +105,10 @@ fn compile(where_: &str, src: &Json) -> Option<Program> {
 
 impl PolytonePost {
     /// The post chains and targets of the packs merged at `root`; `None` without chains.
-    pub fn read(root: &Path, configs: horizon_polytone::pack::Configs) -> Option<Self> {
+    pub fn read(
+        root: &horizon_assets::resource_source::ResourceSource,
+        configs: horizon_polytone::pack::Configs,
+    ) -> Option<Self> {
         let chains: Vec<Chain> = files(root, "post_chains")
             .into_iter()
             .filter_map(|(id, json)| {
@@ -171,7 +162,7 @@ impl PolytonePost {
         let mut effects = Vec::new();
         let mut extras = Extras {
             targets: self.targets.clone(),
-            blocks: Default::default(),
+            ..Extras::default()
         };
         extras
             .blocks
@@ -240,7 +231,11 @@ mod tests {
             "assets/p/polytone/post_targets/history.json",
             r#"{"width": 1, "height": 1}"#,
         );
-        let post = PolytonePost::read(&root, Default::default()).unwrap();
+        let post = PolytonePost::read(
+            &horizon_assets::resource_source::ResourceSource::directory(root.clone()),
+            Default::default(),
+        )
+        .unwrap();
         let mut frame = Frame {
             rain: 0.25,
             ..Frame::default()

@@ -110,14 +110,25 @@ fn middle_of(shell: &mut Shell<Probe>, row: u32, size: (f32, f32)) -> (f32, f32)
 }
 
 fn atlas() -> HudAtlas {
-    HudAtlas::build(std::path::Path::new("/nonexistent/horizon-test-assets")).unwrap()
+    HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+        "/nonexistent/horizon-test-assets".into(),
+    ))
+    .unwrap()
 }
 
 /// What one frame asks of a screen: a draw, then the stick's scroll, an arrow key and the wheel
 /// away from any row, at the size it was drawn at.
 fn frame(shell: &mut Shell<Probe>, s: &mut Settings, atlas: &HudAtlas) -> (f32, f32) {
-    let mut batch = HudBatch::new([1708, 960]);
-    shell.draw(s, &mut batch, atlas, (0.0, 0.0), false, None);
+    let mut batch = HudBatch::scratch([1708, 960]);
+    shell.draw_test_frame(
+        s,
+        &mut batch,
+        atlas,
+        (0.0, 0.0),
+        false,
+        None,
+        &mut |_, _| {},
+    );
     let size = (batch.width, batch.height);
     shell.scroll(s, size, -1.0);
     shell.key(s, K::ArrowDown, None, false, size);
@@ -240,10 +251,10 @@ fn the_strip_says_why_a_greyed_row_cant_be_used() {
     let atlas = atlas();
     let s = Settings::default();
     let mut shell = Shell::<Probe>::default();
-    let mut batch = HudBatch::new([1708, 960]);
+    let mut batch = HudBatch::scratch([1708, 960]);
     let size = (batch.width, batch.height);
     let strip = |batch: &mut HudBatch, shell: &mut Shell<Probe>, at| {
-        shell.draw(&s, batch, &atlas, at, false, None);
+        shell.draw_test_frame(&s, batch, &atlas, at, false, None, &mut |_, _| {});
         crate::widgets::end_frame(crate::widgets::generation() + 1);
         let dock = Columns::of(size.0, size.1).dock;
         let labelled = crate::widgets::last_labelled();
@@ -410,8 +421,16 @@ fn a_drawn_choice_tells_the_pad_its_arrows_step_it() {
     let atlas = atlas();
     let s = Settings::default();
     let mut shell = Shell::<Probe>::default();
-    let mut batch = HudBatch::new([1708, 960]);
-    shell.draw(&s, &mut batch, &atlas, (0.0, 0.0), false, None);
+    let mut batch = HudBatch::scratch([1708, 960]);
+    shell.draw_test_frame(
+        &s,
+        &mut batch,
+        &atlas,
+        (0.0, 0.0),
+        false,
+        None,
+        &mut |_, _| {},
+    );
     crate::widgets::end_frame(u64::MAX);
     let view = shell.view(&s, (batch.width, batch.height));
     let rect_of = |id| {
@@ -607,8 +626,16 @@ const SHORT_WINDOW: [u32; 2] = [854, 480];
 
 /// One frame of `shell` in a window of `window`; the GUI size it was drawn at.
 fn drawn<S: Screen + Default>(shell: &mut Shell<S>, s: &Settings, window: [u32; 2]) -> (f32, f32) {
-    let mut batch = HudBatch::new(window);
-    shell.draw(s, &mut batch, &atlas(), (0.0, 0.0), false, None);
+    let mut batch = HudBatch::scratch(window);
+    shell.draw_test_frame(
+        s,
+        &mut batch,
+        &atlas(),
+        (0.0, 0.0),
+        false,
+        None,
+        &mut |_, _| {},
+    );
     crate::widgets::end_frame(crate::widgets::generation() + 1);
     (batch.width, batch.height)
 }
@@ -812,4 +839,68 @@ fn the_right_button_steps_no_choice_as_vanillas_cycle_button() {
             .is_empty()
     );
     assert!(shell.screen.pressed.is_empty());
+}
+
+#[test]
+fn tab_highlight_slides_snapped_to_gui_pixels_and_settles() {
+    use crate::{
+        hud_kit::motion::Clock,
+        menu_style::{Surfaces, with_surfaces},
+    };
+    use std::time::{Duration, Instant};
+
+    with_surfaces(Surfaces::Flat, || {
+        let s = Settings::default();
+        let mut shell = Shell::<Probe>::default();
+        let view = shell.view(&s, SIZE);
+        let mut list = shell.page_list(&view, None);
+        let tab0 = list.places[0].1;
+        let tab1 = list.places[1].1;
+        let t0 = Instant::now();
+
+        list.lit = Some(0);
+        assert_eq!(shell.update_tab_slide(&list, Clock::new(t0, false)), None);
+
+        list.lit = Some(1);
+        let start = shell
+            .update_tab_slide(&list, Clock::new(t0, false))
+            .expect("slide starts when switching tabs");
+        assert_eq!(start[1], tab0[1]);
+
+        let mid = shell
+            .update_tab_slide(&list, Clock::new(t0 + Duration::from_millis(60), false))
+            .expect("slide in flight");
+        assert_eq!(mid[1], mid[1].round());
+        assert!(mid[1] > tab0[1] && mid[1] < tab1[1]);
+
+        let settled =
+            shell.update_tab_slide(&list, Clock::new(t0 + Duration::from_millis(300), false));
+        assert_eq!(settled, None);
+        assert!(shell.tab_slide.is_none());
+
+        list.lit = Some(0);
+        assert_eq!(shell.update_tab_slide(&list, Clock::new(t0, true)), None);
+
+        // Resizing the window mid-slide clears the stale slide instead of animating to old coordinates.
+        list.lit = Some(0);
+        assert_eq!(shell.update_tab_slide(&list, Clock::new(t0, false)), None);
+        list.lit = Some(1);
+        assert!(
+            shell
+                .update_tab_slide(&list, Clock::new(t0, false))
+                .is_some()
+        );
+        let resized_view = shell.view(&s, (SIZE.0, 260.0));
+        let mut resized_list = shell.page_list(&resized_view, None);
+        resized_list.lit = Some(1);
+        assert_ne!(resized_list.places[1].1[1], tab1[1]);
+        assert_eq!(
+            shell.update_tab_slide(
+                &resized_list,
+                Clock::new(t0 + Duration::from_millis(60), false)
+            ),
+            None
+        );
+        assert!(shell.tab_slide.is_none());
+    });
 }

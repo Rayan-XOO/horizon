@@ -341,6 +341,10 @@ pub fn snow_golem(p: &mut Poses, s: &State) {
 }
 
 // ---- silverfish and endermite ---------------------------------------------
+const SEGMENTS: [&str; 7] = [
+    "segment0", "segment1", "segment2", "segment3", "segment4", "segment5", "segment6",
+];
+
 /// `SilverfishModel.setupAnim`.
 pub fn silverfish(p: &mut Poses, s: &State) {
     let mut ys = [0.0f32; 7];
@@ -350,9 +354,9 @@ pub fn silverfish(p: &mut Poses, s: &State) {
         let phase = s.age * 0.9 + i as f32 * 0.15 * FPI;
         ys[i] = phase.mcos() * FPI * 0.05 * (1 + d) as f32;
         xs[i] = phase.msin() * FPI * 0.2 * d as f32;
-        let name = format!("segment{i}");
-        p.yrot(&name, ys[i]);
-        p.get(&name)[0] = xs[i];
+        let name = SEGMENTS[i];
+        p.yrot(name, ys[i]);
+        p.get(name)[0] = xs[i];
     }
     p.yrot("layer0", ys[2]);
     p.yrot("layer1", ys[4]);
@@ -365,9 +369,9 @@ pub fn endermite(p: &mut Poses, s: &State) {
     for i in 0..4usize {
         let d = (i as i32 - 2).abs();
         let phase = s.age * 0.9 + i as f32 * 0.15 * FPI;
-        let name = format!("segment{i}");
-        p.yrot(&name, phase.mcos() * FPI * 0.01 * (1 + d) as f32);
-        p.get(&name)[0] = phase.msin() * FPI * 0.1 * d as f32;
+        let name = SEGMENTS[i];
+        p.yrot(name, phase.mcos() * FPI * 0.01 * (1 + d) as f32);
+        p.get(name)[0] = phase.msin() * FPI * 0.1 * d as f32;
     }
 }
 
@@ -528,6 +532,21 @@ pub struct Armadillo {
 }
 /// `ArmadilloModel.setupAnim`.
 pub fn armadillo(p: &mut Poses, s: &State, st: &Armadillo, a: &Animations) {
+    let (walk_anim, roll_out_anim, roll_up_anim, peek_anim) = if s.baby {
+        (
+            "BabyArmadilloAnimation.ARMADILLO_BABY_WALK",
+            "BabyArmadilloAnimation.ARMADILLO_BABY_ROLL_OUT",
+            "BabyArmadilloAnimation.ARMADILLO_BABY_ROLL_UP",
+            "BabyArmadilloAnimation.ARMADILLO_BABY_PEEK",
+        )
+    } else {
+        (
+            "ArmadilloAnimation.ARMADILLO_WALK",
+            "ArmadilloAnimation.ARMADILLO_ROLL_OUT",
+            "ArmadilloAnimation.ARMADILLO_ROLL_UP",
+            "ArmadilloAnimation.ARMADILLO_PEEK",
+        )
+    };
     if st.hiding_in_shell {
         p.skip_draw("body");
         p.visible("left_hind_leg", false);
@@ -537,21 +556,11 @@ pub fn armadillo(p: &mut Poses, s: &State, st: &Armadillo, a: &Animations) {
         p.visible("cube", false);
         p.xrot("head", s.x_rot.clamp(-22.5, 25.0) * rad(PI / 180.0));
         p.yrot("head", s.y_rot.clamp(-32.5, 32.5) * rad(PI / 180.0));
-        let prefix = if s.baby {
-            "BabyArmadilloAnimation.ARMADILLO_BABY_"
-        } else {
-            "ArmadilloAnimation.ARMADILLO_"
-        };
-        walk(a, &format!("{prefix}WALK"), s, 16.5, 2.5, p);
+        walk(a, walk_anim, s, 16.5, 2.5, p);
     }
-    let prefix = if s.baby {
-        "BabyArmadilloAnimation.ARMADILLO_BABY_"
-    } else {
-        "ArmadilloAnimation.ARMADILLO_"
-    };
-    run(a, &format!("{prefix}ROLL_OUT"), &st.roll_out, s, p);
-    run(a, &format!("{prefix}ROLL_UP"), &st.roll_up, s, p);
-    run(a, &format!("{prefix}PEEK"), &st.peek, s, p);
+    run(a, roll_out_anim, &st.roll_out, s, p);
+    run(a, roll_up_anim, &st.roll_up, s, p);
+    run(a, peek_anim, &st.peek, s, p);
 }
 
 // ---- axolotl --------------------------------------------------------------
@@ -802,13 +811,16 @@ pub fn rabbit(
         p.yrot("head", s.y_rot * rad(PI / 180.0));
         p.xrot("head", s.x_rot * rad(PI / 180.0));
     }
-    let prefix = if s.baby {
-        "BabyRabbitAnimation."
+    let (hop_anim, tilt_anim) = if s.baby {
+        (
+            "BabyRabbitAnimation.HOP",
+            "BabyRabbitAnimation.IDLE_HEAD_TILT",
+        )
     } else {
-        "RabbitAnimation."
+        ("RabbitAnimation.HOP", "RabbitAnimation.IDLE_HEAD_TILT")
     };
-    run(a, &format!("{prefix}HOP"), hop, s, p);
-    run(a, &format!("{prefix}IDLE_HEAD_TILT"), tilt, s, p);
+    run(a, hop_anim, hop, s, p);
+    run(a, tilt_anim, tilt, s, p);
 }
 
 // ---- fox ------------------------------------------------------------------
@@ -1005,7 +1017,7 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses, a: &Animations) -> bool {
                     .map_or(0.0, |b| b.roll_o + (b.roll - b.roll_o) * s.partial),
             },
         ),
-        Species::Bat => bat(p, s, m.extra.flag, &st[0], &st[1], a),
+        Species::Bat => bat(p, s, super::bat::resting(m), &st[0], &st[1], a),
         Species::Armadillo => armadillo(
             p,
             s,

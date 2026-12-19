@@ -25,15 +25,16 @@ fn zip_file(path: &Path, files: &[(&str, &[u8])]) {
 const META: &[u8] = "{\"pack\":{\"pack_format\":69,\"description\":[\"\",{\"text\":\"Smooth \u{a7}aglass\"},\"\\nand more\"]}}"
     .as_bytes();
 
-const SHADER_META: &str = "schema = 1\nid = \"warm\"\nname = \"Warm Light\"\nversion = \"1.0\"\napi = \"0.1\"\n[[post]]\nfile = \"post.wgsl\"\n";
+const SHADER_META: &str = "schema = 1\nid = \"warm\"\nname = \"Warm Light\"\nversion = \"1.0\"\napi = \"0.2\"\n[[post]]\nfile = \"post.wgsl\"\n";
 
 /// A game folder with three resource packs (one on), and shader packs of both kinds.
 fn home(name: &str) -> PathBuf {
     let home = scratch(name);
     let rp = home.join("resourcepacks");
+    let picture = crate::test_support::png(64, 64);
     zip_file(
         &rp.join("Glass.zip"),
-        &[("pack.mcmeta", META), ("pack.png", b"png")],
+        &[("pack.mcmeta", META), ("pack.png", &picture)],
     );
     zip_file(&rp.join("Broken.zip"), &[("readme.txt", b"no meta")]);
     fs::create_dir_all(rp.join("Folder Pack")).unwrap();
@@ -61,6 +62,95 @@ fn home(name: &str) -> PathBuf {
     home
 }
 
+/// A toggle rewrites the whole settings file beside it and renames it into
+/// place: the other lines stay, and no temporary file is left behind.
+#[test]
+fn a_toggle_rewrites_options_without_leaving_a_temp_file() {
+    let home = home("atomic-toggle");
+    let glass = find(&home, Kind::Resource, "Glass.zip").unwrap();
+    set_enabled(&home, &glass, true).unwrap();
+    let text = fs::read_to_string(home.join("options.txt")).unwrap();
+    assert!(text.contains("lang:fr_ch\n"), "other lines stay: {text}");
+    assert!(text.contains("file/Glass.zip"), "{text}");
+    let names: Vec<String> = fs::read_dir(&home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.contains(".tmp")),
+        "no temp file left: {names:?}"
+    );
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A settings file that is a link to shared settings stays a link, and the
+/// shared file is the one rewritten.
+#[cfg(unix)]
+#[test]
+fn a_linked_options_file_stays_linked_and_updates_its_target() {
+    let home = home("linked-options");
+    let shared = home.join("shared/options.txt");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(
+        &shared,
+        "version:4786\nresourcePacks:[\"vanilla\"]\nlang:fr_ch\n",
+    )
+    .unwrap();
+    let link = home.join("options.txt");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+    let glass = find(&home, Kind::Resource, "Glass.zip").unwrap();
+    set_enabled(&home, &glass, true).unwrap();
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link itself is kept"
+    );
+    let text = fs::read_to_string(&shared).unwrap();
+    assert!(
+        text.contains("file/Glass.zip"),
+        "the target changed: {text}"
+    );
+    assert!(text.contains("lang:fr_ch"), "other lines stay: {text}");
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A link chain past the resolution limit is refused, not renamed over: the
+/// shared target and every link in the chain stay as they were.
+#[cfg(unix)]
+#[test]
+fn a_link_chain_past_the_limit_is_refused() {
+    let home = home("linked-options-long-chain");
+    let shared = home.join("shared/options.txt");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(&shared, "resourcePacks:[\"vanilla\"]\n").unwrap();
+    let mut previous = shared.clone();
+    for n in 0..17 {
+        let link = home.join(format!("link{n}"));
+        std::os::unix::fs::symlink(&previous, &link).unwrap();
+        previous = link;
+    }
+    let options = home.join(OPTIONS);
+    fs::remove_file(&options).unwrap();
+    std::os::unix::fs::symlink(&previous, &options).unwrap();
+    assert!(set_line(&options, "resourcePacks", "[]").is_err());
+    assert_eq!(
+        fs::read_to_string(&shared).unwrap(),
+        "resourcePacks:[\"vanilla\"]\n",
+        "the shared target is untouched"
+    );
+    assert!(
+        fs::symlink_metadata(&options)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link itself is kept"
+    );
+    fs::remove_dir_all(&home).unwrap();
+}
+
 #[test]
 fn lists_what_the_game_reads_and_which_are_on() {
     let home = home("list");
@@ -77,11 +167,56 @@ fn lists_what_the_game_reads_and_which_are_on() {
     );
     let glass = &rp[1];
     assert_eq!(glass.description, "Smooth glass and more");
-    assert_eq!(glass.icon.as_deref(), Some(&b"png"[..]));
+    let icon = glass.icon.as_deref().unwrap();
+    assert_eq!(crate::test_support::dimensions(icon), (64, 64));
     let sp = list(&home, Kind::Shader);
     let names: Vec<&str> = sp.iter().map(|p| p.title.as_str()).collect();
     assert_eq!(names, ["Classic.zip", "Warm Light"]);
     assert!(list(&home.join("none"), Kind::Shader).is_empty());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// Title order is by whole-string lowercase, as before final-sigma handling: `ΟΣ` lowers to
+/// `ος` (a prefix of `Οςα`'s `οςα`), so it sorts first; lowercasing character by character
+/// would give `οσ` and flip them.
+#[test]
+fn title_order_keeps_whole_string_lowercase_for_final_sigma() {
+    let home = scratch("final-sigma");
+    let rp = home.join("resourcepacks");
+    for name in ["ΟΣ", "Οςα"] {
+        let pack = rp.join(name);
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(
+            pack.join("pack.mcmeta"),
+            br#"{"pack":{"description":"Mine"}}"#,
+        )
+        .unwrap();
+    }
+    let packs = list(&home, Kind::Resource);
+    let files: Vec<&str> = packs.iter().map(|p| p.file.as_str()).collect();
+    assert_eq!(files, ["ΟΣ", "Οςα"]);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// A pack's picture reaches the list made small, and one wider than any GPU's texture limit
+/// (20000 × 1, under a kilobyte) not at all: GPUI's atlas added a max-size texture for it on
+/// every frame.
+#[test]
+fn a_pack_picture_reaches_the_list_small_or_not_at_all() {
+    let home = scratch("pictures");
+    let rp = home.join("resourcepacks");
+    for (name, picture) in [("x", (20000, 1)), ("y", (1024, 1024))] {
+        let pack = rp.join(name);
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(pack.join("pack.mcmeta"), META).unwrap();
+        let (w, h) = picture;
+        fs::write(pack.join("pack.png"), crate::test_support::png(w, h)).unwrap();
+    }
+    let packs = list(&home, Kind::Resource);
+    assert_eq!(packs[0].file, "x");
+    assert_eq!(packs[0].icon, None);
+    let icon = packs[1].icon.as_deref().unwrap();
+    assert_eq!(crate::test_support::dimensions(icon), (128, 128));
     fs::remove_dir_all(&home).unwrap();
 }
 
@@ -150,7 +285,14 @@ fn a_dropped_file_goes_to_its_folder_under_a_free_name() {
     let drops = scratch("drops");
     zip_file(&drops.join("Zed.zip"), &[("pack.mcmeta", META)]);
     zip_file(&drops.join("Shiny.zip"), &[("shaders/composite.fsh", b"")]);
-    fs::write(drops.join("glow.hshader"), b"PK").unwrap();
+    zip_file(
+        &drops.join("glow.hshader"),
+        &[
+            (SHADER_MANIFEST, SHADER_META.as_bytes()),
+            ("post.wgsl", b""),
+        ],
+    );
+    fs::write(drops.join("broken.hshader"), b"PK").unwrap();
     zip_file(&drops.join("random.zip"), &[("a.txt", b"")]);
     fs::write(drops.join("picture.png"), b"").unwrap();
 
@@ -165,6 +307,7 @@ fn a_dropped_file_goes_to_its_folder_under_a_free_name() {
     );
     assert!(home.join("shaderpacks/Shiny.zip").is_file());
     assert_eq!(kind_of(&drops.join("glow.hshader")).unwrap(), Kind::Shader);
+    assert!(add(&home, &drops.join("broken.hshader")).is_err());
     assert!(add(&home, &drops.join("random.zip")).is_err());
     assert!(add(&home, &drops.join("picture.png")).is_err());
     fs::remove_dir_all(&home).unwrap();
@@ -282,6 +425,23 @@ fn invalid_native_manifest_does_not_hide_a_valid_duplicate() {
             "pickedShaderPack"
         ),
         Some("a.hshader".into())
+    );
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn an_options_file_over_the_cap_is_neither_read_nor_rewritten() {
+    let home = scratch("huge-options");
+    let options = home.join(OPTIONS);
+    fs::File::create(&options)
+        .unwrap()
+        .set_len(crate::instances::MAX_TEXT_FILE + 1)
+        .unwrap();
+    assert_eq!(read_text(&options), "");
+    assert!(set_line(&options, "resourcePacks", "[]").is_err());
+    assert_eq!(
+        fs::metadata(&options).unwrap().len(),
+        crate::instances::MAX_TEXT_FILE + 1
     );
     fs::remove_dir_all(home).unwrap();
 }

@@ -55,6 +55,7 @@ fn pack() -> Post {
 
 #[test]
 fn snorm_buffers_clamp_and_quantise() {
+    let _gpu = crate::gfx::test_gpu::lock();
     let Some(gpu) = Fixture::new() else { return };
     // The fixture's device asks for no features; SNORM targets need these.
     let wanted = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
@@ -69,15 +70,19 @@ fn snorm_buffers_clamp_and_quantise() {
             .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
     });
     if !gpu.adapter.features().contains(wanted) || !renders {
-        eprintln!("SNORM test skipped: this adapter doesn't render to SNORM formats");
+        crate::gfx::test_gpu::skip_or_fail("this adapter doesn't render to SNORM formats");
         return;
     }
-    let (device, queue) = pollster::block_on(gpu.adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: wanted,
-        required_limits: gpu.adapter.limits(),
-        ..Default::default()
-    }))
-    .expect("GPU device with SNORM formats");
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(
+        &gpu.adapter,
+        &wgpu::DeviceDescriptor {
+            required_features: wanted,
+            required_limits: gpu.adapter.limits(),
+            ..Default::default()
+        },
+    ) else {
+        return;
+    };
     let gpu = Fixture {
         adapter: gpu.adapter,
         device,

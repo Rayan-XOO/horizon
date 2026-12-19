@@ -1,0 +1,2 @@
+# The block animate tick hook test boots a client Game with prepared resources.
+horizon-client game::native_hooks::block_animate_tick::tests::block_animate_picks_reach_a_listening_mod_in_order lib daily resources

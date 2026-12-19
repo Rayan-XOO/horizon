@@ -41,6 +41,11 @@ impl Copies {
     pub(super) fn section(&mut self, key: SectionKey, mesh: &SectionMesh) {
         self.sections.insert(key, copy(mesh));
     }
+    /// The copy of section `key`'s mesh as it was handed over.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn held(&self, key: SectionKey) -> Option<&SectionMesh> {
+        self.sections.get(&key)
+    }
     /// Columns unloaded (`Renderer::remove_columns`).
     pub(super) fn remove_columns(&mut self, columns: &[(i32, i32)]) {
         if columns.is_empty() {
@@ -69,8 +74,11 @@ fn copy(mesh: &SectionMesh) -> SectionMesh {
         translucent: mesh.translucent.clone(),
         translucent_sources: mesh.translucent_sources.clone(),
         packed: mesh.packed.clone(),
+        meshlets: mesh.meshlets.clone(),
         packed_far: mesh.packed_far,
         solid_tints: Vec::new(),
+        solid_looks: mesh.solid_looks.clone(),
+        translucent_looks: mesh.translucent_looks.clone(),
         visibility: mesh.visibility,
         block_entities: mesh.block_entities.clone(),
         lights: mesh.lights.clone(),
@@ -192,6 +200,8 @@ pub struct FrameInputs {
     pub bob: [f32; 16],
     pub spin: [f32; 16],
     pub sky: Sky,
+    #[serde(default)]
+    pub celestial_visibility: super::CelestialVisibility,
     pub distance: f32,
     pub detail_distance: f32,
     pub depth_far: f32,
@@ -396,7 +406,7 @@ impl Renderer {
                 fullbright: self.fullbright,
                 improved_transparency: self.improved_transparency,
                 animated_textures: self.animated_textures,
-                shader_pack: self.pack_post.is_some() || self.native.is_some(),
+                shader_pack: self.pack_post.is_some() || self.executor.is_some(),
             },
             frame: FrameInputs {
                 camera: frame.camera.to_array(),
@@ -409,6 +419,7 @@ impl Renderer {
                 bob: frame.bob.to_cols_array(),
                 spin: frame.spin.to_cols_array(),
                 sky: frame.sky,
+                celestial_visibility: frame.celestial_visibility,
                 distance: frame.distance,
                 detail_distance: frame.detail_distance,
                 depth_far: frame.depth_far,
@@ -503,15 +514,19 @@ impl Scene {
             bob: Mat4::from_cols_array(&f.bob),
             spin: Mat4::from_cols_array(&f.spin),
             sky: f.sky,
+            celestial_visibility: f.celestial_visibility,
             shadow_scene_revision: (0, 0),
             shadow_cache: false,
             distance: f.distance,
             detail_distance: f.detail_distance,
+            // A capture replays the frame flat: its inputs keep no warp.
+            world_warp: None,
             depth_far: f.depth_far,
             underwater: f.underwater,
             water_plane: f.water_plane,
             cave_culling: f.cave_culling,
             title: false,
+            gui_only: false,
             sky_blocked: f.sky_blocked,
             skybox: f.skybox,
             end_sky: f.end_sky,
@@ -524,7 +539,7 @@ impl Scene {
             outline: Vec::new(),
             outline_after_terrain: false,
             outline_high_contrast: false,
-            pvp: Default::default(),
+            look: Default::default(),
             debug_lines: &[],
             debug_lines_on_top: &[],
             debug_crosshair: &[],
@@ -548,6 +563,7 @@ impl Scene {
                 texture: &c.texture,
                 uv: c.uv,
                 camera: DVec3::from_array(c.camera),
+                height: f.sky.cloud_height,
                 time: c.time,
                 partial_tick: c.partial_tick,
                 range: c.range,

@@ -11,8 +11,10 @@ also execute piston extension/retraction events and compare the changed blocks.
 Repeated pulses also drive a torch's burnout: a redstone torch extinguished
 eight times within 60 game ticks emits level event 1502 and stays dark for 160
 ticks, while a slower pulse train (more than 60 ticks for eight), one faster
-than the 2-tick delay, or only seven extinguishings does not. `--no-burnout` leaves that family out and
-reproduces the corpus before it, byte for byte.
+than the 2-tick delay, or only seven extinguishings does not. `--no-burnout` leaves that family out.
+
+Shulker boxes are checked after the opening event at zero lid progress, then
+with a partly and fully raised lid.
 """
 import random
 try:
@@ -116,8 +118,28 @@ def torch_cases(facts):
     yield case(8, 2, standing=True)
 
 
+def tripwire_cases(facts):
+    """`TripWireBlock.tick` -> `checkPressed` on a powered wire with one
+    entity box: the not-attached shape's bounds start at the block's y, so a
+    box topping out in the bottom 1/16 strip keeps it powered, where an
+    attached wire (bounds from 1/16 to 2.5/16) releases; boxes entirely below
+    or above either shape release both. The wire starts powered so its tick
+    runs the check on both sides."""
+    def state(name, **props):
+        return next(i for i in facts.by_block['minecraft:' + name]
+                    if all(facts.states[i][4]['properties'].get(k) == str(v) for k, v in props.items()))
+    y = 64
+    for attached, lo, hi in [
+            (False, y - 8 / 16, y + 0.5 / 16), (False, y - 16 / 16, y - 4 / 16), (False, y + 9 / 16, y + 16 / 16),
+            (True, y - 8 / 16, y + 0.5 / 16), (True, y - 8 / 16, y + 1.5 / 16), (True, y + 3 / 16, y + 16 / 16)]:
+        wire = state('tripwire', powered='true', attached='true' if attached else 'false')
+        yield dict(seed=1, mode='tick', pos=[0, y, 0], cells=[[0, y, 0, wire]],
+                   entity_box=[0.25, lo, 0.25, 0.75, hi, 0.75])
+
+
 def cases(facts, count, seed, only, burnout=True):
     yield from border_cases(facts)
+    yield from tripwire_cases(facts)
     if burnout:
         yield from torch_cases(facts)
     rng = random.Random(seed)
@@ -136,12 +158,15 @@ def cases(facts, count, seed, only, burnout=True):
         ]}
         case.pop('raining', None)
         yield case
+    for progress in (0.0, 0.1, 1.0):
+        yield dict(seed=1, mode='shulker_conductor', pos=[0, 64, 0], lid_progress=progress,
+                   cells=[[0, 64, 0, facts.defaults['minecraft:shulker_box']]])
 
 
 def main():
     parser = h.argument_parser(__doc__)
     parser.add_argument('--no-burnout', action='store_true',
-                        help='leave out the repeated-pulse torch burnout family, as the corpus was before it')
+                        help='leave out the repeated-pulse torch burnout cases')
     args = parser.parse_args()
     args.count = min(args.count, 4000) if args.count == 40000 else args.count
     facts = h.load_facts()

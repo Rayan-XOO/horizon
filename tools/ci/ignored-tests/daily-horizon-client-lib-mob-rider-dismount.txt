@@ -1,0 +1,3 @@
+# Mob riders get off by the vehicle's own rule: a strider's lava-avoiding search and a horse's sides, with the prepared 26.3 data.
+horizon-client-lib mobs::riders::tests::a_mob_gets_off_a_strider_clear_of_the_lava lib daily resources
+horizon-client-lib mobs::riders::tests::a_mob_gets_off_a_horse_at_its_side_standing lib daily resources

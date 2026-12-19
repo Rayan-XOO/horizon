@@ -1,0 +1,2 @@
+# A campfire result its level does not enable stays cooking, using prepared vanilla resources.
+horizon-client game::campfire::campfire_tests::a_result_its_level_does_not_enable_stays_cooking lib daily resources
