@@ -88,7 +88,7 @@ fn android_main(app: AndroidApp) {
     let _ = game::ANDROID_APP.set(app.clone());
     // A panic here is already in the crash report (crash::install). Catch it so the activity is
     // still finished below: a NativeActivity whose loop died shows a dead window otherwise.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(game::run_with)) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(horizon_client::entry::run_android)) {
         Ok(Err(error)) => {
             log::error!("Horizon: {error}");
             crash::report_error(&home, "client", &*error);
