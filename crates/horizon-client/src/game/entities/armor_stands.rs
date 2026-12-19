@@ -428,6 +428,12 @@ impl Game<'_> {
         m: &Mob,
     ) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
         let e = &m.extra;
+        if horizon_items::equipment::ARMOR
+            .iter()
+            .all(|&slot| e.slot_stack(slot).is_none())
+        {
+            return Vec::new();
+        }
         self.armor_layers(
             horizon_items::equipment::ARMOR
                 .map(|slot| e.slot_stack(slot).map(|stack| (&*stack.item, Some(stack)))),
