@@ -11137,7 +11137,13 @@ impl Game<'_> {
                     horizon_hooks::engine::published(self.is_published());
                     self.report_activity();
                     let steps = self.clock.advance(elapsed);
-                    for _ in 0..steps {
+                    for step in 0..steps {
+                        // On a multi-tick catch-up after a frame hitch, poll incoming
+                        // server packets between ticks so teleports/setbacks and pings
+                        // are applied before simulating the next movement tick.
+                        if step > 0 && self.remote.is_some() && self.title.is_none() {
+                            let _ = self.poll_remote();
+                        }
                         let started = Instant::now();
                         // Minecraft.runTick: the friends presence handler ticks before
                         // the world's own ticks.
@@ -11657,7 +11663,7 @@ impl<'a> Game<'a> {
             saving_indicator: Default::default(),
             autosaving: false,
             // `computeNextAutosaveInterval` at the clock's 20 ticks a second.
-            ticks_until_autosave: 6000,
+            ticks_until_autosave: if cfg!(target_os = "android") { 1200 } else { 6000 },
             applied_modifiers: Vec::new(),
             experience: Experience::default(),
             orbs: Default::default(),

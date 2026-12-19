@@ -6367,7 +6367,7 @@ impl Game<'_> {
         // (`KeyboardInput.tick`: 8 directions, full speed). The server only hears those keys
         // (`ServerboundPlayerInputPacket`), and an anticheat that predicts from them pulls back
         // a player moving at the stick's own angle and speed.
-        if self.integrated.is_none() && self.server_address().is_some() {
+        if self.integrated.is_none() {
             keys.analog = None;
         }
         let [mut strafe, mut forward] = keys.direction();

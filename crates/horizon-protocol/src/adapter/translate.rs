@@ -497,11 +497,34 @@ pub fn serverbound(
             };
             renumbered(id, body)
         }
-        // 26.3 also states where the client was teleported to; 26.2 only the teleport's id.
+        // 26.3 folded the post-teleport MovePlayerPosRot confirmation into
+        // AcceptTeleportation. Vanilla 1.20.x-26.2 servers (and anticheats like
+        // Grim/NCP/Vulcan) expect AcceptTeleportation(id) immediately followed
+        // by MovePlayerPosRot(x, y, z, yaw, pitch, 0).
         (State::Play, sb::ACCEPT_TELEPORTATION) => {
             let mut r = Reader::new(payload);
+            let teleport_id = r.varint()?;
+            let x = r.f64()?;
+            let y = r.f64()?;
+            let z = r.f64()?;
+            let yaw = r.f32()?;
+            let pitch = r.f32()?;
+            if let Some(pos_rot_id) = session
+                .version
+                .serverbound_id(State::Play, sb::MOVE_PLAYER_POS_ROT)
+            {
+                let mut pos_rot = Writer::new();
+                pos_rot.varint(pos_rot_id);
+                pos_rot.f64(x);
+                pos_rot.f64(y);
+                pos_rot.f64(z);
+                pos_rot.f32(yaw);
+                pos_rot.f32(pitch);
+                pos_rot.u8(0);
+                session.outgoing.lock().unwrap().push(pos_rot.data);
+            }
             let mut w = Writer::new();
-            w.varint(r.varint()?);
+            w.varint(teleport_id);
             renumbered(id, w.data)
         }
         // 26.3 inserted CHANGE_DESTROY_DIRECTION at 1; 26.2 has no such action.
@@ -2885,6 +2908,60 @@ mod tests {
         assert_eq!(action(1), None); // change_destroy_direction, new in 26.3
         assert_eq!(action(3), Some(2)); // stop destroying: 3 in 26.3, 2 in 26.2
         assert_eq!(action(8), None); // stab, new in 26.3
+    }
+
+    #[test]
+    fn accept_teleportation_emits_pos_rot_for_pre_26_3_servers() {
+        for version in [ServerVersion::V1_21_1, ServerVersion::V1_21_11, ServerVersion::V26_2] {
+            let session = Session::new(version);
+            let mut w = Writer::new();
+            w.varint(42);
+            w.f64(12.5);
+            w.f64(64.0);
+            w.f64(-3.25);
+            w.f32(90.0);
+            w.f32(-15.0);
+            let (mapped_id, accept_payload) = serverbound(
+                &session,
+                State::Play,
+                packet_ids::play::serverbound::ACCEPT_TELEPORTATION,
+                &w.data,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                mapped_id,
+                version
+                    .serverbound_id(
+                        State::Play,
+                        packet_ids::play::serverbound::ACCEPT_TELEPORTATION
+                    )
+                    .unwrap()
+            );
+            let mut ar = Reader::new(&accept_payload);
+            assert_eq!(ar.varint().unwrap(), 42);
+            assert_eq!(ar.remaining(), 0);
+
+            let extra = session.take_outgoing();
+            assert_eq!(extra.len(), 1);
+            let mut pr = Reader::new(&extra[0]);
+            assert_eq!(
+                pr.varint().unwrap(),
+                version
+                    .serverbound_id(
+                        State::Play,
+                        packet_ids::play::serverbound::MOVE_PLAYER_POS_ROT
+                    )
+                    .unwrap()
+            );
+            assert_eq!(pr.f64().unwrap(), 12.5);
+            assert_eq!(pr.f64().unwrap(), 64.0);
+            assert_eq!(pr.f64().unwrap(), -3.25);
+            assert_eq!(pr.f32().unwrap(), 90.0);
+            assert_eq!(pr.f32().unwrap(), -15.0);
+            assert_eq!(pr.u8().unwrap(), 0);
+            assert_eq!(pr.remaining(), 0);
+        }
     }
 }
 
