@@ -244,6 +244,9 @@ impl Game<'_> {
     /// (`extra.head` .. `extra.feet`).
     pub(super) fn worn_armor_layers(&self, m: &Mob) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
         let e = &m.extra;
+        if e.head.is_none() && e.chest.is_none() && e.legs.is_none() && e.feet.is_none() {
+            return Vec::new();
+        }
         self.armor_layers(
             [
                 (e.head.as_deref(), e.armor[0].as_ref()),

@@ -169,10 +169,11 @@ impl Game<'_> {
         Some(t)
     }
     /// The other players' models and names: the players a server sends.
-    fn other_players(&self) -> Vec<(&Mob, String)> {
-        let mut out = Vec::new();
+    fn other_players(&self) -> Vec<(&Mob, &str)> {
+        let names = self.remote_player_name_refs();
+        let mut out = Vec::with_capacity(names.len());
         let indices = first_mob_indices(&self.mobs);
-        for (id, name) in self.remote_player_names() {
+        for (id, name) in names {
             if let Some(&index) = indices.get(&id) {
                 out.push((&self.mobs[index], name));
             }
@@ -254,9 +255,9 @@ impl Game<'_> {
             }
             // A mannequin with no name still shows its description.
             let name = match &m.custom_name {
-                Some(name) => name.clone(),
+                Some(name) => std::borrow::Cow::Borrowed(name.as_str()),
                 None if hooks || m.species() == horizon_client::mobs::Species::Mannequin => {
-                    String::new()
+                    std::borrow::Cow::Borrowed("")
                 }
                 None => return None,
             };
@@ -270,7 +271,11 @@ impl Game<'_> {
         let own = self.own_name_tag().map(|(m, _)| m.id);
         let players = players
             .into_iter()
-            .chain(self.own_name_tag())
+            .map(|(m, name)| (m, std::borrow::Cow::Borrowed(name)))
+            .chain(
+                self.own_name_tag()
+                    .map(|(m, name)| (m, std::borrow::Cow::Owned(name))),
+            )
             .map(|(m, name)| (m, name, true));
         // Who is riding whom: asked once per tag below, and rescanning every entity
         // for each tag made this quadratic in the number of loaded entities.
@@ -316,7 +321,7 @@ impl Game<'_> {
             };
             // A player's scores and team go by name, a mob's by UUID.
             let holder = if player {
-                Some(name.clone())
+                Some(name.as_ref().to_owned())
             } else {
                 self.persist.uuids.get(&m.id).map(|u| uuid_text(*u))
             };
@@ -392,11 +397,11 @@ impl Game<'_> {
             }
             // getDisplayName: the name in the team's prefix, suffix and colour.
             let member = if player {
-                Text::literal(&name)
+                Text::literal(&*name)
             } else {
                 m.custom_name_text
                     .clone()
-                    .unwrap_or_else(|| Text::literal(&name))
+                    .unwrap_or_else(|| Text::literal(&*name))
             };
             // StringDecomposer.iterateFormatted: `§` codes a server leaves
             // inside the team prefix or the name itself apply at draw time.
@@ -620,6 +625,7 @@ impl Game<'_> {
         // max((0.25 + 0.75) / 2, 0.5), as ARGB.color (the floor of 255 times it).
         const FADED: u32 = 0x7F;
         let mut patches = Vec::new();
+        let mut batch = HudBatch::new([1, 1]);
         let mut layouts = std::mem::take(&mut self.name_tag_layouts);
         layouts.begin_frame(&self.gui.atlas);
         for tag in self.collect_name_tags(
@@ -634,7 +640,7 @@ impl Game<'_> {
             if tag.discrete {
                 self.mark_translucent_entity(out.len(), "minecraft:name_tag");
                 let light = vertex_light(tag.light);
-                patches.extend(self.styled_name_tag_quads(
+                self.styled_name_tag_quads_into(
                     o,
                     &tag.lines,
                     FADED,
@@ -645,14 +651,16 @@ impl Game<'_> {
                     out,
                     tag.marks,
                     Some(&mut layouts),
-                ));
+                    &mut batch,
+                    &mut patches,
+                );
                 continue;
             }
             // LightCoordsUtil.lightCoordsWithEmission(lightCoords, 2).
             let lit = (tag.light >> 4).max(2) << 4 | (tag.light & 15).max(2);
             self.mark_entity(out.len(), "minecraft:name_tag");
             let light = vertex_light(lit);
-            patches.extend(self.styled_name_tag_quads(
+            self.styled_name_tag_quads_into(
                 o,
                 &tag.lines,
                 0xFF,
@@ -663,9 +671,11 @@ impl Game<'_> {
                 out,
                 tag.marks,
                 Some(&mut layouts),
-            ));
+                &mut batch,
+                &mut patches,
+            );
             // RenderPipelines.TEXT_SEE_THROUGH: no depth test, no lightmap.
-            patches.extend(self.styled_name_tag_quads(
+            self.styled_name_tag_quads_into(
                 o,
                 &tag.lines,
                 FADED,
@@ -676,7 +686,9 @@ impl Game<'_> {
                 see_through,
                 tag.marks,
                 Some(&mut layouts),
-            ));
+                &mut batch,
+                &mut patches,
+            );
         }
         layouts.end_frame();
         self.name_tag_layouts = layouts;
@@ -727,8 +739,43 @@ impl Game<'_> {
         unit: f32,
         out: &mut Vec<Vertex>,
         marks: Marks,
-        mut layouts: Option<&mut NameTagLayouts>,
+        layouts: Option<&mut NameTagLayouts>,
     ) -> Vec<horizon_client::font::Patch> {
+        let mut batch = HudBatch::new([1, 1]);
+        let mut patches = Vec::new();
+        self.styled_name_tag_quads_into(
+            o,
+            lines,
+            text_alpha,
+            background,
+            text_layer,
+            light,
+            unit,
+            out,
+            marks,
+            layouts,
+            &mut batch,
+            &mut patches,
+        );
+        patches
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn styled_name_tag_quads_into(
+        &self,
+        o: glam::DVec3,
+        lines: &[(Text, f64)],
+        text_alpha: u32,
+        background: bool,
+        text_layer: u32,
+        light: u32,
+        unit: f32,
+        out: &mut Vec<Vertex>,
+        marks: Marks,
+        mut layouts: Option<&mut NameTagLayouts>,
+        batch: &mut HudBatch,
+        patches: &mut Vec<horizon_client::font::Patch>,
+    ) {
         // Options.getBackgroundOpacity(0.25) black, as ARGB.color.
         const BACKGROUND: u32 = 0x3F00_0000;
         // The camera's facing (Camera.rotation()), turned round in third-person
@@ -745,7 +792,7 @@ impl Game<'_> {
         let right = forward.cross(glam::DVec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         let away = forward.as_vec3() * 0.002;
-        let mut batch = HudBatch::new([1, 1]);
+        batch.patches.clear();
         let last = lines.len().saturating_sub(1);
         for (n, (text, lift)) in lines.iter().enumerate() {
             let o = (o + glam::DVec3::new(0.0, *lift, 0.0)).as_vec3();
@@ -762,7 +809,7 @@ impl Game<'_> {
             // glyph's own box (accented.png's are 12 pixels tall).
             let behind = match layouts.as_deref_mut() {
                 Some(layouts) => layouts.name_tag(
-                    &mut batch,
+                    batch,
                     &self.gui.atlas,
                     text,
                     y0,
@@ -830,7 +877,7 @@ impl Game<'_> {
             }
         }
         // Glyphs rasterized on first use (Unifont's) upload with the frame.
-        batch.patches
+        patches.append(&mut batch.patches);
     }
 }
 
@@ -906,7 +953,7 @@ fn collect_vehicle_ids(
 /// other on every server that names its players this way. The set is small --
 /// the players in view -- and `other_players` has already allocated a name
 /// string for each, so skipping it saved very little.
-fn named_by_player_list(players: &[(&Mob, String)]) -> std::collections::HashSet<u32> {
+fn named_by_player_list<S>(players: &[(&Mob, S)]) -> std::collections::HashSet<u32> {
     players.iter().map(|(player, _)| player.id).collect()
 }
 /// `EntityAttachment.NAME_TAG`: `(0, bbHeight, 0)` of the box of the entity's

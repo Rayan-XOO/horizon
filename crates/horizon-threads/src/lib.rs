@@ -282,13 +282,14 @@ pub fn favour_current() -> bool {
         return false;
     }
     #[cfg(target_os = "android")]
-    if !android_room_for_all() {
-        // Two big cores (Helio G85/G88/G99, Snapdragon 6xx/7xx, Exynos 850...): the render,
-        // server, network and chunk threads all pinned to them fought over two cores while six
-        // little ones idled, and a frame waited behind world generation (40 fps falling to 15
-        // once chunks started to load). Only the render thread keeps the big cores there.
+    {
+        // Only the render thread (`favour_render_thread`) is pinned to the fast cores on Android.
+        // Pinning server, network and chunk-decoder threads to the fast cluster too caused them
+        // to preempt the render thread during chunk bursts and thermally throttle the big/prime
+        // cluster on flagships (SD 8 Gen 2/3) while the little cores sat idle.
         return false;
     }
+    #[cfg(not(target_os = "android"))]
     favour()
 }
 
@@ -298,13 +299,6 @@ pub fn favour_render_thread() -> bool {
         return false;
     }
     favour()
-}
-
-/// Enough fast cores that every favoured thread (render, server, network, chunk decoders) can
-/// stay on them without queueing behind each other.
-#[cfg(target_os = "android")]
-fn android_room_for_all() -> bool {
-    fast_cpus().is_some_and(|fast| fast.len() >= 4)
 }
 
 /// How many of the cores are the fast kind, `None` where they are all one kind (for the log).
