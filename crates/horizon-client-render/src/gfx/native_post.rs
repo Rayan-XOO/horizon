@@ -1619,6 +1619,14 @@ pub fn frame_inputs(
         luminance_gap: [0; 2],
         luminance: Primaries::Bt709.luminance(),
         padding: 0,
+        fog_environment: {
+            let (_, fog) = super::fog_uniform(frame);
+            [fog[0], fog[1]]
+        },
+        fog_render: {
+            let (_, fog) = super::fog_uniform(frame);
+            [fog[2], fog[3]]
+        },
     }
 }
 

@@ -102,7 +102,7 @@ impl Game<'_> {
         }
         state.looked = Some(now);
         let stamp = fingerprint(path);
-        if stamp == state.stamp || (linear_frame_switch() && refused(path, stamp)) {
+        if stamp == state.stamp || refused(path, stamp) {
             return;
         }
         let reload = state.stamp.is_some();
@@ -111,7 +111,7 @@ impl Game<'_> {
             return;
         };
         let result = Pack::read(path).map_err(|e| vec![e]).and_then(|pack| {
-            if let Some(why) = not_drawn(&pack.manifest, linear_frame_switch()) {
+            if let Some(why) = not_drawn(&pack.manifest) {
                 return Err(vec![why]);
             }
             let report = check(&pack)
@@ -199,9 +199,8 @@ impl Game<'_> {
 }
 
 /// Why the game doesn't draw a pack the check may still pass: `[frame] primaries = "bt2020"`
-/// isn't served yet (#14584), and shader API 0.2 is drawn only under `HORIZON_HDR_FRAME=float`
-/// (`switch`).
-fn not_drawn(m: &Manifest, switch: bool) -> Option<String> {
+/// and `[entity]` are not drawn yet; both shader API 0.1 and 0.2 packs are drawn.
+fn not_drawn(m: &Manifest) -> Option<String> {
     if m.primaries == Primaries::Bt2020 {
         return Some(
             "[frame] primaries = \"bt2020\" isn't served yet: leave it out, or set \"bt709\""
@@ -211,19 +210,7 @@ fn not_drawn(m: &Manifest, switch: bool) -> Option<String> {
     if m.entity.is_some() {
         return Some("the [entity] stage isn't drawn yet: leave it out".into());
     }
-    (m.api != Api::V0_1 && !switch).then(|| {
-        format!(
-            "it is written for shader API {}, which is experimental and drawn only under \
-             HORIZON_HDR_FRAME=float: horizon-shader check takes it, the game takes shader API 0.1",
-            m.api
-        )
-    })
-}
-
-/// `HORIZON_HDR_FRAME=float`: shader API 0.2 packs are drawn, on a float frame where the
-/// renderer is made with one picked and not refused, as HDR without a pack is (`PickedPack::hdr_float`).
-pub(super) fn linear_frame_switch() -> bool {
-    std::env::var("HORIZON_HDR_FRAME").is_ok_and(|v| v == "float")
+    None
 }
 
 /// A hash of the names, sizes and modification times of the pack's files and of its saved
@@ -353,28 +340,24 @@ mod tests {
     }
 
     #[test]
-    fn shader_api_0_2_is_drawn_only_under_the_switch() {
-        for switch in [false, true] {
-            assert_eq!(not_drawn(&manifest("0.1", ""), switch), None);
-            let wide = "[frame]\nblend = \"linear\"\nprimaries = \"bt2020\"\n";
-            let why = not_drawn(&manifest("0.2", wide), switch).unwrap();
-            assert!(
-                why.contains("primaries = \"bt2020\" isn't served yet"),
-                "{why}"
-            );
-            let why = not_drawn(&manifest("0.2", "[entity]\nfile = \"e.wgsl\"\n"), switch);
-            assert!(why.unwrap().contains("[entity] stage isn't drawn yet"));
-            let named = manifest("0.2", "[frame]\nprimaries = \"bt709\"\n");
-            assert_eq!(not_drawn(&named, true), None);
-        }
-        // Either blend: `"linear"` is drawn as `"gamma"` is.
-        for frame in ["", "[frame]\nblend = \"linear\"\n"] {
-            let why = not_drawn(&manifest("0.2", frame), false).unwrap();
-            assert!(
-                why.contains("drawn only under HORIZON_HDR_FRAME=float"),
-                "{why}"
-            );
-            assert_eq!(not_drawn(&manifest("0.2", frame), true), None, "{frame}");
+    fn shader_api_0_1_and_0_2_are_drawn_without_switch() {
+        assert_eq!(not_drawn(&manifest("0.1", "")), None);
+        let wide = "[frame]\nblend = \"linear\"\nprimaries = \"bt2020\"\n";
+        let why = not_drawn(&manifest("0.2", wide)).unwrap();
+        assert!(
+            why.contains("primaries = \"bt2020\" isn't served yet"),
+            "{why}"
+        );
+        let why = not_drawn(&manifest("0.2", "[entity]\nfile = \"e.wgsl\"\n"));
+        assert!(why.unwrap().contains("[entity] stage isn't drawn yet"));
+        let named = manifest("0.2", "[frame]\nprimaries = \"bt709\"\n");
+        assert_eq!(not_drawn(&named), None);
+        for frame in [
+            "",
+            "[frame]\nblend = \"linear\"\n",
+            "[frame]\nfog = \"pack\"\n",
+        ] {
+            assert_eq!(not_drawn(&manifest("0.2", frame)), None, "{frame}");
         }
     }
 }

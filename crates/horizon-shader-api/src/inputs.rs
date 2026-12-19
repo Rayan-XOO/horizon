@@ -224,6 +224,15 @@ uniform! {
         /// (0.2126, 0.7152, 0.0722) for BT.709, (0.2627, 0.6780, 0.0593) for BT.2020.
         luminance: [f32; 3],
         @pad padding: u32,
+        /// Where the fog of where the camera is starts and where it is full (x, y), in blocks
+        /// along the straight line from the camera: the dimension's and the biome's, thickened by
+        /// rain, or that of water, lava, powder snow, blindness, darkness or a boss. Only a pack
+        /// with `[frame] fog = "pack"` has this field.
+        fog_environment: [f32; 2],
+        /// Where the render distance's fog starts and where it is full (x, y), in blocks along the
+        /// larger of the horizontal distance and the height difference from the camera. Only a
+        /// pack with `[frame] fog = "pack"` has this field.
+        fog_render: [f32; 2],
     }
 }
 
@@ -232,11 +241,21 @@ impl Frame {
     /// the buffer the renderer uploads.
     pub const FIELDS_0_1: usize = 49;
 
-    /// `Frame` as the line's prelude declares it.
+    /// The fields 0.2's prelude declares without `[frame] fog = "pack"`: everything before
+    /// `fog_environment` and `fog_render`.
+    pub const FIELDS_0_2: usize = Self::WGSL.fields.len() - 2;
+
+    /// `Frame` as the line's prelude declares it (without optional `[frame] fog = "pack"` fields).
     pub fn line(api: crate::Api) -> Struct {
-        let fields = match api {
-            crate::Api::V0_1 => &Self::WGSL.fields[..Self::FIELDS_0_1],
-            crate::Api::V0_2 => Self::WGSL.fields,
+        Self::declared(api, false)
+    }
+
+    /// `Frame` as the prelude declares it, for `api` and whether the pack sets `[frame] fog = "pack"`.
+    pub fn declared(api: crate::Api, fog: bool) -> Struct {
+        let fields = match (api, fog) {
+            (crate::Api::V0_1, _) => &Self::WGSL.fields[..Self::FIELDS_0_1],
+            (crate::Api::V0_2, false) => &Self::WGSL.fields[..Self::FIELDS_0_2],
+            (crate::Api::V0_2, true) => Self::WGSL.fields,
         };
         Struct {
             fields,
@@ -285,6 +304,35 @@ pub const MATERIAL_INPUT: Struct = Struct {
         tangent: "vec4<f32>" = "The surface's tangent: xyz the unit direction in world axes along which `uv.x` grows, w the sign (1 or -1) that makes `cross(normal, tangent.xyz) * tangent.w` the direction `uv.y` grows along (down the texture). With `normal` it turns a normal map's normals into world axes.",
         colored_light: "vec3<f32>" = "The frame's coloured lights at this point (`[[particle_lights]]`, held and dropped items in their `[[lights]]` colour while dynamic lights are on, and mods' visual lights), 0..1, to light the surface with as the pack likes; 0 where none reaches.",
         displaced: "f32" = "How much of the relief `[displacement]` gave this point as geometry, 0..1: 1 near the camera, where the surface already lies where `displacement` put it (`position` is that point; a parallax effect would count its depth twice), easing to 0 at `[displacement] distance`; always 0 without `[displacement]`.",
+    },
+};
+
+/// The material stage's input in shader API 0.2: adds directional `shade`, ambient occlusion
+/// `ao`, and their product with `tint` (`shaded_tint`).
+pub const MATERIAL_INPUT_0_2: Struct = Struct {
+    name: "MaterialInput",
+    doc: "One point of a block's surface, for `fn material(input: MaterialInput) -> Surface`.",
+    fields: fields! {
+        albedo: "vec4<f32>" = "The block texture's colour here (alpha 0..1).",
+        tint: "vec4<f32>" = "The vertex colour without vanilla's directional shade.",
+        light: "vec2<f32>" = "Block and sky light, 0..1, smoothed over the face.",
+        lightmap: "vec3<f32>" = "Vanilla's light colour for that light this frame.",
+        position: "vec3<f32>" = "The point, camera-relative, in blocks.",
+        uv: "vec2<f32>" = "The texture coordinate inside the block atlas.",
+        translucent: "bool" = "Drawn in the translucent pass (water, stained glass, ice).",
+        tags: "u32" = "The pack's sprite tags this surface's sprite has: bit i for the manifest's i-th `[[tags]]`.",
+        material: "u32" = "The `[[materials]]` id of this surface's sprite (0 when no entry names it).",
+        screen: "vec2<f32>" = "Where the point is on the screen, 0..1 from the top left (`opaque_depth` and `opaque_color` at `screen * frame.resolution`).",
+        face: "u32" = "For a fluid, which face of the block the point is on, `Direction` order: 0 down, 1 up, 2 north, 3 south, 4 west, 5 east. 0 elsewhere.",
+        fluid: "u32" = "0 not a fluid, 1 water, 2 lava.",
+        emission: "f32" = "How strongly the block itself shines, 0..1, by its kind of light: a redstone torch or a candle 7/15, a torch or lava 14/15, glowstone 1; 0 for most blocks.",
+        normal: "vec3<f32>" = "The surface's geometric normal, a unit vector in world axes, facing the camera.",
+        tangent: "vec4<f32>" = "The surface's tangent: xyz along `uv.x`, w the sign for `uv.y`.",
+        colored_light: "vec3<f32>" = "The frame's coloured lights at this point, 0..1; 0 where none reaches.",
+        displaced: "f32" = "How much of the relief `[displacement]` gave this point as geometry, 0..1; always 0 without `[displacement]`.",
+        shade: "f32" = "Vanilla's directional shade for this face as a factor on linear light, 0..1.",
+        ao: "f32" = "Smooth lighting ambient occlusion at this point, 0..1.",
+        shaded_tint: "vec4<f32>" = "The combined vertex colour: biome tint, directional shade, and ambient occlusion.",
     },
 };
 
@@ -390,14 +438,16 @@ mod tests {
     #[test]
     fn frame_fields_carry_their_docs() {
         let wgsl = Frame::WGSL;
-        assert_eq!(wgsl.fields.len(), 56);
+        assert_eq!(wgsl.fields.len(), 58);
         assert!(wgsl.fields.iter().all(|f| !f.doc.trim().is_empty()));
-        // 0.1's 49 fields, then 0.2's seven: `luminance` is a `vec3`, on the next 16 bytes.
+        // 0.1's 49 fields, then 0.2's seven, then the two `[frame] fog = "pack"` vec2s.
         assert_eq!(
             std::mem::size_of::<Frame>(),
-            6 * 64 + 15 * 16 + 8 * 16 + 3 * 16
+            6 * 64 + 15 * 16 + 8 * 16 + 4 * 16
         );
-        assert_eq!(Frame::OFFSETS[55], std::mem::size_of::<Frame>() - 16);
+        assert_eq!(Frame::OFFSETS[55], std::mem::size_of::<Frame>() - 32);
+        assert_eq!(Frame::OFFSETS[56], std::mem::size_of::<Frame>() - 16);
+        assert_eq!(Frame::OFFSETS[57], std::mem::size_of::<Frame>() - 8);
         assert_eq!(Frame::OFFSETS[Frame::FIELDS_0_1], 6 * 64 + 15 * 16 + 8 * 16);
         assert_eq!(
             Frame::line(crate::Api::V0_1).fields.len(),

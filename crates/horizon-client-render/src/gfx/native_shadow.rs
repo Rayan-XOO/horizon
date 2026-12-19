@@ -386,7 +386,7 @@ pub struct NativeShadow {
 fn entity_source() -> String {
     format!(
         "{}@group({GROUP}) @binding(0) var<uniform> frame: Frame;\n{}{ENTITY_ENTRIES}",
-        FrameInputs::WGSL.wgsl(),
+        FrameInputs::line(Api::V0_2).wgsl(),
         horizon_shader_api::stages::SHADOW_HELPERS,
     )
 }
@@ -503,7 +503,7 @@ fn shader_source(
         (None, None) => (
             format!(
                 "{}@group({GROUP}) @binding(0) var<uniform> frame: Frame;\n{}{UNTAKEN}",
-                FrameInputs::WGSL.wgsl(),
+                FrameInputs::line(Api::V0_2).wgsl(),
                 horizon_shader_api::stages::SHADOW_HELPERS,
             ),
             super::native_material::DISPLACE_VANILLA,

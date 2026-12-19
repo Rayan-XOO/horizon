@@ -154,6 +154,23 @@ fn horizon_encode_rgba(c: vec4<f32>) -> vec4<f32> {
 }
 ";
 
+/// Vanilla's fog, in every stage's prelude of a pack with `[frame] fog = "pack"`: the factor
+/// terrain.wgsl's `apply_fog` mixes the fog colour by, from the frame's two pairs of distances.
+const FOG_HELPERS: &str = "\
+// How much of `frame.fog_color` vanilla mixes over a surface at the camera-relative `position`,
+// 0..1: the larger of the environment's fog along the straight line and the render distance's
+// along the larger of the horizontal distance and the height difference, each 0 before its
+// start, 1 from its end and linear between.
+fn vanilla_fog(position: vec3<f32>) -> f32 {
+    let d = vec2<f32>(length(position), max(length(position.xz), abs(position.y)));
+    let start = vec2<f32>(frame.fog_environment.x, frame.fog_render.x);
+    let end = vec2<f32>(frame.fog_environment.y, frame.fog_render.y);
+    let ramp = select((d - start) / (end - start), vec2<f32>(1.0), d >= end);
+    let f = select(ramp, vec2<f32>(0.0), d <= start);
+    return max(f.x, f.y);
+}
+";
+
 const POST_RESOURCES: [Resource; 12] = [
     FRAME,
     Resource {
@@ -565,9 +582,11 @@ const MATERIAL_ENTRIES: &str = material_entries!(
 /// 0.2's: the colours decoded on the way in, and the result encoded for the frame
 /// (`[frame] blend = "gamma"`; under `"linear"` the renderer stores it as it is).
 const MATERIAL_ENTRIES_0_2: &str = material_entries!(
-    "    let input = MaterialInput(horizon_decode_rgba(in.albedo), horizon_decode_rgba(in.tint), in.light,
+    "    let shaded = horizon_decode_rgba(in.tint);
+    let input = MaterialInput(horizon_decode_rgba(in.albedo), shaded, in.light,
         horizon_decode(in.lightmap), in.world, in.uv, in.translucent != 0u, in.tags, in.material,
-        in.position.xy / frame.resolution, in.face, fluid, in.emission, normal, tangent, vec3<f32>(0.0), 0.0);
+        in.position.xy / frame.resolution, in.face, fluid, in.emission, normal, tangent, vec3<f32>(0.0), 0.0,
+        1.0, 1.0, shaded);
 ",
     "    return horizon_encode_rgba(material(input).color);\n"
 );
@@ -812,6 +831,13 @@ impl StageKind {
 
     /// Everything the pack's files may use under the line `api`, declared before them.
     pub fn prelude(self, api: Api) -> String {
+        self.prelude_with_fog(api, false)
+    }
+
+    /// `prelude`, optionally exposing `frame.fog_environment`, `frame.fog_render`, and
+    /// `vanilla_fog` for a shader API 0.2 pack with `[frame] fog = "pack"`.
+    pub fn prelude_with_fog(self, api: Api, fog: bool) -> String {
+        let fog = fog && api == Api::V0_2;
         let mut out = match api {
             Api::V0_1 => {
                 String::from("// Horizon shader API prelude (docs/api/shaders-reference.md)\n")
@@ -820,8 +846,12 @@ impl StageKind {
                 "// Horizon shader API 0.2 prelude (docs/api/shaders-reference-0.2.md)\n",
             ),
         };
-        out += &Frame::line(api).wgsl();
-        out += &self.input().wgsl();
+        out += &Frame::declared(api, fog).wgsl();
+        let input = match (api, self) {
+            (Api::V0_2, StageKind::Material) => &crate::inputs::MATERIAL_INPUT_0_2,
+            _ => self.input(),
+        };
+        out += &input.wgsl();
         if matches!(self, StageKind::Material | StageKind::Entity) {
             out += &SURFACE.wgsl();
         }
@@ -835,6 +865,9 @@ impl StageKind {
         }
         if api == Api::V0_2 {
             out += COLOR_HELPERS;
+        }
+        if fog {
+            out += FOG_HELPERS;
         }
         match self {
             StageKind::Post => {
@@ -960,7 +993,9 @@ pub fn compose(pack: &Pack, kind: StageKind, file: &str) -> Composed {
             .parts
             .push((name.to_owned(), start..composed.text.len()));
     };
-    let mut prelude = kind.prelude(api) + &texture_declarations(&pack.manifest.textures);
+    let fog = pack.manifest.fog == crate::Fog::Pack;
+    let mut prelude =
+        kind.prelude_with_fog(api, fog) + &texture_declarations(&pack.manifest.textures);
     if kind == StageKind::Post {
         prelude += &post_target_declarations(&pack.manifest);
     }

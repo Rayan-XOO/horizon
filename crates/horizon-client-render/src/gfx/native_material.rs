@@ -181,8 +181,7 @@ fn horizon_material_color(in: HorizonMaterialOut, translucent: bool) -> vec4<f32
     horizon_material_face_normal = normal;
     horizon_surface = vec4<f32>(0.0);
     let tangent = horizon_material_tangent(in.base, in.uv, normal);
-    let out = material(MaterialInput(vec4(horizon_line_in(albedo.rgb), albedo.a),
-        vec4(horizon_line_in(in.tint.rgb), in.tint.a), in.light, horizon_line_in(in.lightmap),
+    let out = material(horizon_material_input(albedo, in.tint, in.light, in.lightmap,
         in.position, in.uv, translucent, horizon_sprite_tags(in.layer & 0x7fffu),
         horizon_sprite_material(in.layer & 0x7fffu), in.clip.xy / frame.resolution,
         in.face, fluid, in.emission, normal, tangent,
@@ -377,10 +376,55 @@ fn shader_source(
     (vertex, displaced): (bool, bool),
     (api, linear): (horizon_shader_api::Api, bool),
 ) -> String {
+    let input_helper = match api {
+        horizon_shader_api::Api::V0_1 => "
+fn horizon_material_input(
+    albedo: vec4<f32>, tint: vec4<f32>, light: vec2<f32>, lightmap: vec3<f32>,
+    position: vec3<f32>, uv: vec2<f32>, translucent: bool, tags: u32, material_id: u32,
+    screen: vec2<f32>, face: u32, fluid: u32, emission: f32, normal: vec3<f32>,
+    tangent: vec4<f32>, colored_light: vec3<f32>, displaced: f32,
+) -> MaterialInput {
+    return MaterialInput(
+        vec4(horizon_line_in(albedo.rgb), albedo.a),
+        vec4(horizon_line_in(tint.rgb), tint.a),
+        light, horizon_line_in(lightmap), position, uv, translucent, tags, material_id,
+        screen, face, fluid, emission, normal, tangent, colored_light, displaced,
+    );
+}
+",
+        horizon_shader_api::Api::V0_2 => "
+fn horizon_material_input(
+    albedo: vec4<f32>, tint: vec4<f32>, light: vec2<f32>, lightmap: vec3<f32>,
+    position: vec3<f32>, uv: vec2<f32>, translucent: bool, tags: u32, material_id: u32,
+    screen: vec2<f32>, face: u32, fluid: u32, emission: f32, normal: vec3<f32>,
+    tangent: vec4<f32>, colored_light: vec3<f32>, displaced: f32,
+) -> MaterialInput {
+    let face_shade_gamma = select(
+        select(0.8, 0.6, abs(normal.x) > 0.5),
+        select(0.5, 1.0, normal.y > 0.0),
+        abs(normal.y) > 0.5,
+    );
+    let shaded_tint = vec4(horizon_line_in(tint.rgb), tint.a);
+    let unshaded_tint = vec4(
+        horizon_line_in(min(tint.rgb / face_shade_gamma, vec3<f32>(1.0))),
+        tint.a,
+    );
+    let shade = horizon_line_in(vec3<f32>(face_shade_gamma)).x;
+    return MaterialInput(
+        vec4(horizon_line_in(albedo.rgb), albedo.a),
+        unshaded_tint,
+        light, horizon_line_in(lightmap), position, uv, translucent, tags, material_id,
+        screen, face, fluid, emission, normal, tangent, colored_light, displaced,
+        shade, 1.0, shaded_tint,
+    );
+}
+",
+    };
     format!(
-        "{source}\n// Horizon's terrain (terrain.wgsl)\n{}{}{}{}{}{ENTRIES}{}{}",
+        "{source}\n// Horizon's terrain (terrain.wgsl)\n{}{}{}{}{}{}{ENTRIES}{}{}",
         vanilla_terrain(),
         super::native_post::line_helpers(api, linear),
+        input_helper,
         if vertex {
             DISPLACE_PACK
         } else {
@@ -815,10 +859,16 @@ mod tests {
             return;
         };
         // The entries' call of `material`, with a 16×16 grid of colours.
-        let entry = "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+        let entry = |api: Api| {
+            let extra = match api {
+                Api::V0_1 => "",
+                Api::V0_2 => ", 1.0, 1.0, vec4(horizon_line_in(tint.rgb), tint.a)",
+            };
+            format!(
+                "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
     return vec4<f32>(vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
-}
-@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+}}
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{
     let c = floor(p.xy) / 15.0;
     let albedo = vec4(c.x, c.y, 1.0 - c.x, 1.0);
     let tint = vec4(0.9, 1.0 - 0.5 * c.y, 0.7, 1.0);
@@ -826,10 +876,12 @@ mod tests {
     let out = material(MaterialInput(vec4(horizon_line_in(albedo.rgb), albedo.a),
         vec4(horizon_line_in(tint.rgb), tint.a), vec2(1.0), horizon_line_in(lightmap),
         vec3(0.0), vec2(0.0), false, 0u, 0u, vec2(0.0), 0u, 0u, 0.0, vec3(0.0, 1.0, 0.0),
-        vec4(1.0, 0.0, 0.0, 1.0), horizon_line_in(vec3(0.0)), 0.0)).color;
+        vec4(1.0, 0.0, 0.0, 1.0), horizon_line_in(vec3(0.0)), 0.0{extra})).color;
     return vec4(horizon_line_out(out.rgb), out.a);
-}
-";
+}}
+"
+            )
+        };
         let vanilla = "fn material(input: MaterialInput) -> Surface {\n    \
             return Surface(input.albedo * input.tint * vec4(input.lightmap, 1.0));\n}\n";
         let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -845,7 +897,7 @@ mod tests {
             let source = report.stages[0].source.clone()
                 + horizon_shader_api::stages::PBR_STUB
                 + super::super::native_post::line_helpers(api, false)
-                + entry;
+                + &entry(api);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None,
                 source: wgpu::ShaderSource::Wgsl(source.into()),

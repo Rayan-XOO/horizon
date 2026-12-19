@@ -129,8 +129,12 @@ fn the_0_1_wgsl_is_unchanged() {
 }
 
 /// The `Frame` struct the line's sky prelude declares, as (name, offset) and its span.
-fn frame_layout(api: Api) -> (Vec<(String, usize)>, usize) {
-    let text = format!("{}{}", StageKind::Sky.prelude(api), vanilla(StageKind::Sky));
+fn frame_layout(api: Api, fog: bool) -> (Vec<(String, usize)>, usize) {
+    let text = format!(
+        "{}{}",
+        StageKind::Sky.prelude_with_fog(api, fog),
+        vanilla(StageKind::Sky)
+    );
     let module = validate(&text);
     let (_, ty) = module
         .types
@@ -155,11 +159,15 @@ fn the_frame_s_wgsl_layout_is_the_uploaded_struct_s() {
         .zip(Frame::OFFSETS)
         .map(|(f, &o)| (f.name.to_owned(), o))
         .collect();
-    let (wgsl, span) = frame_layout(Api::V0_2);
+    let (wgsl, span) = frame_layout(Api::V0_2, true);
     assert_eq!(span, std::mem::size_of::<Frame>());
     assert_eq!(wgsl, rust);
+    // 0.2 without `[frame] fog = "pack"` declares everything before the two fog fields.
+    let (wgsl, span) = frame_layout(Api::V0_2, false);
+    assert_eq!(wgsl, rust[..Frame::FIELDS_0_2]);
+    assert_eq!(span, rust[Frame::FIELDS_0_2].1);
     // 0.1 declares the start of the same buffer.
-    let (wgsl, span) = frame_layout(Api::V0_1);
+    let (wgsl, span) = frame_layout(Api::V0_1, false);
     assert_eq!(wgsl, rust[..Frame::FIELDS_0_1]);
     assert_eq!(span, rust[Frame::FIELDS_0_1].1);
 }

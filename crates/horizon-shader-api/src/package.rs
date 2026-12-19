@@ -47,10 +47,29 @@ pub fn plain_path(path: &str) -> bool {
 }
 
 /// Whether `path` is a pack of this format: a folder holding
-/// `horizon-shaders.toml`, or a `.hshader` file.
+/// `horizon-shaders.toml`, a `.hshader` file (any case), or a `.zip` file
+/// containing `horizon-shaders.toml` at its root.
 pub fn is_pack(path: &Path) -> bool {
-    path.join(MANIFEST).is_file()
-        || (path.is_file() && path.extension().is_some_and(|e| e == EXTENSION))
+    if path.join(MANIFEST).is_file() {
+        return true;
+    }
+    if !path.is_file() {
+        return false;
+    }
+    let Some(ext) = path.extension() else {
+        return false;
+    };
+    if ext.eq_ignore_ascii_case(EXTENSION) {
+        return true;
+    }
+    if ext.eq_ignore_ascii_case("zip") {
+        if let Ok(file) = std::fs::File::open(path)
+            && let Ok(mut zip) = zip::ZipArchive::new(file)
+        {
+            return zip.by_name(MANIFEST).is_ok();
+        }
+    }
+    false
 }
 
 impl Pack {

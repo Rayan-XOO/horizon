@@ -220,7 +220,8 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
             textures,
             reflection: m.reflection.clone(),
             shadow: m.shadow.clone(),
-            material_fog: m.material.as_ref().and_then(|s| s.fog).unwrap_or(true),
+            material_fog: m.fog == crate::Fog::Engine
+                && m.material.as_ref().and_then(|s| s.fog).unwrap_or(true),
             manifest: m.clone(),
         })
     } else {

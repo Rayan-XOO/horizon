@@ -62,6 +62,17 @@ pub enum Primaries {
     Bt2020,
 }
 
+/// `[frame] fog` (0.2): who fogs what the pack's stages draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fog {
+    /// Horizon mixes vanilla's fog over the material stage's results.
+    #[default]
+    Engine,
+    /// The pack fogs them itself: Horizon skips its fog there, and every stage's prelude has
+    /// `vanilla_fog` and the frame's `fog_environment` and `fog_render`.
+    Pack,
+}
+
 impl Primaries {
     /// `Frame.luminance`: the weights that give a colour's luminance in these primaries.
     pub const fn luminance(self) -> [f32; 3] {
@@ -123,6 +134,8 @@ pub struct Manifest {
     pub blend: Blend,
     /// 0.2: `[frame] primaries`.
     pub primaries: Primaries,
+    /// 0.2: `[frame] fog`.
+    pub fog: Fog,
     pub options: Vec<PackOption>,
     /// How the settings page lays the options out; the first page is the one it opens on.
     /// Empty: one page with every option.
@@ -546,6 +559,7 @@ struct RawOption {
 struct RawFrame {
     blend: Option<String>,
     primaries: Option<String>,
+    fog: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -672,6 +686,19 @@ impl Manifest {
             }
             Some(p) => return Err(err(format!("frame.primaries {p:?}: bt709 or bt2020"))),
         };
+        let fog = match raw.frame.as_ref().and_then(|f| f.fog.as_deref()) {
+            None | Some("engine") => Fog::Engine,
+            Some("pack") => Fog::Pack,
+            Some(f) => return Err(err(format!("frame.fog {f:?}: engine or pack"))),
+        };
+        if raw.frame.as_ref().is_some_and(|f| f.fog.is_some())
+            && raw.material.as_ref().is_some_and(|m| m.fog.is_some())
+        {
+            return Err(err(
+                "[material] fog and [frame] fog both set: keep [frame] fog, which covers every stage"
+                    .into(),
+            ));
+        }
         let id_ok = (1..=64).contains(&raw.id.len())
             && raw
                 .id
@@ -1077,6 +1104,7 @@ impl Manifest {
             entity: raw.entity,
             blend,
             primaries,
+            fog,
             options,
             pages,
             tags: raw.tags,
