@@ -4220,6 +4220,23 @@ impl OptionsUi {
         }
         events
     }
+    /// A text box here has the focus: the language or settings search, or the pack screen's.
+    /// Touch builds show the system keyboard while it is true.
+    pub fn wants_text(&self) -> bool {
+        if self.resource_error.is_some() {
+            return false;
+        }
+        match self.page() {
+            Page::Language => self.language_search.focused,
+            Page::Packs => self.pack_screen.as_ref().is_some_and(|p| p.search_focused()),
+            Page::Mods => self.mods_screen.as_ref().is_some_and(|p| p.search_focused()),
+            Page::ControllerRadialName => self.radial_name_typing(),
+            _ => match self.shell() {
+                Some(shell) => shell.typing(),
+                None => self.settings_search_active(),
+            },
+        }
+    }
     /// Typed text (the language search box).
     pub fn type_text(&mut self, atlas: &HudAtlas, text: &str) {
         if self.resource_error.is_some() {
