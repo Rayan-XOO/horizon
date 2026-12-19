@@ -65,23 +65,14 @@ pub(super) fn load_parts_from_document(
 }
 
 fn load_parts_from_value(all: &Value) -> HashMap<String, ModelPart> {
-    let mut parts: HashMap<String, ModelPart> = LAYERS
+    LAYERS
         .iter()
         .chain(COPPER_GOLEM_LAYERS.iter())
         .filter_map(|(key, layer)| {
             all.get(*layer)
                 .map(|v| ((*key).to_owned(), ModelPart::parse(v)))
         })
-        .collect();
-    // 1.21.11 draws a bed from `BedRenderer`'s own layers, not a model layer
-    // in `entity-models.json`; a pack's `.jem` of the same name still wins.
-    parts
-        .entry("bed_head".to_owned())
-        .or_insert_with(|| crate::block_entity_render::bed_part(true));
-    parts
-        .entry("bed_foot".to_owned())
-        .or_insert_with(|| crate::block_entity_render::bed_part(false));
-    parts
+        .collect()
 }
 
 /// Marks every quad passed on as drawn with a back-face-culling render type (`entitySolid`).
@@ -342,21 +333,6 @@ pub(super) fn extents(renderer: &ItemRenderer, model: &SpecialModel) -> Vec<Vec3
     };
     match &model.kind {
         SpecialKind::Bell => add("bell", &none),
-        SpecialKind::Bed { .. } => {
-            // `BedRenderer.getExtents`: head then foot, both facing south,
-            // the foot one block along the pose.
-            for (key, foot) in [("bed_head", false), ("bed_foot", true)] {
-                if let Some(part) = renderer.part(key) {
-                    extents_of(
-                        part,
-                        "root",
-                        crate::block_entity_render::bed_pose("south", foot),
-                        &none,
-                        &mut out,
-                    );
-                }
-            }
-        }
         SpecialKind::Banner { .. } => {
             // `BannerRenderer.getExtents`: the standing models only.
             add("standing_banner", &none);
@@ -524,31 +500,6 @@ pub(super) fn submit(
     };
     match &model.kind {
         SpecialKind::Bell => part("bell", &none, "entity/bell/bell_body", white, Foil::None),
-        SpecialKind::Bed { texture } => {
-            // `BedRenderer.submitSpecial`: both halves, facing south, the foot
-            // one block along the pose.
-            let name = format!(
-                "entity/bed/{}",
-                texture.strip_prefix("minecraft:").unwrap_or(texture)
-            );
-            let Some(r) = sprites.get(&name).copied() else {
-                return;
-            };
-            for (key, foot) in [("bed_head", false), ("bed_foot", true)] {
-                if let Some(p) = renderer.part(key) {
-                    draw(
-                        p,
-                        "root",
-                        pose * crate::block_entity_render::bed_pose("south", foot),
-                        &none,
-                        r,
-                        white,
-                        Foil::None,
-                        sink,
-                    );
-                }
-            }
-        }
         SpecialKind::Book {
             open_angle,
             page1,

@@ -503,8 +503,7 @@ impl TrackSampler {
 
 /// `Timeline`: tracks on one clock, optionally looping every `period_ticks`.
 pub struct Timeline {
-    /// The `WorldClock` it reads. Empty when the data has no `clock` field: 1.21.11 timelines
-    /// dropped it, and they always read the world day time (`Conditions::clock` for `""`).
+    /// The `WorldClock` it reads.
     pub clock: String,
     pub period: Option<i32>,
     pub tracks: Vec<Track>,
@@ -518,7 +517,7 @@ impl Timeline {
         let clock = json
             .get("clock")
             .and_then(Json::as_str)
-            .unwrap_or_default()
+            .ok_or("no clock")?
             .to_owned();
         let period = match json.get("period_ticks") {
             None => None,
@@ -606,23 +605,5 @@ mod tests {
         let out_circ = Easing::parse(&serde_json::json!("out_circ")).unwrap();
         assert_eq!(in_circ.apply(1.2).to_bits(), expected_in);
         assert_eq!(out_circ.apply(-0.2).to_bits(), expected_out);
-    }
-
-    /// 1.21.11 timelines have no `clock` field (it was added in 26.3); they decode with an
-    /// empty clock rather than failing, so their tracks still run against the world day time.
-    #[test]
-    fn a_timeline_without_a_clock_decodes_to_the_empty_clock() {
-        let json = serde_json::json!({
-            "period_ticks": 24000,
-            "tracks": {
-                "minecraft:gameplay/bees_stay_in_hive": {
-                    "keyframes": [{"ticks": 0, "value": true}, {"ticks": 23460, "value": false}],
-                    "modifier": "or"
-                }
-            }
-        });
-        let timeline = Timeline::parse(&json).unwrap();
-        assert_eq!(timeline.clock, "");
-        assert_eq!(timeline.period, Some(24000));
     }
 }

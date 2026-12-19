@@ -448,13 +448,10 @@ fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) 
                             }
                         }
                         // OnlineServerEntry: SUCCESSFUL only for this game's protocol.
-                        let protocol_i32 = i32::try_from(protocol).ok();
                         let joinable = protocol == i64::from(horizon_protocol::PROTOCOL_VERSION)
-                            || horizon_core::profile::GameProfile::Pinned
-                                .wire_protocol(protocol_i32)
-                                == 774
                             || (crate::net::older_servers_enabled()
-                                && protocol_i32
+                                && i32::try_from(protocol)
+                                    .ok()
                                     .and_then(
                                         horizon_protocol::adapter::ServerVersion::from_protocol,
                                     )

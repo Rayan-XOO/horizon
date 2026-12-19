@@ -1,6 +1,5 @@
 //! `Stopwatches`: the named wall-clock timers of `/stopwatch`, saved in
-//! `data/stopwatches.dat` (1.21.11) or `data/minecraft/stopwatches.dat`
-//! (26.3) as the elapsed milliseconds of each.
+//! `data/minecraft/stopwatches.dat` as the elapsed milliseconds of each.
 use crate::save;
 use horizon_core::nbt::{Compound, JavaString, Tag};
 use std::{
@@ -32,11 +31,8 @@ pub struct Stopwatches {
     watches: BTreeMap<String, Stopwatch>,
     dirty: bool,
 }
-fn file_for(profile: horizon_core::profile::GameProfile, root: &Path) -> PathBuf {
-    save::saved_data_path_for(profile, root, "stopwatches")
-}
 fn file(root: &Path) -> PathBuf {
-    file_for(horizon_core::profile::GameProfile::selected(), root)
+    root.join("data/minecraft/stopwatches.dat")
 }
 impl Stopwatches {
     pub fn load(root: &Path) -> Self {
@@ -75,10 +71,7 @@ impl Stopwatches {
             &file(root),
             Tag::compound([
                 ("data", Tag::compound([("stopwatches", Tag::Compound(map))])),
-                (
-                    "DataVersion",
-                    Tag::Int(horizon_core::profile::GameProfile::selected().data_version()),
-                ),
+                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
             ]),
         ) {
             log::warn!("Horizon: the stopwatches are not saved: {e}");
@@ -124,24 +117,5 @@ impl Stopwatches {
         self.watches
             .get(id)
             .map(|w| w.elapsed_ms(current_time()) as f64 / 1000.0)
-    }
-}
-
-#[cfg(test)]
-mod saved_file_tests {
-    use super::*;
-    use horizon_core::profile::GameProfile;
-
-    #[test]
-    fn the_file_matches_the_saved_data_layout_of_each_release() {
-        let root = Path::new("world");
-        assert_eq!(
-            file_for(GameProfile::V1_21_11, root),
-            PathBuf::from("world/data/stopwatches.dat")
-        );
-        assert_eq!(
-            file_for(GameProfile::Pinned, root),
-            PathBuf::from("world/data/minecraft/stopwatches.dat")
-        );
     }
 }

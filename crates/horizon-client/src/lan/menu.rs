@@ -1041,12 +1041,6 @@ fn is_container_click_button(button: i32) -> bool {
     button == 0 || button == 1
 }
 
-/// An oversized carried stack allows quick moves only.
-pub(super) fn accepts_click(carried: Option<&ItemStack>, mode: i32) -> bool {
-    mode == input::QUICK_MOVE
-        || carried.is_none_or(|stack| stack.count <= horizon_protocol::item::MAX_STACK_SIZE as u32)
-}
-
 /// Apply one click; returns the stacks thrown out and the slots changed.
 pub fn click(
     view: &mut View,
@@ -1056,9 +1050,6 @@ pub fn click(
     mode: i32,
     rules: &dyn Rules,
 ) -> (Vec<ItemStack>, Vec<usize>) {
-    if !accepts_click(view.guest.carried.as_ref(), mode) {
-        return (Vec::new(), Vec::new());
-    }
     let mut drops = Vec::new();
     let before: Vec<Option<ItemStack>> = (0..view.len()).map(|i| view.get(i)).collect();
     if mode == input::QUICK_CRAFT {
@@ -3122,57 +3113,6 @@ pub(crate) mod tests {
         assert_eq!(view.get(0).map(|s| s.count), Some(5));
         assert_eq!(view.get(1).map(|s| s.count), Some(4));
         assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(64));
-    }
-
-    /// `AbstractContainerMenu.isValidQuickReplace`: past 65536 items on the
-    /// cursor only a quick move acts; every other click changes nothing.
-    #[test]
-    fn a_cursor_holding_more_items_than_can_be_carried_takes_quick_moves_only() {
-        let rules = StrictRules::new(&[]);
-        let huge = || Some(ItemStack::new("minecraft:cobblestone", 100_000));
-        let mut g = guest();
-        for mode in [input::PICKUP, input::SWAP, input::PICKUP_ALL] {
-            let mut chest = vec![Some(ItemStack::new("minecraft:stone", 5)), None];
-            let mut drag = None;
-            let mut view = View {
-                guest: &mut g,
-                container: Some(&mut chest),
-                shulker: false,
-                hidden: &[],
-            };
-            view.guest.carried = huge();
-            click(&mut view, &mut drag, 1, 0, mode, &rules);
-            assert_eq!(view.get(1), None, "{mode} moved a slot");
-            assert_eq!(
-                view.guest.carried.as_ref().map(|s| s.count),
-                Some(100_000),
-                "{mode} changed the cursor"
-            );
-        }
-        // The same cursor over a stone stack: a pick-up refuses instead of merging.
-        let mut chest = vec![Some(ItemStack::new("minecraft:cobblestone", 5))];
-        let mut drag = None;
-        let mut view = View {
-            guest: &mut g,
-            container: Some(&mut chest),
-            shulker: false,
-            hidden: &[],
-        };
-        view.guest.carried = huge();
-        click(&mut view, &mut drag, 0, 0, input::PICKUP, &rules);
-        assert_eq!(view.get(0).map(|s| s.count), Some(5));
-        assert_eq!(view.guest.carried.as_ref().map(|s| s.count), Some(100_000));
-        // A quick move still acts: the slot moves into the inventory.
-        let mut chest = vec![Some(ItemStack::new("minecraft:stone", 5))];
-        let mut view = View {
-            guest: &mut g,
-            container: Some(&mut chest),
-            shulker: false,
-            hidden: &[],
-        };
-        view.guest.carried = huge();
-        click(&mut view, &mut drag, 0, 0, input::QUICK_MOVE, &rules);
-        assert_eq!(view.get(0), None);
     }
 
     /// `Player.canDropItems`: a client that has dropped too fast sends THROW

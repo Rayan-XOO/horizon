@@ -57,22 +57,6 @@ pub trait RayWorld {
         p: BlockPos,
         mode: RayBlockMode,
     ) -> Result<VoxelShape, Self::Error>;
-    /// Clip a block's shape. Providers with immutable cached shapes may borrow
-    /// them here instead of cloning a shape for every visited cell.
-    fn clip_block(
-        &mut self,
-        state: Self::Block,
-        p: BlockPos,
-        mode: RayBlockMode,
-        start: Vec3,
-        end: Vec3,
-    ) -> Result<Option<BlockHit>, Self::Error>
-    where
-        Self: Sized,
-    {
-        let shape = self.block_shape(state, p, mode)?;
-        clip_with_interaction(self, start, end, p, &shape, state)
-    }
     fn interaction_shape(
         &mut self,
         state: Self::Block,
@@ -131,7 +115,8 @@ pub fn clip_world<W: RayWorld>(
                 return Ok(None);
             }
             let fluid = world.fluid_state(p)?;
-            let solid = world.clip_block(block, p, blocks, start, end)?;
+            let shape = world.block_shape(block, p, blocks)?;
+            let solid = clip_with_interaction(world, start, end, p, &shape, block)?;
             let liquid = if pick_fluid(world, fluid, fluids)? {
                 world.fluid_shape(fluid, p)?.clip(start, end, p)
             } else {

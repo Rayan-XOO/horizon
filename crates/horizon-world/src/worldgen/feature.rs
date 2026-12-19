@@ -10,18 +10,6 @@ pub struct FeatureBlocks {
     pub cobblestone: BlockStateId,
     pub end_stone: BlockStateId,
     pub obsidian: BlockStateId,
-    pub glowstone: BlockStateId,
-    pub netherrack: BlockStateId,
-    pub basalt: BlockStateId,
-    pub blackstone: BlockStateId,
-    /// `BlockState.isAir()` in the pinned registry: air, cave air, void air.
-    pub airs: [BlockStateId; 3],
-}
-impl FeatureBlocks {
-    /// `LevelReader.isEmptyBlock`: the block there is one of the air kinds.
-    pub fn is_empty(&self, state: BlockStateId) -> bool {
-        self.airs.contains(&state)
-    }
 }
 impl FeatureBlocks {
     pub fn from_registry(registry: &BlockRegistry) -> Result<Self, DecodeError> {
@@ -36,15 +24,6 @@ impl FeatureBlocks {
             cobblestone: get("minecraft:cobblestone")?,
             end_stone: get("minecraft:end_stone")?,
             obsidian: get("minecraft:obsidian")?,
-            glowstone: get("minecraft:glowstone")?,
-            netherrack: get("minecraft:netherrack")?,
-            basalt: get("minecraft:basalt")?,
-            blackstone: get("minecraft:blackstone")?,
-            airs: [
-                get("minecraft:air")?,
-                get("minecraft:cave_air")?,
-                get("minecraft:void_air")?,
-            ],
         })
     }
 }
@@ -106,9 +85,6 @@ pub enum BasicFeature {
     VoidStartPlatform,
     EndIsland,
     EndPlatform,
-    /// `GlowstoneFeature` (`minecraft:glowstone_blob`): a glowstone in a
-    /// ceiling of netherrack and, chance-per-try, blobs beside glowstone.
-    GlowstoneBlob,
 }
 impl BasicFeature {
     pub fn from_json(json: &str) -> Result<Self, DecodeError> {
@@ -121,7 +97,6 @@ impl BasicFeature {
             "minecraft:void_start_platform" => Ok(Self::VoidStartPlatform),
             "minecraft:end_island" => Ok(Self::EndIsland),
             "minecraft:end_platform" => Ok(Self::EndPlatform),
-            "minecraft:glowstone_blob" => Ok(Self::GlowstoneBlob),
             _ => Err(DecodeError::Field("basic feature type")),
         }
     }
@@ -205,176 +180,7 @@ impl BasicFeature {
                     }
                 }
             }
-            Self::GlowstoneBlob => {
-                // GlowstoneFeature.place: only into an empty block under a
-                // ceiling of netherrack, basalt or blackstone.
-                if !blocks.is_empty(world.block([x, y, z]).map_err(FeatureError::World)?) {
-                    return Ok(false);
-                }
-                let above = world.block([x, y.wrapping_add(1), z]).map_err(FeatureError::World)?;
-                if above != blocks.netherrack && above != blocks.basalt && above != blocks.blackstone {
-                    return Ok(false);
-                }
-                world
-                    .set_block([x, y, z], blocks.glowstone, 2)
-                    .map_err(FeatureError::World)?;
-                // Java draws in argument order: x = nextInt(8) - nextInt(8),
-                // then y = -nextInt(12), then z = nextInt(8) - nextInt(8).
-                for _ in 0..1500 {
-                    let dx = random.next_int_bound(8)? - random.next_int_bound(8)?;
-                    let dy = -random.next_int_bound(12)?;
-                    let dz = random.next_int_bound(8)? - random.next_int_bound(8)?;
-                    let p = [
-                        x.wrapping_add(dx),
-                        y.wrapping_add(dy),
-                        z.wrapping_add(dz),
-                    ];
-                    if !blocks.is_empty(world.block(p).map_err(FeatureError::World)?) {
-                        continue;
-                    }
-                    let mut touching = 0;
-                    for direction in horizon_core::geometry::Direction::ALL {
-                        let n = direction.normal();
-                        let side = [
-                            p[0].wrapping_add(n[0]),
-                            p[1].wrapping_add(n[1]),
-                            p[2].wrapping_add(n[2]),
-                        ];
-                        if world.block(side).map_err(FeatureError::World)? == blocks.glowstone {
-                            touching += 1;
-                        }
-                        if touching > 1 {
-                            break;
-                        }
-                    }
-                    if touching == 1 {
-                        world.set_block(p, blocks.glowstone, 2).map_err(FeatureError::World)?;
-                    }
-                }
-            }
         }
         Ok(true)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    /// Minimal id table: air kinds, the ceiling kinds and glowstone.
-    fn blocks() -> FeatureBlocks {
-        FeatureBlocks {
-            air: BlockStateId(0),
-            stone: BlockStateId(9),
-            cobblestone: BlockStateId(10),
-            end_stone: BlockStateId(11),
-            obsidian: BlockStateId(12),
-            glowstone: BlockStateId(20),
-            netherrack: BlockStateId(30),
-            basalt: BlockStateId(31),
-            blackstone: BlockStateId(32),
-            airs: [BlockStateId(0), BlockStateId(1), BlockStateId(2)],
-        }
-    }
-
-    #[derive(Default)]
-    struct World {
-        blocks: BTreeMap<[i32; 3], BlockStateId>,
-    }
-    impl FeatureWorld for World {
-        type Error = std::convert::Infallible;
-        fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, Self::Error> {
-            Ok(self.blocks.get(&position).copied().unwrap_or(BlockStateId(0)))
-        }
-        fn set_block(
-            &mut self,
-            position: [i32; 3],
-            state: BlockStateId,
-            _flags: i32,
-        ) -> Result<bool, Self::Error> {
-            self.blocks.insert(position, state);
-            Ok(true)
-        }
-    }
-
-    #[test]
-    fn a_glowstone_blob_hangs_under_a_netherrack_ceiling_and_spreads_to_touching_air() {
-        // Ceiling at y=51 over an empty block at (0,50,0); neighbours are air
-        // so the 1500 tries can spread glowstone beside the seed block.
-        let b = blocks();
-        let mut world = World::default();
-        world.blocks.insert([0, 51, 0], b.netherrack);
-        let mut random = horizon_core::random::LegacyRandom::new(42);
-        let placed = BasicFeature::GlowstoneBlob
-            .place(&mut world, &mut random, [0, 50, 0], b)
-            .unwrap();
-        assert!(placed);
-        assert_eq!(world.blocks.get(&[0, 50, 0]), Some(&b.glowstone));
-        // More than the seed block exists once a neighbour draws next to it.
-        let glow = world.blocks.values().filter(|s| **s == b.glowstone).count();
-        assert!(glow > 1, "only {glow} glowstone");
-    }
-
-    #[test]
-    fn a_glowstone_blob_refuses_air_with_no_stone_above_and_a_filled_origin() {
-        let b = blocks();
-        // Origin empty but ceiling is air: refused, nothing written.
-        let mut world = World::default();
-        let mut random = horizon_core::random::LegacyRandom::new(7);
-        assert!(!BasicFeature::GlowstoneBlob
-            .place(&mut world, &mut random, [0, 50, 0], b)
-            .unwrap());
-        assert!(world.blocks.is_empty());
-        // Origin not empty (netherrack): refused even under a netherrack ceiling.
-        let mut world = World::default();
-        world.blocks.insert([0, 50, 0], b.netherrack);
-        world.blocks.insert([0, 51, 0], b.netherrack);
-        let mut random = horizon_core::random::LegacyRandom::new(7);
-        assert!(!BasicFeature::GlowstoneBlob
-            .place(&mut world, &mut random, [0, 50, 0], b)
-            .unwrap());
-        assert_eq!(world.blocks.get(&[0, 50, 0]), Some(&b.netherrack));
-    }
-
-    #[test]
-    fn a_glowstone_blob_draws_x_then_y_then_z_per_try() {
-        // The Java argument order is x=nextInt(8)-nextInt(8),
-        // y=-nextInt(12), z=nextInt(8)-nextInt(8). A twin draws the same way
-        // and must reach the same first spread block.
-        let b = blocks();
-        let mut world = World::default();
-        world.blocks.insert([0, 51, 0], b.netherrack);
-        let mut random = horizon_core::random::LegacyRandom::new(1234);
-        BasicFeature::GlowstoneBlob
-            .place(&mut world, &mut random, [0, 50, 0], b)
-            .unwrap();
-
-        let mut twin = horizon_core::random::LegacyRandom::new(1234);
-        // First try whose block is empty and touches exactly one glowstone
-        // wins; the seed block is the only glowstone at first, at (0,50,0).
-        let mut expected = None;
-        for _ in 0..1500 {
-            let dx = twin.next_int_bound(8).unwrap() - twin.next_int_bound(8).unwrap();
-            let dy = -twin.next_int_bound(12).unwrap();
-            let dz = twin.next_int_bound(8).unwrap() - twin.next_int_bound(8).unwrap();
-            let p = [dx, 50 + dy, dz];
-            if p == [0, 50, 0] {
-                continue;
-            }
-            let touching = horizon_core::geometry::Direction::ALL
-                .iter()
-                .filter(|d| {
-                    let n = d.normal();
-                    [p[0] + n[0], p[1] + n[1], p[2] + n[2]] == [0, 50, 0]
-                })
-                .count();
-            if touching == 1 {
-                expected = Some(p);
-                break;
-            }
-        }
-        let expected = expected.expect("a touching neighbour within 1500 tries");
-        assert_eq!(world.blocks.get(&expected), Some(&b.glowstone), "{expected:?} should be glowstone");
     }
 }

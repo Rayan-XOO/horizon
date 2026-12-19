@@ -27,7 +27,7 @@ pub const VERSIONS: &[Version] = &[
     Version { protocol: 2169, name: "1.26.45" },
     Version { protocol: 2193, name: "1.26.50" },
     Version { protocol: 2225, name: "1.26.60" },
-    Version { protocol: 2259, name: "1.26.70" },
+    Version { protocol: 2259, name: "1.26.71" },
 ];
 
 pub fn version(protocol: u32) -> Option<Version> {
@@ -215,11 +215,12 @@ mod tests {
     #[test]
     fn the_advertisement_names_the_newest_version() {
         let a = advertisement("Hi;there", "World", 1, 8, 42, 19132);
-        assert!(a.starts_with("MCPE;Hi,there;2259;1.26.70;1;8;42;World;"));
+        assert!(a.starts_with("MCPE;Hi,there;2259;1.26.71;1;8;42;World;"));
     }
 
     #[test]
     fn game_builds_pick_their_codec() {
+        assert_eq!(version_for_game("1.26.71").map(|v| v.protocol), Some(2259));
         assert_eq!(version_for_game("1.26.62").map(|v| v.protocol), Some(2225));
         assert_eq!(version_for_game("1.26.44").map(|v| v.protocol), Some(2168));
         assert_eq!(version_for_game("26.51").map(|v| v.protocol), Some(2193));

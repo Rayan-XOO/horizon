@@ -209,25 +209,19 @@ impl Quirks {
 
 /// Whether an older server's packet is being read on this thread.
 pub fn reading_older() -> bool {
-    matches!(ACTIVE.get(), Some((_, Way::Up | Way::Native)))
+    matches!(ACTIVE.get(), Some((_, Way::Up)))
 }
 
 /// Reads and writes the pinned numbering on this thread until the guard drops: for values already
 /// renumbered while an older server's packet is read.
 pub fn pinned() -> Guard {
-    Guard(ACTIVE.replace(None), false)
-}
-
-/// Clears the version left on this thread: a new connection reads and writes the pinned numbering
-/// until its own release sets a context ([`renumbering`]).
-pub fn reset() {
-    ACTIVE.set(None);
+    Guard(ACTIVE.replace(None))
 }
 
 /// The older version's quirks while its packets are decoded on this thread; none otherwise.
 pub fn quirks() -> Quirks {
     match ACTIVE.get() {
-        Some((ids, Way::Up | Way::Native | Way::NativeWrite)) => ids.quirks,
+        Some((ids, Way::Up)) => ids.quirks,
         _ => Quirks::NONE,
     }
 }
@@ -236,7 +230,7 @@ pub fn quirks() -> Quirks {
 /// sent to an older server); none otherwise. The writers then lay those structures out as it reads them.
 pub fn quirks_written() -> Quirks {
     match ACTIVE.get() {
-        Some((ids, Way::Down | Way::Native | Way::NativeWrite)) => ids.quirks,
+        Some((ids, Way::Down)) => ids.quirks,
         _ => Quirks::NONE,
     }
 }
@@ -257,15 +251,6 @@ pub enum Way {
     Up,
     /// Encoding for an older server: the pinned ids become its own.
     Down,
-    /// Decoding a version spoken natively: its quirks apply, but the registries the client's tables
-    /// keep (items, blocks, sound events, attributes, entity types) keep the ids it sent, while the
-    /// type registries the codecs read as enums (components, particles, slot displays, serializers,
-    /// argument parsers) take the pinned numbers.
-    Native,
-    /// Writing a value read under [`Way::Native`] back in that version's own numbers: the same split,
-    /// with the enum registries going back to the ids it sent. Used by the native layer's own
-    /// rewrites, which the client then reads under [`Way::Native`].
-    NativeWrite,
 }
 
 thread_local! {
@@ -390,27 +375,18 @@ pub(crate) fn trim_pattern(item: i32) -> Option<i32> {
 /// Renumber ids `way` on this thread until the guard drops. Readers and writers that pick a layout by an id
 /// (item stacks, data components, particles) consult it through [`item`], [`component`] and [`particle`].
 pub fn renumbering(ids: &'static Ids, way: Way) -> Guard {
-    Guard(ACTIVE.replace(Some((ids, way))), false)
+    Guard(ACTIVE.replace(Some((ids, way))))
 }
 /// Decode a stored pinned value before encoding its nested values for an older server.
 pub(crate) fn unrenumbered() -> Guard {
-    Guard(ACTIVE.replace(None), false)
+    Guard(ACTIVE.replace(None))
 }
 
 /// Restores the previous context when dropped.
-pub struct Guard(Option<(&'static Ids, Way)>, bool);
-impl Guard {
-    /// Leave this context on the thread after the guard would have restored the previous one, as a
-    /// connection's reader keeps its version's for every packet it decodes.
-    pub fn keep(mut self) {
-        self.1 = true;
-    }
-}
+pub struct Guard(Option<(&'static Ids, Way)>);
 impl Drop for Guard {
     fn drop(&mut self) {
-        if !self.1 {
-            ACTIVE.set(self.0);
-        }
+        ACTIVE.set(self.0);
     }
 }
 
@@ -420,17 +396,6 @@ fn apply(id: i32, pick: impl Fn(&Ids) -> Remap) -> i32 {
         // An id the other side lacks becomes -1, which every reader turns away or reads as nothing.
         Some((ids, Way::Up)) => pick(ids).up(id).unwrap_or(-1),
         Some((ids, Way::Down)) => pick(ids).down(id).unwrap_or(-1),
-        Some((_, Way::Native | Way::NativeWrite)) => id,
-    }
-}
-
-/// A type registry entry the codecs read as one of the pinned version's own enums: laid out alike, it
-/// takes the pinned number whether sent by an older server or spoken natively.
-fn apply_up(id: i32, pick: impl Fn(&Ids) -> Remap) -> i32 {
-    match ACTIVE.get() {
-        None => id,
-        Some((ids, Way::Up | Way::Native)) => pick(ids).up(id).unwrap_or(-1),
-        Some((ids, Way::Down | Way::NativeWrite)) => pick(ids).down(id).unwrap_or(-1),
     }
 }
 
@@ -446,18 +411,18 @@ pub fn item(id: i32) -> i32 {
 }
 /// A data component type id as read or about to be written on this thread.
 pub fn component(id: i32) -> i32 {
-    apply_up(id, |ids| ids.data_component_type)
+    apply(id, |ids| ids.data_component_type)
 }
 /// An argument parser id; its properties must be read using the pinned parser's layout.
 pub fn command_argument_type(id: i32) -> i32 {
-    apply_up(id, |ids| ids.command_argument_type)
+    apply(id, |ids| ids.command_argument_type)
 }
 /// The name of the data component an older server sent as `id` (its own number) that the pinned version
 /// no longer has, while such a server's packet is read on this thread. The readers read its value past and
 /// drop it.
 pub fn dropped_component(id: i32) -> Option<&'static str> {
     match ACTIVE.get() {
-        Some((ids, Way::Up | Way::Native)) => ids
+        Some((ids, Way::Up)) => ids
             .dropped_components
             .iter()
             .find(|(old, _)| i32::from(*old) == id)
@@ -467,7 +432,7 @@ pub fn dropped_component(id: i32) -> Option<&'static str> {
 }
 /// A particle type id as read or about to be written on this thread.
 pub fn particle(id: i32) -> i32 {
-    apply_up(id, |ids| ids.particle_type)
+    apply(id, |ids| ids.particle_type)
 }
 /// A block state id as read or about to be written on this thread.
 pub fn block_state(id: i32) -> i32 {
@@ -511,19 +476,11 @@ pub fn attribute(id: i32) -> i32 {
 }
 /// An entity data serializer id as read on this thread.
 pub fn entity_data_serializer(id: i32) -> i32 {
-    apply_up(id, |ids| ids.entity_data_serializer)
+    apply(id, |ids| ids.entity_data_serializer)
 }
 /// A slot display type id as read on this thread.
 pub fn slot_display(id: i32) -> i32 {
-    apply_up(id, |ids| ids.slot_display)
-}
-/// A recipe display type id as read or about to be written on this thread.
-pub fn recipe_display(id: i32) -> i32 {
-    apply_up(id, |ids| ids.recipe_display)
-}
-/// A recipe book category id as read or about to be written on this thread.
-pub fn recipe_book_category(id: i32) -> i32 {
-    apply_up(id, |ids| ids.recipe_book_category)
+    apply(id, |ids| ids.slot_display)
 }
 /// The ids on this thread now, if any.
 pub fn active() -> Option<(&'static Ids, Way)> {

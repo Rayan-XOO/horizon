@@ -10,7 +10,7 @@ fn opens_a_mod_and_calls_it() {
     };
     let data = std::env::temp_dir().join(format!("horizon-abi-{}", std::process::id()));
     // SAFETY: the test's own example mod.
-    let (m, out) = Loaded::open(lib.as_ref(), &data).unwrap();
+    let (m, out) = unsafe { Loaded::open(lib.as_ref(), &data) }.unwrap();
     assert_eq!(out.log, ["hello from a prebuilt mod"]);
     let game = State {
         in_world: true,

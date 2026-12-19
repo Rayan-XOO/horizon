@@ -54,7 +54,6 @@ pub(super) const HELP: &[&str] = &[
     "break X Y Z [--timeout S]      mine a block until it breaks; reports drops and pickups",
     "place X Y Z [--item ITEM] [--sneak]  place the held (or given) item at a position",
     "interact X Y Z [FACE] [--sneak]  right-click a block (open a door, chest, crafting table...)",
-    "use-entity [ID]                right-click an entity (trade with a villager, open a horse's saddlebags)",
     "use-item [--hold S]            right-click with the held item (eat, drink, throw, draw a bow)",
     "select SLOT|ITEM               select a hotbar slot (1-9) or the hotbar slot holding ITEM",
     "drop [all]                     drop one of the held item (all: the stack)",
@@ -256,12 +255,6 @@ enum TaskKind {
         health: Option<f32>,
         report_tick: u64,
     },
-    UseEntity {
-        id: Option<u32>,
-        screen_before: &'static str,
-        report_tick: u64,
-        entity_targeted: bool,
-    },
 }
 impl TaskKind {
     /// Whether the keys and buttons are released when the task ends. A wait
@@ -294,9 +287,6 @@ struct Break {
     collect_until: Option<u64>,
     broke_tick: u64,
     drops: BTreeMap<u32, ItemStack>,
-    /// The break's crumb particles seen on `pos` since it started: what a
-    /// window's crack effect draws each dig tick.
-    particles: u64,
 }
 /// A right click made while sneaking (placing against a crafting table or a
 /// chest instead of opening it): the sneak key is held for a couple of ticks
@@ -1132,7 +1122,6 @@ impl Game<'_> {
                 | "break"
                 | "place"
                 | "interact"
-                | "use-entity"
                 | "use-item"
                 | "attack"
                 | "wait"
@@ -1424,49 +1413,6 @@ impl Game<'_> {
                     5.0,
                 )
             }
-            "use-entity" => {
-                self.playing()?;
-                let id = a.pos.first().map(|i| i.parse::<u32>()).transpose()?;
-                let mut turned = false;
-                if let Some(id) = id {
-                    let m = self
-                        .mobs
-                        .iter()
-                        .find(|m| m.id == id)
-                        .ok_or_else(|| format!("no entity {id}"))?;
-                    let c = m.center();
-                    self.face_point(c)?;
-                    turned = true;
-                }
-                // face_point above moves the view after the tick cached its
-                // pick (tick_mob), so the click would use the old ray and miss
-                // the mob it was just made to look at (#9442). Take the hit
-                // along the view as it now stands.
-                let target = if turned {
-                    self.mob_hit_now().map(|(i, _, _)| self.mobs[i].id)
-                } else {
-                    self.mob_hit().map(|(i, _, _)| self.mobs[i].id)
-                };
-                if id.is_some() && target != id {
-                    return Err("that entity is out of reach or hidden; get closer".into());
-                }
-                let entity_targeted = self.entity_targeted();
-                let screen_before = self.screen_label();
-                let report_tick = self.ticks + 4;
-                self.agent_mouse(MouseButton::Right, true)?;
-                self.agent_mouse(MouseButton::Right, false)?;
-                self.start_task(
-                    "use-entity",
-                    TaskKind::UseEntity {
-                        id: target,
-                        screen_before,
-                        report_tick,
-                        entity_targeted,
-                    },
-                    reply,
-                    5.0,
-                )
-            }
             "break" => {
                 self.require_playing_screen()?;
                 let pos = a.block_pos(0)?;
@@ -1485,7 +1431,6 @@ impl Game<'_> {
                     collect_until: None,
                     broke_tick: 0,
                     drops: BTreeMap::new(),
-                    particles: 0,
                 };
                 self.agent_mouse(MouseButton::Left, true)?;
                 self.start_task("break", TaskKind::Break(Box::new(task)), reply, timeout)
@@ -2225,28 +2170,6 @@ impl Game<'_> {
                     "hit": id.is_some(),
                 }))
             }
-            TaskKind::UseEntity {
-                id,
-                screen_before,
-                report_tick,
-                entity_targeted,
-            } => {
-                if self.ticks < *report_tick && !timed_out {
-                    return None;
-                }
-                let opened = self.screen_label() != *screen_before;
-                if !opened && self.remote.is_some() && self.ticks < *report_tick + 20 && !timed_out
-                {
-                    return None;
-                }
-                Some(json!({
-                    "ok": true,
-                    "target": id,
-                    "screen": self.screen_label(),
-                    "opened": opened,
-                    "entity_targeted": entity_targeted,
-                }))
-            }
         }
     }
 
@@ -2405,9 +2328,6 @@ impl Game<'_> {
                 return None;
             }
         }
-        // The crack's crumbs: terrain particles the window spawned in the
-        // block while it was mined (`ClientLevel.addBreakingParticles`).
-        b.particles = self.particles.count_terrain_within(b.pos, 1.0) as u64;
         // New item entities near the block are its drops.
         let centre = b.pos.map(|v| f64::from(v) + 0.5);
         for item in &self.dropped {
@@ -2432,7 +2352,6 @@ impl Game<'_> {
             "block_before": self.state_string(b.before),
             "block": self.state_string(state),
             "ticks": b.broke_tick - b.started_tick,
-            "crack_particles": b.particles,
             "drops": counts(b.drops.values().cloned()),
             "picked_up": delta(&b.inventory, &self.inventory_counts()),
             "held": self.held().map(|s| self.stack_value(s)),
@@ -2448,8 +2367,6 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{ray_box, view_vector};
-    use horizon_core::geometry::{Aabb, Vec3};
 
     #[test]
     #[ignore = "daily"]
@@ -2502,42 +2419,6 @@ mod tests {
             from_y: 64.0,
         };
         assert!(jump.releases_input());
-    }
-
-    #[test]
-    fn a_use_entity_task_releases_its_click() {
-        let use_entity = TaskKind::UseEntity {
-            id: Some(42),
-            screen_before: "playing",
-            report_tick: 8,
-            entity_targeted: true,
-        };
-        assert!(use_entity.releases_input());
-    }
-
-    #[test]
-    fn a_fresh_aim_follows_the_turned_view() {
-        // A mob a block north (yaw 0 looks +z here) and one 3.2 east (yaw
-        // -90, like `face_point` turning towards it). The ray the tick cached
-        // for the first stays put; the aim taken after turning finds the
-        // second instead, which is what `use-entity ID` clicks after it turns.
-        let boxed = |lo: [f64; 3], hi: [f64; 3]| {
-            Aabb::new(
-                Vec3::new(lo[0], lo[1], lo[2]),
-                Vec3::new(hi[0], hi[1], hi[2]),
-            )
-        };
-        let north = boxed([-0.3, 0.0, -1.3], [0.3, 1.8, -0.7]);
-        let east = boxed([2.7, 0.0, -0.3], [3.3, 1.8, 0.3]);
-        let eye = [0.0, 1.62, 0.0];
-        let reach = 4.5;
-        let hit = |yaw: f32| {
-            [north, east]
-                .into_iter()
-                .find(|b| ray_box(eye, view_vector(yaw, 0.0), reach, *b).is_some())
-        };
-        assert_eq!(hit(180.0), Some(north));
-        assert_eq!(hit(-90.0), Some(east));
     }
 
     #[test]

@@ -416,6 +416,16 @@ impl Manifest {
         Some(format!("it has a [native.{table}] table"))
     }
 
+    /// The MANIFEST inside a native .hnmod (its content's), when it carries one.
+    pub fn of_bundle(path: &Path) -> Result<Self, String> {
+        use std::io::Read as _;
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let mut entry = zip.by_name(MANIFEST).map_err(|e| format!("{MANIFEST}: {e}"))?;
+        let mut text = String::new();
+        (&mut entry).take(1 << 20).read_to_string(&mut text).map_err(|e| format!("{MANIFEST}: {e}"))?;
+        Self::parse(&text)
+    }
     pub fn parse(text: &str) -> Result<Self, String> {
         Self::parse_with(text, Rules::Current)
     }

@@ -1,6 +1,6 @@
-//! Prebuilt native mods (docs/android-mods.md): Android and opt-in Linux
-//! testing open the library a `.hnmod` carries for the current target
-//! (`binaries` in `horizon-native.json`) and call it
+//! Prebuilt native mods (docs/android-mods.md): where the game can't build a
+//! `.hnmod` from its sources (Android), it opens the library the bundle
+//! carries for this target (`binaries` in `horizon-native.json`) and calls it
 //! through `horizon-native-abi` at its tick, HUD, keys and commands. A
 //! bundle with no library for this target gets a row saying so.
 //!
@@ -14,7 +14,7 @@ use horizon_client::{
     hud::HudBatch,
     mod_list::{self, Installed, NativePage},
 };
-use horizon_mods::index::native::Bundle;
+use horizon_mod_package::index::hnmod::Bundle;
 use horizon_native_abi::{
     State,
     host::{Loaded, Outbox},
@@ -25,13 +25,8 @@ use std::path::{Path, PathBuf};
 /// The folder players drop `.hnmod` files into, beside `options.txt`.
 pub(super) const DIR: &str = "mods";
 
-/// Android opens prebuilt mods. Linux can use the same loader for local tests.
-pub(super) fn enabled() -> bool {
-    cfg!(target_os = "android")
-        || (cfg!(target_os = "linux")
-            && horizon_native_abi::host::target().is_some()
-            && std::env::var_os("HORIZON_PREBUILT_MODS").is_some_and(|value| value == "1"))
-}
+/// Whether this game opens prebuilt mods: only where it can't build them.
+pub(super) const ON: bool = cfg!(target_os = "android");
 
 /// One prebuilt mod found at start.
 pub(super) struct Prebuilt {
@@ -39,7 +34,7 @@ pub(super) struct Prebuilt {
     /// Its name (its content's `horizon-mod.toml`, else its id) and its row's title.
     name: String,
     title: String,
-    /// An SDK mod (`sdk_mods.rs`), driven there.
+    /// An SDK mod (mod ABI 4, `sdk_mods.rs`), driven there.
     sdk: bool,
     /// The library in the app's own storage, opened when the mod is first on.
     lib: PathBuf,
@@ -181,7 +176,7 @@ pub(super) fn scan(
         let mut r = row(m.id.clone(), title.clone(), None);
         r.native = Some(NativePage::default());
         rows.push(r);
-        let name = horizon_mods::Manifest::of_bundle(&path).map_or_else(|_| m.id.clone(), |c| c.name);
+        let name = horizon_mod_package::Manifest::of_bundle(&path).map_or_else(|_| m.id.clone(), |c| c.name);
         mods.push(Prebuilt {
             id: m.id.clone(),
             name,
@@ -219,18 +214,13 @@ impl Game<'_> {
         if !self.native_window() {
             return;
         }
-        let (root, libs) = if cfg!(target_os = "linux") {
-            let root = Self::game_dir();
-            let libs = root.join(".horizon-mod-libs");
-            (root, libs)
-        } else {
-            let mut root = Self::options_path();
-            root.pop();
-            (root, lib_dir())
-        };
-        let dirs = [root.join(DIR), root.join(mod_list::NATIVE_DIR)];
+        let options = Self::options_path();
+        let dirs = [
+            options.with_file_name(DIR),
+            options.with_file_name(mod_list::NATIVE_DIR),
+        ];
         let _ = std::fs::create_dir_all(&dirs[0]);
-        let (rows, mods) = scan(&dirs, horizon_native_abi::host::target(), &libs);
+        let (rows, mods) = scan(&dirs, horizon_native_abi::host::target(), &lib_dir());
         let installed = &mut self.settings.mods.installed;
         installed.retain(|r| !rows.iter().any(|n| n.id == r.id && !n.id.is_empty()));
         installed.extend(rows);
@@ -247,17 +237,13 @@ impl Game<'_> {
     }
     /// Opens the mods that are on and not open yet.
     fn open_prebuilt_mods(&mut self) {
-        let opening = self.prebuilt.mods.iter().any(|m| m.loaded.is_none() && !m.failed && !m.sdk && self.native_on(&m.id));
-        if opening && let Some(free) = free_tls_keys() {
-            log::info!("Horizon: {free} thread-local keys free before the mods open");
-        }
         let home = Self::options_path().with_file_name(mod_list::DIR);
         for i in 0..self.prebuilt.mods.len() {
             let m = &self.prebuilt.mods[i];
-            if m.loaded.is_some() || m.failed || m.sdk || !self.native_on(&m.id) {
+            if m.loaded.is_some() || m.failed || m.sdk || !self.on(&m.id) {
                 continue;
             }
-            // A prebuilt SDK mod: driven by `sdk_mods.rs`.
+            // A prebuilt SDK mod (mod ABI 4): driven by `sdk_mods.rs`.
             match super::sdk_mods::open(&m.id, &m.name, &m.title, &m.lib) {
                 Ok(true) => {
                     log::info!("Horizon: SDK mod {} opened ({})", m.id, m.lib.display());
@@ -269,7 +255,8 @@ impl Game<'_> {
             }
             let m = &self.prebuilt.mods[i];
             let data = home.join(".horizon-mod-data").join(&m.id);
-            let opened = Loaded::open(&m.lib, &data);
+            // SAFETY: the player installed the mod and left it on; it runs with the game's rights.
+            let opened = Loaded::open_trusted(&m.lib, &data);
             let id = m.id.clone();
             match opened {
                 Ok((loaded, out)) => {
@@ -312,19 +299,12 @@ impl Game<'_> {
             }
         }
     }
-    /// The entity culling in effect: the player's own setting, else a mod's.
-    pub(super) fn entity_culling_mode(&self) -> EntityCullingMode {
-        match self.settings.horizon.entity_culling {
-            EntityCullingMode::Off => self.prebuilt.asked.entity_culling.unwrap_or(EntityCullingMode::Off),
-            mode => mode,
-        }
-    }
     fn prebuilt_state(&self) -> State {
         let player = self.native_player();
         let aim = player.is_some().then(|| self.prebuilt_far_aim()).flatten();
         State {
             in_world: player.is_some(),
-            playing: self.native_playing(),
+            playing: self.playing(),
             x: player.as_ref().map_or(0.0, |p| p.x),
             y: player.as_ref().map_or(0.0, |p| p.y),
             z: player.as_ref().map_or(0.0, |p| p.z),
@@ -335,12 +315,6 @@ impl Game<'_> {
             aim_block: aim.map_or([0; 3], |a| a.0),
             aim_point: aim.map_or([0.0; 3], |a| a.1),
             min_y: self.world.shape.min_y,
-            player_flags: self.mod_player_flags().unwrap_or_default(),
-            time_since_rest: self.mod_time_since_rest().unwrap_or(u32::MAX),
-            attack_strength: self
-                .player
-                .as_ref()
-                .map_or(0.0, |_| self.attack_strength_scale()),
             dimension: match &*self.dim.id().to_string() {
                 "minecraft:overworld" => 0,
                 "minecraft:the_nether" => 1,
@@ -396,12 +370,6 @@ impl Game<'_> {
             .filter(|(id, _)| !disabled.contains(*id) && mods.iter().any(|m| &m.id == *id && m.loaded.is_some()))
             .fold(ModOptions::default(), |a, (_, o)| a.join(*o));
     }
-    pub(super) fn prebuilt_wants_stats(&self) -> bool {
-        self.prebuilt.mods.iter().any(|m| {
-            !self.settings.mods.disabled.contains(&m.id)
-                && m.loaded.as_ref().is_some_and(|lib| lib.abi() >= 5)
-        })
-    }
     pub(super) fn prebuilt_tick(&mut self) {
         let state = self.prebuilt_state();
         self.each_prebuilt(|m| m.tick(&state));
@@ -441,7 +409,7 @@ impl Game<'_> {
         for lines in boxes.into_iter().filter(|l| !l.is_empty()) {
             let w = lines
                 .iter()
-                .map(|(t, _)| self.native_text_width(t))
+                .map(|(t, _)| self.native_text_width(batch, t))
                 .fold(0.0, f32::max)
                 + 4.0;
             let h = lines.len() as f32 * 10.0 + 2.0;
@@ -524,32 +492,5 @@ mod tests {
         );
         assert!(found.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
-    }
-}
-
-/// The pthread keys this process can still create (Android has 128 in all), or None where it is not counted. Each
-/// prebuilt mod carries its own Rust std, which takes keys as it first runs, and a process that runs out of them aborts
-/// ("out of TLS keys"); the count is logged so a phone's budget can be read.
-pub(crate) fn free_tls_keys() -> Option<usize> {
-    #[cfg(target_os = "android")]
-    {
-        let mut keys = Vec::new();
-        while keys.len() < 4096 {
-            let mut key: libc::pthread_key_t = 0;
-            // SAFETY: `key` is valid to write, and every key made here is deleted below before anything uses it.
-            if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {
-                break;
-            }
-            keys.push(key);
-        }
-        for key in &keys {
-            // SAFETY: each key was created above and is deleted once.
-            unsafe { libc::pthread_key_delete(*key) };
-        }
-        Some(keys.len())
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        None
     }
 }

@@ -358,19 +358,6 @@ impl DensityCompiler {
                     })
                 }
             }
-            GraphNode::RarityNoise {
-                noise,
-                input,
-                mapper,
-            } => Arc::new(RarityNoiseSampler {
-                input: self.compile_raw(input)?,
-                noise: self
-                    .context
-                    .as_ref()
-                    .ok_or(CompileError::MissingSeededContext)?
-                    .noise(&self.graph, noise)?,
-                mapper,
-            }),
             GraphNode::OffsetNoise { noise, kind } => compile_shift_noise(
                 self.context
                     .as_ref()

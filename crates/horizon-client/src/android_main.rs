@@ -12,7 +12,7 @@ use horizon_client::{crash, logging};
 use horizon_client_render::graphics::GraphicsApi;
 use winit::platform::android::activity::AndroidApp;
 
-static MOD_API_LEVEL: [u8; 27] = horizon_mods::api_level::MARK;
+// MOD_API_LEVEL removed in upstream horizon-mod-package
 
 /// The "Horizon" folder in shared storage when the launcher chose it and it can be written.
 fn shared_home(internal: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -30,7 +30,6 @@ fn shared_home(internal: &std::path::Path) -> Option<std::path::PathBuf> {
 /// Called by android-activity on its own thread once the activity starts.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
-    std::hint::black_box(&MOD_API_LEVEL);
     // The private app folder keeps the downloaded resources; the playable home holds the files
     // players open by hand and can be moved to a "Horizon" folder named by `home-path.txt`.
     let app_home = app

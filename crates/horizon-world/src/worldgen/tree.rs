@@ -852,39 +852,3 @@ pub(crate) fn update_shape_at_edge<W: FeatureWorld + PlacementContext>(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod feature_size_tests {
-    use super::FeatureSize;
-
-    /// `TwoLayersFeatureSize.getSizeAtHeight`/`ThreeLayersFeatureSize`
-    /// `.getSizeAtHeight` (1.21.11): the clipping radius a tree trunk asks at
-    /// each height. The expected values are the Java formulas, not this code.
-    #[test]
-    fn feature_size_matches_vanilla_get_size_at_height() {
-        let two = FeatureSize::TwoLayers {
-            limit: 1,
-            lower: 0,
-            upper: 2,
-        };
-        for (yo, want) in [(0, 0), (1, 2), (9, 2)] {
-            assert_eq!(two.size_at_height(8, yo), want, "two layers y={yo}");
-        }
-
-        let three = FeatureSize::ThreeLayers {
-            limit: 1,
-            upper_limit: 1,
-            lower: 0,
-            middle: 6,
-            upper: 2,
-        };
-        // limit 1: y<1 lower; y>=treeHeight-upperLimit upper; else middle.
-        for (tree, yo, want) in [(8, 0, 0), (8, 1, 6), (8, 6, 6), (8, 7, 2), (8, 100, 2)] {
-            assert_eq!(
-                three.size_at_height(tree, yo),
-                want,
-                "three layers tree={tree} y={yo}"
-            );
-        }
-    }
-}

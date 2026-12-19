@@ -551,7 +551,6 @@ mod tests {
     fn the_handshake_states_the_older_protocol_and_moves_both_directions() {
         for (version, protocol) in [
             (ServerVersion::V26_2, 776),
-            (ServerVersion::V1_21_11, 774),
             (ServerVersion::V1_21_8, 772),
             (ServerVersion::V1_21_6, 771),
             (ServerVersion::V1_21_5, 770),

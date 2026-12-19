@@ -28,7 +28,6 @@ pub struct RootSystemFeature {
     required_vertical_space: i32,
     level_test_distance: i32,
     max_level_deviation: i32,
-    stop_at_surface: bool,
     root_radius: i32,
     root_replaceable: Arc<BTreeSet<BlockStateId>>,
     root_provider: BlockStateProvider,
@@ -69,11 +68,6 @@ impl RootSystemFeature {
             required_vertical_space: int("required_vertical_space_for_tree", 1, 64)?,
             level_test_distance: int("level_test_distance", 0, 16)?,
             max_level_deviation: int("max_level_deviation", 0, 64)?,
-            stop_at_surface: object
-                .get("stop_at_surface")
-                .map(|value| serde_json::from_str(value.get()))
-                .transpose()?
-                .unwrap_or(true),
             root_radius: int("root_radius", 1, 64)?,
             root_replaceable: decoder.block_set(required(&object, "root_replaceable")?)?,
             root_provider: decoder.provider(required(&object, "root_state_provider")?)?,
@@ -152,18 +146,15 @@ impl RootSystemFeature {
         let mut working = origin;
         for y in 0..self.root_column_max_height {
             working = tb::offset(working, 0, 1, 0);
-            // 1.21.11 scans the configured column without consulting the heightmap.
-            if self.stop_at_surface {
-                let surface = world
-                    .height(
-                        crate::heightmap::HeightmapType::WorldSurface,
-                        working[0],
-                        working[2],
-                    )
-                    .map_err(query)?;
-                if surface < working[1] {
-                    return Ok(false);
-                }
+            let surface = world
+                .height(
+                    crate::heightmap::HeightmapType::WorldSurface,
+                    working[0],
+                    working[2],
+                )
+                .map_err(query)?;
+            if surface < working[1] {
+                return Ok(false);
             }
             if self
                 .allowed_tree_position

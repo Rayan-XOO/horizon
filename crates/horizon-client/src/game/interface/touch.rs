@@ -1011,7 +1011,7 @@ impl Gui {
     /// The close (back) button over menus and containers, top right: the creative screen's X,
     /// the same size.
     fn close(&self) -> ([f32; 2], f32) {
-        let r = horizon_client::creative::CLOSE_SIZE / 2.0;
+        let r = 26.0_f32 / 2.0;
         ([self.w - 34.0, 24.0], r)
     }
     fn close_hit(&self, p: [f32; 2]) -> bool {
@@ -1210,7 +1210,7 @@ fn dpad_radius(half: f32) -> f32 {
 
 /// The touch buttons' pixel icons, 16 x 16 (`assets/touch/icons.txt`, drawn for
 /// Horizon; not taken from any game's textures).
-const ICONS_SRC: &str = include_str!("../../assets/touch/icons.txt");
+const ICONS_SRC: &str = include_str!("../../../assets/touch/icons.txt");
 const ICON_N: usize = 16;
 
 fn icon_rows(name: &str) -> Option<&'static [u16; ICON_N]> {
@@ -1475,8 +1475,8 @@ fn icon(batch: &mut HudBatch, atlas: &HudAtlas, id: Id, c: [f32; 2], r: f32, col
 
 impl Game<'_> {
     fn touch_gui(&self) -> Option<(Gui, f32)> {
-        let batch = self.gui_scale()?;
-        Some((Gui { w: batch.width, h: batch.height }, batch.scale))
+        let m = self.pointer_metrics()?;
+        Some((Gui { w: m.width, h: m.height }, m.scale))
     }
 
     /// Screens that are lists (options, video settings, world options, chat, stats, friends,
@@ -1531,15 +1531,16 @@ impl Game<'_> {
     /// Whether the pointer (where a tap just went down) is inside a text field's box.
     fn touch_tap_on_field(&self) -> bool {
         let targets = self.pad_visible_targets();
-        if super::pad_menu::field_at(&targets, self.cursor) {
+        let cursor = self.cursor.pixel();
+        if super::pad_menu::field_at(&targets, cursor) {
             return true;
         }
         self.sign_edit.is_some()
             && !targets.iter().any(|t| {
                 let [x, y, w, h] = t.rect;
                 t.kind == horizon_client::widgets::Kind::Button
-                    && (x..x + w).contains(&self.cursor.0)
-                    && (y..y + h).contains(&self.cursor.1)
+                    && (x..x + w).contains(&cursor.0)
+                    && (y..y + h).contains(&cursor.1)
             })
     }
 
@@ -1550,7 +1551,7 @@ impl Game<'_> {
         matches!(self.screen, Screen::Chat | Screen::CommandBlock)
             || self.sign_edit.is_some()
             || self.book.is_some()
-            || (self.screen == Screen::Creative && self.creative_screen.tab().search && !self.creative_screen.osk_closed)
+            || (self.screen == Screen::Creative && self.creative_screen.tab().search)
             || self.recipe_search_focused()
             || self.station_typing()
             || self.pad_typing()
@@ -2451,11 +2452,9 @@ impl Game<'_> {
                     self.physical_keys.remove(&key);
                 }
                 let _ = self.mapped_key(key, pressed, false, key, Source::Keyboard);
-                self.native_key_event(key, pressed, false);
             }
         } else if let Some(button) = b.mouse() {
             let _ = self.mouse_mapping(button, pressed, Source::Keyboard);
-            self.native_mouse_event(button, pressed);
         } else if let Some(key) = b.key() {
             if pressed {
                 self.physical_keys.insert(key);
@@ -2463,7 +2462,6 @@ impl Game<'_> {
                 self.physical_keys.remove(&key);
             }
             let _ = self.mapped_key_event(key, pressed, false);
-            self.native_key_event(key, pressed, false);
         } else if pressed && b.bind.starts_with('/') {
             self.handle_chat_input(&b.bind);
         }

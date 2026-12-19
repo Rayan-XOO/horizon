@@ -42,10 +42,6 @@ pub(crate) const FLUID_SOURCE: u32 = 1 << 26;
 /// Fluid amount 8 (sources and falling fluids).
 pub(crate) const FLUID_FULL: u32 = 1 << 27;
 pub(crate) const BASE_STONE_OVERWORLD: u32 = 1 << 28;
-/// `minecraft:dripstone_replaceable_blocks`: the states dripstone features
-/// replace with dripstone block and treat as a face to grow from
-/// (`DripstoneUtils.isDripstoneBase`/`placeDripstoneBlockIfPossible`).
-pub(crate) const DRIPSTONE_REPLACEABLE: u32 = 1 << 29;
 
 /// Immutable per-state facts. Missing tags or blocks are empty classifications.
 pub struct TreeBlocks {
@@ -149,11 +145,6 @@ impl TreeBlocks {
         mark_tag(
             "minecraft:features_cannot_replace",
             FEATURES_CANNOT_REPLACE,
-            &mut flags,
-        );
-        mark_tag(
-            "minecraft:dripstone_replaceable_blocks",
-            DRIPSTONE_REPLACEABLE,
             &mut flags,
         );
         for (name, flag) in [

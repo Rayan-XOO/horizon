@@ -20,9 +20,7 @@ use std::ffi::c_void;
 
 /// The ABI version. Raised only when a field is added at the end of a
 /// struct below; the game opens a mod whose `abi` is this or lower.
-/// ABI 5 appends [`State::player_flags`], [`State::time_since_rest`] and
-/// [`State::attack_strength`]. The SDK wire has its own version.
-pub const ABI: u32 = 5;
+pub const ABI: u32 = 4;
 // ABI 4 adds no field here: it is the prebuilt SDK mods' own entry, `horizon_sdk_entry` (crates/horizon-mod-sdk,
 // `wire`), which a library exports instead of [`ENTRY`].
 /// The symbol a mod exports: `extern "C" fn(&mut Host) -> *const ModTable`.
@@ -140,28 +138,6 @@ pub struct State {
     /// 1 the nether, 2 the end, 3 another.
     pub min_y: i32,
     pub dimension: u32,
-    /// ABI 5: movement and pose flags, see [`player_flags`].
-    pub player_flags: u32,
-    /// ABI 5: last known ticks since rest, or [`u32::MAX`] when unavailable.
-    pub time_since_rest: u32,
-    /// ABI 5: attack cooldown progress in 0..=1.
-    pub attack_strength: f32,
-}
-
-/// Bits of [`State::player_flags`] (ABI 5).
-pub mod player_flags {
-    pub const SWIMMING: u32 = 1 << 0;
-    pub const SLEEPING: u32 = 1 << 1;
-    pub const OFFHAND: u32 = 1 << 2;
-    pub const IN_WATER: u32 = 1 << 3;
-    pub const FALLING: u32 = 1 << 4;
-    pub const FALL_FLYING: u32 = 1 << 5;
-    pub const SNEAKING: u32 = 1 << 6;
-    pub const SPRINTING: u32 = 1 << 7;
-    pub const CRAWLING: u32 = 1 << 8;
-    pub const RIDING: u32 = 1 << 9;
-    pub const ROWING_LEFT: u32 = 1 << 10;
-    pub const ROWING_RIGHT: u32 = 1 << 11;
 }
 
 /// What a mod's [`ENTRY`] returns: its calls, each optional, and the state

@@ -426,12 +426,8 @@ pub fn update_player_to(tag: &mut Tag, to: i32) {
 /// `HotbarManager.load`: a creative toolbar file (`hotbar.nbt`, its DataVersion
 /// 1343 when missing) brought to the current version.
 pub fn update_hotbar(tag: &mut Tag) {
-    update_hotbar_to(tag, CURRENT);
-}
-
-pub fn update_hotbar_to(tag: &mut Tag, to: i32) {
     let version = dynamic::as_int(tag.get("DataVersion"), 1343);
-    update(Ty::Hotbar, tag, version, to);
+    update(Ty::Hotbar, tag, version, CURRENT);
 }
 
 /// `TemplateSource.readStructure`: a structure template (`DataFixTypes.STRUCTURE`,

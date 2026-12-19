@@ -1291,7 +1291,7 @@ impl SyncData {
         for (effect, ambient) in effects {
             let effect = effect.trim_start_matches("minecraft:");
             let particle = super::effect_meta::particle_of(effect, ambient, |name| {
-                ids.get_or_insert_with(name, || self.codec_particle_id(name))
+                ids.get_or_insert_with(name, || self.id("minecraft:particle_type", name))
             });
             let Some(particle) = particle else {
                 continue;
@@ -1362,21 +1362,6 @@ impl SyncData {
             .iter()
             .position(|(n, _)| n == name)
             .map(|i| i as i32)
-    }
-
-    /// Shared packet structs classify particle payloads using the pinned enum.
-    pub fn codec_particle_id(&self, name: &str) -> Option<i32> {
-        let id = self.id("minecraft:particle_type", name)?;
-        if horizon_core::profile::GameProfile::selected()
-            == horizon_core::profile::GameProfile::V1_21_11
-        {
-            horizon_protocol::adapter::ServerVersion::V1_21_11
-                .ids()?
-                .particle_type
-                .up(id)
-        } else {
-            Some(id)
-        }
     }
 
     /// ClientboundRegistryDataPacket per registry. With `known_pack` the

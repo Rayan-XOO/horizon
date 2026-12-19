@@ -334,17 +334,7 @@ impl FeatureCatalog {
                 object.insert("vegetation_feature".into(), raw(expanded)?);
                 changed = true;
             }
-            "minecraft:coral_tree" | "minecraft:coral_claw" | "minecraft:coral_mushroom" => {
-                // 1.21.11's empty config has no nested feature; expand only 26.3's.
-                if let Some(value) = super::optional(&object, "feature") {
-                    let expanded = self.expand_placed(value, depth + 1, work)?;
-                    object.insert("feature".into(), raw(expanded)?);
-                }
-            }
-            "minecraft:root_system"
-            | "minecraft:random_patch"
-            | "minecraft:flower"
-            | "minecraft:no_bonemeal_flower" => {
+            "minecraft:coral_tree" | "minecraft:coral_claw" | "minecraft:root_system" => {
                 let expanded =
                     self.expand_placed(required(&object, "feature")?, depth + 1, work)?;
                 object.insert("feature".into(), raw(expanded)?);

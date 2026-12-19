@@ -628,7 +628,7 @@ impl Game<'_> {
             // cracking particles.
             let d = &self.clicks.destroying;
             if d.active && d.ticks > ticks {
-                let (pos, first) = (d.pos, super::block_breaking::hit_sound_tick(d.ticks as u32));
+                let (pos, first) = (d.pos, (d.ticks as u32 - 1).is_multiple_of(4));
                 let state = self.world.block(pos[0], pos[1], pos[2]);
                 if first {
                     let face = horizon_core::geometry::Direction::ALL[d.face as usize].normal();
@@ -1347,13 +1347,6 @@ impl Game<'_> {
             using,
         )
     }
-    /// First-person equip heights and swing progress, in main/off hand order.
-    pub(super) fn first_person_hand_animation(&self, partial: f32) -> ([f32; 2], [f32; 2]) {
-        let mut swings = [0.0; 2];
-        swings[usize::from(self.swing.attack_hand() == Hand::Off)] = self.swing.animation(partial);
-        (self.heights.interpolated(partial), swings)
-    }
-
     /// The visible main- and off-hand items.
     pub(super) fn visible_hand_items(&self) -> [Option<ItemStack>; 2] {
         [

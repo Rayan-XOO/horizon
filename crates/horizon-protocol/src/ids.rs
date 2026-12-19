@@ -497,7 +497,6 @@ pub mod play {
         pub const USE_ITEM_ON: i32 = 66;
         pub const USE_ITEM: i32 = 67;
         pub const CUSTOM_CLICK_ACTION: i32 = 68;
-        pub const SWING_HAND: i32 = 69;
         /// Packet names indexed by id.
         pub const NAMES: &[&str] = &[
             "accept_teleportation",

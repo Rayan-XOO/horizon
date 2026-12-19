@@ -412,15 +412,10 @@ impl ClientSession {
     /// version has no such packet.
     pub fn serverbound(&self, id: i32, payload: Vec<u8>) -> Result<Option<(i32, Vec<u8>)>> {
         let state = self.reading();
+        // 26.3's punch took over the older swing of the main hand; an off-hand swing has no packet there.
         if state == State::Play && id == swing_id(self.version) {
             let hand = Reader::new(&payload).varint()?;
-            return Ok(Some(if hand == 0 {
-                (packet_ids::play::serverbound::PUNCH, Vec::new())
-            } else {
-                let mut w = Writer::new();
-                w.varint(hand);
-                (packet_ids::play::serverbound::SWING_HAND, w.data)
-            }));
+            return Ok((hand == 0).then_some((packet_ids::play::serverbound::PUNCH, Vec::new())));
         }
         if state == State::Play && Some(id) == old_pick_item_id(self.version) {
             return self.pick_item(&payload);
@@ -3132,16 +3127,14 @@ mod tests {
     }
 
     #[test]
-    fn a_26_2_main_hand_swing_is_a_punch_and_an_off_hand_one_keeps_its_hand() {
+    fn a_26_2_main_hand_swing_is_a_punch_and_an_off_hand_one_nothing() {
         let s = in_play();
+        // swing: 63 in 26.2, its hand a VarInt (0 main, 1 off); 26.3's punch has no payload.
         assert_eq!(
             s.serverbound(63, vec![0]).unwrap(),
             Some((packet_ids::play::serverbound::PUNCH, Vec::new()))
         );
-        assert_eq!(
-            s.serverbound(63, vec![1]).unwrap(),
-            Some((packet_ids::play::serverbound::SWING_HAND, vec![1]))
-        );
+        assert_eq!(s.serverbound(63, vec![1]).unwrap(), None);
     }
 
     #[test]

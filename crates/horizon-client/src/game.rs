@@ -1,5 +1,6 @@
 //! The playable game loop: streaming world, player simulation at 20 ticks/s,
 //! block interaction, inventory and HUD.
+pub static EMERGENCY_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use key_codes::{
     container_key_clones, drop_held_behind_dialog, follow_named_keymap, gameplay_has_keyboard,
     glfw_button, glfw_modifiers, keyboard_button,
@@ -8829,9 +8830,6 @@ impl Game<'_> {
             camera.z.floor() as i32,
         ];
         // The camera inside an opaque block sees nothing through it: disable.
-        if let Some(r) = self.renderer.as_mut() {
-            r.set_opaque_split(self.settings.horizon.opaque_split);
-        }
         let cave_culling = self.settings.horizon.cave_culling
             && !self
                 .res

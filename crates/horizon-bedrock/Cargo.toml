@@ -10,6 +10,7 @@ description = "Bedrock Edition players on a Horizon world: RakNet, the Bedrock l
 horizon-protocol = { path = "../horizon-protocol" }
 # Java NBT (sign block entities) as horizon-protocol decodes it.
 horizon-world = { path = "../horizon-world" }
+horizon-core = { path = "../horizon-core" }
 # What the bridge does goes to the game's log (logs/latest.log); the probe prints it.
 log = "0.4"
 p384 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }

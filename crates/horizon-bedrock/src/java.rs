@@ -177,8 +177,8 @@ const HANGING_SIGN: i32 = 8;
 
 /// A sign's text from its block entity tag: each side's messages (text components) as plain
 /// lines, its dye and glow. None for other block entities.
-fn sign_text(kind: i32, tag: &horizon_world::nbt::Tag) -> Option<crate::world::SignText> {
-    use horizon_world::nbt::Tag;
+fn sign_text(kind: i32, tag: &horizon_core::nbt::Tag) -> Option<crate::world::SignText> {
+    use horizon_core::nbt::Tag;
     if kind != SIGN && kind != HANGING_SIGN {
         return None;
     }
@@ -530,7 +530,7 @@ impl JavaSession {
     }
 
     pub fn swing(&self) {
-        self.send(play::Serverbound::SwingHand(play::SwingHand { hand: 0 }).encode());
+        self.send(play::Serverbound::Punch(horizon_protocol::packets::Empty {}).encode());
     }
 
     fn send(&self, body: Vec<u8>) {

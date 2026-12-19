@@ -51,13 +51,7 @@ impl CanyonCarver {
                 horizontal_radius_factor: provider("horizontal_radius_factor")?,
                 vertical_radius_default_factor: scalar(&shape, "vertical_radius_default_factor")?,
                 vertical_radius_center_factor: scalar(&shape, "vertical_radius_center_factor")?,
-                // 1.21.11 replaces the y scale with the vertical radius pair
-                // above; its exact carving shape is not ported, so the vertical
-                // radius stays the horizontal one.
-                y_scale: match shape.get("y_scale") {
-                    Some(raw) => FloatProvider::from_json(raw.get())?,
-                    None => FloatProvider::Constant(1.0),
-                },
+                y_scale: provider("y_scale")?,
             },
         })
     }

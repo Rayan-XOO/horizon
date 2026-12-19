@@ -201,7 +201,7 @@ impl Game<'_> {
             log::Level::Info,
             &format!(
                 "Starting integrated minecraft server version {}",
-                horizon_core::profile::GameProfile::selected().name()
+                horizon_core::VANILLA_VERSION
             ),
         );
         self.open_integrated(folder, name, seed, creative, create)
@@ -314,7 +314,6 @@ impl Game<'_> {
         // title screen is nonsense.
         self.repro_world_closed();
         self.clear_waypoints();
-        super::sdk_mods::server_chat_clear();
         self.post_effects.clear();
         self.spectated_post_effect = None;
         self.spectated_effect_active = false;

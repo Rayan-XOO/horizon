@@ -1,7 +1,7 @@
 //! Registered entity defaults and lazy attribute instances. Cross-attribute bulk
 //! mutation/serialization order is deliberately outside this per-attribute API.
 use super::{Definition, Instance, Observer};
-use crate::compression::invalid;
+use crate::{DATA_VERSION, compression::invalid};
 use serde_json::Value;
 use std::{collections::BTreeMap, convert::Infallible, fmt, io, sync::Arc};
 
@@ -221,17 +221,7 @@ impl Catalog {
     /// Imports a version-checked export of registered definitions and actual
     /// DefaultAttributes suppliers. Defaults contain base values, not instances.
     pub fn from_json(v: &Value) -> io::Result<Self> {
-        Self::from_json_for_profile(v, horizon_core::profile::GameProfile::selected())
-    }
-
-    fn from_json_for_profile(
-        v: &Value,
-        profile: horizon_core::profile::GameProfile,
-    ) -> io::Result<Self> {
-        let version = v["data_version"]
-            .as_i64()
-            .and_then(|v| i32::try_from(v).ok());
-        if !version.is_some_and(|version| profile.accepts_data_version(version)) {
+        if v["data_version"].as_i64() != Some(i64::from(DATA_VERSION)) {
             return Err(invalid("attribute catalog data version mismatch"));
         }
         let mut attributes = Vec::new();
@@ -281,14 +271,6 @@ impl Catalog {
                     .get(name)
                     .ok_or_else(|| invalid("unknown supplier attribute"))?;
                 bases[id.0] = Some(number(base)?);
-            }
-            // Early 1.21.11 tables registered this attribute without adding it
-            // to the player supplier. Damage needs the supplier's value.
-            if profile == horizon_core::profile::GameProfile::V1_21_11
-                && entity == "minecraft:player"
-                && let Some(id) = ids.get("minecraft:max_absorption")
-            {
-                bases[id.0].get_or_insert(attributes[id.0].definition.default_value());
             }
             defaults.insert(entity.clone(), Arc::from(bases));
         }
@@ -559,37 +541,6 @@ impl Catalog {
             updates: vec![false; n],
             sync: vec![false; n],
         })
-    }
-}
-
-#[cfg(test)]
-mod profile_tests {
-    use super::*;
-    use horizon_core::profile::GameProfile;
-
-    #[test]
-    fn earlier_1211_player_suppliers_keep_the_registered_absorption_default() {
-        for profile in [GameProfile::V1_21_11, GameProfile::Pinned] {
-            let catalog = Catalog::from_json_for_profile(
-                &serde_json::json!({
-                    "data_version": profile.data_version(),
-                    "attributes": [{
-                        "id": "minecraft:max_absorption",
-                        "default": "0000000000000000",
-                        "syncable": false
-                    }],
-                    "entities": {"minecraft:player": {}, "minecraft:zombie": {}}
-                }),
-                profile,
-            )
-            .unwrap();
-            let id = catalog.id("minecraft:max_absorption").unwrap();
-            assert_eq!(
-                catalog.default_base("minecraft:player", id),
-                (profile == GameProfile::V1_21_11).then_some(0.0)
-            );
-            assert_eq!(catalog.default_base("minecraft:zombie", id), None);
-        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

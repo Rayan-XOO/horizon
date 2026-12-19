@@ -19,42 +19,6 @@ use std::{collections::BTreeSet, sync::Arc};
 fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
     FeatureExecutionError::Query(error)
 }
-/// The first of `names` the object carries: 1.21.11 renamed several
-/// cluster fields (`dripstone_block_layer_thickness`,
-/// `chance_of_dripstone_column_...`) that 26.3 keeps as `speleothem_...`.
-fn first_field<'a>(
-    object: &'a Object,
-    names: &[&'static str],
-) -> Result<(&'a serde_json::value::RawValue, &'static str), DecodeError> {
-    let Some(&last) = names.last() else {
-        return Err(DecodeError::Field("field list"));
-    };
-    for &name in names {
-        if let Some(raw) = optional(object, name) {
-            return Ok((raw, name));
-        }
-    }
-    Err(DecodeError::Field(last))
-}
-/// The states a dripstone feature replaces and grows from: the config's
-/// `replaceable_blocks` when a pack carries it, else vanilla 1.21.11's
-/// `minecraft:dripstone_replaceable_blocks` tag
-/// (`DripstoneUtils.placeDripstoneBlockIfPossible`). 1.21.11's
-/// `dripstone_cluster` and `large_dripstone` configurations have no such field.
-fn dripstone_replaceable(
-    decoder: &TreeDecoder<'_, '_>,
-    object: &Object,
-) -> Result<Arc<BTreeSet<BlockStateId>>, DecodeError> {
-    if let Some(raw) = optional(object, "replaceable_blocks") {
-        return decoder.block_set(raw);
-    }
-    Ok(decoder
-        .bindings
-        .tags
-        .get("minecraft:dripstone_replaceable_blocks")
-        .cloned()
-        .unwrap_or_default())
-}
 /// Column.scan result: optional floor and ceiling edge heights.
 #[derive(Clone, Copy, Debug)]
 struct Column {
@@ -240,15 +204,6 @@ fn block_state(
         .decode(raw.get(), false)
         .map_err(|e| DecodeError::Registry(e.to_string()))
 }
-fn default_state(
-    bindings: &FeatureBlockBindings<'_>,
-    name: &str,
-) -> Result<BlockStateId, DecodeError> {
-    bindings
-        .registry()
-        .default_state(name)
-        .ok_or(DecodeError::Field("dripstone block"))
-}
 fn clamped_lerp(factor: f64, min: f64, max: f64) -> f64 {
     if factor < 0.0 {
         min
@@ -291,11 +246,7 @@ impl SpeleothemClusterFeature {
         remaining: &mut usize,
     ) -> Result<Self, DecodeError> {
         let object: Object = serde_json::from_str(json)?;
-        // 1.21.11 names this feature `dripstone_cluster`; 26.3 `speleothem_cluster`.
-        if !matches!(
-            kind(&object)?.as_str(),
-            "minecraft:speleothem_cluster" | "minecraft:dripstone_cluster"
-        ) {
+        if kind(&object)? != "minecraft:speleothem_cluster" {
             return Err(DecodeError::Field("speleothem cluster type"));
         }
         let mut decoder = TreeDecoder {
@@ -309,15 +260,9 @@ impl SpeleothemClusterFeature {
         Ok(Self {
             speleothem: Speleothem::new(
                 bindings,
-                match optional(&object, "base_block") {
-                    Some(raw) => block_state(bindings, raw)?,
-                    None => default_state(bindings, "minecraft:dripstone_block")?,
-                },
-                match optional(&object, "pointed_block") {
-                    Some(raw) => block_state(bindings, raw)?,
-                    None => default_state(bindings, "minecraft:pointed_dripstone")?,
-                },
-                dripstone_replaceable(&decoder, &object)?,
+                block_state(bindings, required(&object, "base_block")?)?,
+                block_state(bindings, required(&object, "pointed_block")?)?,
+                decoder.block_set(required(&object, "replaceable_blocks")?)?,
             )?,
             search_range: int("floor_to_ceiling_search_range", 1, 512)?,
             height: decoder.int_provider(required(&object, "height")?, 1, 128)?,
@@ -325,39 +270,21 @@ impl SpeleothemClusterFeature {
             max_height_diff: int("max_stalagmite_stalactite_height_diff", 0, 64)?,
             height_deviation: int("height_deviation", 1, 64)?,
             layer_thickness: decoder.int_provider(
-                first_field(
-                    &object,
-                    &[
-                        "speleothem_block_layer_thickness",
-                        "dripstone_block_layer_thickness",
-                    ],
-                )?
-                .0,
+                required(&object, "speleothem_block_layer_thickness")?,
                 0,
                 128,
             )?,
             density: float_provider(required(&object, "density")?, 0.0, 2.0)?,
             wetness: float_provider(required(&object, "wetness")?, 0.0, 2.0)?,
-            chance_at_max_distance: {
-                let (raw, name) = first_field(
-                    &object,
-                    &[
-                        "chance_of_speleothem_at_max_distance_from_center",
-                        "chance_of_dripstone_column_at_max_distance_from_center",
-                    ],
-                )?;
-                unit_float(raw, name)?
-            },
-            max_distance_from_edge: {
-                let (raw, name) = first_field(
-                    &object,
-                    &[
-                        "max_distance_from_edge_affecting_chance_of_speleothem",
-                        "max_distance_from_edge_affecting_chance_of_dripstone_column",
-                    ],
-                )?;
-                int_range(raw, name, 1, 64)?
-            },
+            chance_at_max_distance: unit_float(
+                required(&object, "chance_of_speleothem_at_max_distance_from_center")?,
+                "chance_of_speleothem_at_max_distance_from_center",
+            )?,
+            max_distance_from_edge: int(
+                "max_distance_from_edge_affecting_chance_of_speleothem",
+                1,
+                64,
+            )?,
             max_distance_from_center: int("max_distance_from_center_affecting_height_bias", 1, 64)?,
         })
     }
@@ -675,13 +602,13 @@ impl LargeDripstoneFeature {
                 bindings,
                 dripstone,
                 pointed,
-                dripstone_replaceable(&decoder, &object)?,
+                decoder.block_set(required(&object, "replaceable_blocks")?)?,
             )?,
             search_range: optional(&object, "floor_to_ceiling_search_range")
                 .map(|raw| int_range(raw, "floor_to_ceiling_search_range", 1, 512))
                 .transpose()?
                 .unwrap_or(30),
-            column_radius: decoder.int_provider(required(&object, "column_radius")?, 1, 60)?,
+            column_radius: decoder.int_provider(required(&object, "column_radius")?, 1, 16)?,
             height_scale: float_provider(required(&object, "height_scale")?, 0.0, 20.0)?,
             max_radius_ratio: float_range(
                 required(&object, "max_column_radius_to_cave_height_ratio")?,
@@ -885,98 +812,5 @@ impl LargeDripstoneFeature {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod dripstone_replaceable_tests {
-    use super::*;
-    use crate::{DATA_VERSION, nbt::Tag, registry::BlockRegistry};
-    use std::{collections::BTreeMap, collections::BTreeSet};
-
-    fn registry() -> BlockRegistry {
-        let names = [
-            "minecraft:air",
-            "minecraft:dripstone_block",
-            "minecraft:pointed_dripstone",
-            "minecraft:stone",
-            "minecraft:granite",
-            "minecraft:void_air",
-            "minecraft:cave_air",
-        ];
-        BlockRegistry::from_nbt(&Tag::compound([
-            ("DataVersion", Tag::Int(DATA_VERSION)),
-            (
-                "states",
-                Tag::List(
-                    names
-                        .iter()
-                        .map(|name| Tag::compound([("id", Tag::String((*name).into()))]))
-                        .collect(),
-                ),
-            ),
-            (
-                "defaults",
-                Tag::Compound(
-                    names
-                        .iter()
-                        .enumerate()
-                        .map(|(id, name)| ((*name).into(), Tag::Int(id as i32)))
-                        .collect(),
-                ),
-            ),
-        ]))
-        .unwrap()
-    }
-
-    fn replaceable_for(tags: &BTreeMap<String, Vec<String>>, config: &str) -> Vec<BlockStateId> {
-        let registry = registry();
-        let bindings = FeatureBlockBindings::with_tags(&registry, BTreeSet::new(), tags).unwrap();
-        let object: Object = serde_json::from_str(config).unwrap();
-        let mut remaining = 65536usize;
-        let decoder = TreeDecoder {
-            bindings: &bindings,
-            depth: 0,
-            remaining: &mut remaining,
-        };
-        let mut states: Vec<_> = dripstone_replaceable(&decoder, &object)
-            .unwrap()
-            .iter()
-            .copied()
-            .collect();
-        states.sort_by_key(|s| s.0);
-        states
-    }
-
-    #[test]
-    fn absent_replaceable_blocks_falls_back_to_the_dripstone_tag() {
-        // 1.21.11's dripstone_cluster and large_dripstone configs carry no
-        // replaceable_blocks; vanilla replaces the dripstone_replaceable_blocks
-        // tag (here granite only, to show the tag drives the result).
-        let tags = BTreeMap::from([(
-            "minecraft:dripstone_replaceable_blocks".to_string(),
-            vec!["minecraft:granite".to_string()],
-        )]);
-        let no_field = replaceable_for(&tags, r#"{"type":"minecraft:large_dripstone"}"#);
-        let granite = BlockStateId(4);
-        assert_eq!(no_field, vec![granite]);
-
-        // No tag bound: nothing is replaceable, so vanilla places no dripstone.
-        let empty = replaceable_for(&BTreeMap::new(), r#"{"type":"minecraft:large_dripstone"}"#);
-        assert!(empty.is_empty());
-    }
-
-    #[test]
-    fn explicit_replaceable_blocks_field_overrides_the_tag() {
-        let tags = BTreeMap::from([(
-            "minecraft:dripstone_replaceable_blocks".to_string(),
-            vec!["minecraft:granite".to_string()],
-        )]);
-        let states = replaceable_for(
-            &tags,
-            r#"{"type":"minecraft:speleothem_cluster","replaceable_blocks":"minecraft:stone"}"#,
-        );
-        let stone = BlockStateId(3);
-        assert_eq!(states, vec![stone]);
     }
 }

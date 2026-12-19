@@ -308,7 +308,7 @@ mod tests {
             palette: vec![7016],
             data: vec![],
         };
-        let new = super::renumber_states(&old, 16, ServerVersion::V1_21_8);
+        let new = super::super::renumber_states(ids, &old, 16);
         assert_eq!(new.get(0), 9980);
         assert_eq!(ids.block_state.down(9980), Some(7016));
         let sent = [3, 0xfa, 0x02, 0, 0]; // Three chain items, old id 378.

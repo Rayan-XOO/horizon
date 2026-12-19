@@ -96,6 +96,8 @@ pub enum Preset {
     Balanced,
     Quality,
     Ultra,
+    MobileBalanced,
+    MobilePerformance,
     #[default]
     Custom,
 }
@@ -111,6 +113,8 @@ impl Preset {
     pub fn name(self) -> &'static str {
         match self {
             Preset::FullPerformance => "full_performance",
+            Preset::MobileBalanced => "mobile_balanced",
+            Preset::MobilePerformance => "mobile_performance",
             Preset::Performance => "performance",
             Preset::Balanced => "balanced",
             Preset::Quality => "quality",
@@ -121,12 +125,17 @@ impl Preset {
     pub fn label(self) -> &'static str {
         match self {
             Preset::FullPerformance => "Full Performance",
+            Preset::MobileBalanced => "Mobile Balanced",
+            Preset::MobilePerformance => "Mobile Performance",
             Preset::Performance => "Performance",
             Preset::Balanced => "Balanced",
             Preset::Quality => "Quality",
             Preset::Ultra => "Ultra",
             Preset::Custom => "Custom",
         }
+    }
+    pub fn is_mobile(self) -> bool {
+        matches!(self, Preset::MobileBalanced | Preset::MobilePerformance)
     }
     fn parse(s: &str) -> Self {
         Self::ALL

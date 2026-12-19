@@ -1354,7 +1354,7 @@ impl Game<'_> {
     fn poll_own_profile(&mut self) {
         self.poll_own_profile_body()
     }
-    fn skin_3d_model(
+    pub(in crate::game) fn skin_3d_model(
         &self,
         kind: &std::sync::Arc<horizon_client::mobs::MobType>,
         skin: &str,

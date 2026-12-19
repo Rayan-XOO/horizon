@@ -29,13 +29,6 @@ pub struct PlacedFeatureDefinition {
 #[derive(Clone, Debug)]
 pub enum FeatureDefinition {
     Basic(BasicFeature),
-    /// 1.21.11 RandomPatchFeature.place; distinct from 26.3 projected patches.
-    RandomPatch {
-        tries: i32,
-        xz_spread: i32,
-        y_spread: i32,
-        feature: Box<PlacedFeatureDefinition>,
-    },
     NeighborSpread {
         provider: super::state_provider::BlockStateProvider,
         neighbors: std::sync::Arc<std::collections::BTreeSet<crate::registry::BlockStateId>>,
@@ -77,15 +70,12 @@ pub enum FeatureDefinition {
     Tree(Box<super::tree::TreeFeature>),
     VegetationPatch(Box<super::vegetation::VegetationPatchFeature>),
     Coral(Box<super::vegetation::CoralFeature>),
-    /// 1.21.11's coral tree/claw/mushroom with the empty config.
-    Coral1211(Box<super::marine::Coral1211Feature>),
     HugeMushroom(Box<super::vegetation::HugeMushroomFeature>),
     MultifaceGrowth(Box<super::vegetation::MultifaceGrowthFeature>),
     Lake(Box<super::cave::LakeFeature>),
     MonsterRoom(Box<super::cave::MonsterRoomFeature>),
     Geode(Box<super::cave::GeodeFeature>),
     Iceberg(Box<super::iceberg::IcebergFeature>),
-    IceSpike(super::ice_spike::IceSpikeFeature),
     RootSystem(Box<super::root_system::RootSystemFeature>),
     SpeleothemCluster(Box<super::dripstone::SpeleothemClusterFeature>),
     LargeDripstone(Box<super::dripstone::LargeDripstoneFeature>),
@@ -95,17 +85,6 @@ pub enum FeatureDefinition {
     ProjectedPatchySquare(Box<super::projected::ProjectedPatchySquareFeature>),
     SteppedColumnCluster(Box<super::projected::SteppedColumnClusterFeature>),
     FallenTree(Box<super::tree::FallenTreeFeature>),
-    /// 1.21.11 nether features.
-    BasaltPillar(super::nether::BasaltPillarFeature),
-    NetherForestVegetation(Box<super::nether::NetherForestVegetationFeature>),
-    WeepingVines(super::nether::WeepingVinesFeature),
-    TwistingVines(super::nether::TwistingVinesFeature),
-    BasaltColumns(Box<super::nether::BasaltColumnsFeature>),
-    /// 1.21.11's native marine features, which 26.3 replaces with compositions.
-    Seagrass(Box<super::marine::SeagrassFeature>),
-    Kelp(Box<super::marine::KelpFeature>),
-    SeaPickle(Box<super::marine::SeaPickleFeature>),
-    DesertWell(Box<super::marine::DesertWellFeature>),
     NoOp,
     Template(Box<super::structure::features::TemplateFeature>),
     Fossil(Box<super::structure::features::FossilFeature>),
@@ -336,267 +315,6 @@ impl FeatureDefinition {
             required(&object, "type")?.get(),
         )?)?;
         match kind.as_str() {
-            "minecraft:single_block_pillar" => {
-                let bindings =
-                    blocks.ok_or(DecodeError::Field("pillar block bindings unavailable"))?;
-                let (providers, catalog, _) = bindings
-                    .simple_blocks
-                    .as_ref()
-                    .ok_or(DecodeError::Field("pillar provider bindings unavailable"))?;
-                let provider = catalog.provider_with_budget(
-                    required(&object, "block")?.get(),
-                    providers,
-                    depth + 1,
-                    remaining,
-                )?;
-                let can_replace = match super::optional(&object, "can_replace") {
-                    Some(raw) => super::block_predicate::BlockPredicate::decode_with_blocks(
-                        raw.get(),
-                        depth + 1,
-                        remaining,
-                        Some(bindings),
-                    )?,
-                    None => {
-                        super::block_predicate::BlockPredicate::from_json(r#"{"type":"true"}"#)?
-                    }
-                };
-                let direction =
-                    match serde_json::from_str::<String>(required(&object, "direction")?.get())?
-                        .as_str()
-                    {
-                        "up" => horizon_core::geometry::Direction::Up,
-                        "down" => horizon_core::geometry::Direction::Down,
-                        _ => return Err(DecodeError::Field("pillar vertical direction")),
-                    };
-                let chance = match super::optional(&object, "chance_to_continue") {
-                    Some(raw) => number_text(raw)?
-                        .parse::<f64>()
-                        .map_err(|_| DecodeError::Field("pillar chance"))?
-                        as f32,
-                    None => 1.0,
-                };
-                if !(0.0..=1.0).contains(&chance) || chance.is_sign_negative() {
-                    return Err(DecodeError::Field("pillar chance"));
-                }
-                let cap = super::optional(&object, "cap_feature")
-                    .map(|raw| {
-                        PlacedFeatureDefinition::decode(
-                            raw.get(),
-                            depth + 1,
-                            remaining,
-                            empty_tags,
-                            blocks,
-                        )
-                        .map(Box::new)
-                    })
-                    .transpose()?;
-                Ok(Self::Pillar {
-                    provider,
-                    can_replace,
-                    direction,
-                    chance,
-                    cap,
-                })
-            }
-            "minecraft:vegetation_patch" | "minecraft:waterlogged_vegetation_patch" => {
-                let bindings = blocks.ok_or(DecodeError::Field("vegetation patch bindings"))?;
-                let nested = |json: &str, depth: usize, remaining: &mut usize| {
-                    PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
-                };
-                super::vegetation::VegetationPatchFeature::decode(
-                    json, bindings, depth, remaining, &nested,
-                )
-                .map(|f| Self::VegetationPatch(Box::new(f)))
-            }
-            "minecraft:root_system" => {
-                let bindings = blocks.ok_or(DecodeError::Field("root system bindings"))?;
-                let nested = |json: &str, depth: usize, remaining: &mut usize| {
-                    PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
-                };
-                super::root_system::RootSystemFeature::decode(
-                    json, bindings, depth, remaining, &nested,
-                )
-                .map(|f| Self::RootSystem(Box::new(f)))
-            }
-            "minecraft:coral_tree" | "minecraft:coral_claw" | "minecraft:coral_mushroom" => {
-                // 1.21.11 carries an empty config and picks a random coral
-                // block from the tags; 26.3 nests a placed feature.
-                let object: Object = serde_json::from_str(json)?;
-                if object.contains_key("feature") {
-                    let nested = |json: &str, depth: usize, remaining: &mut usize| {
-                        PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
-                    };
-                    super::vegetation::CoralFeature::decode(json, depth, remaining, &nested)
-                        .map(|f| Self::Coral(Box::new(f)))
-                } else {
-                    let kind =
-                        match serde_json::from_str::<String>(required(&object, "type")?.get())?
-                            .as_str()
-                        {
-                            "minecraft:coral_tree" => super::marine::CoralShape::Tree,
-                            "minecraft:coral_claw" => super::marine::CoralShape::Claw,
-                            "minecraft:coral_mushroom" => super::marine::CoralShape::Mushroom,
-                            _ => return Err(DecodeError::Field("coral feature type")),
-                        };
-                    super::marine::Coral1211Feature::decode(
-                        json,
-                        blocks.ok_or(DecodeError::Field("coral bindings"))?,
-                        kind,
-                    )
-                    .map(|f| Self::Coral1211(Box::new(f)))
-                }
-            }
-            "minecraft:tree" | "minecraft:fallen_tree" => {
-                let bindings = blocks.ok_or(DecodeError::Field("tree bindings"))?;
-                let nested = |json: &str, depth: usize, remaining: &mut usize| {
-                    Self::decode(json, depth, remaining, empty_tags, blocks)
-                };
-                if kind == "minecraft:tree" {
-                    super::tree::TreeFeature::decode(json, bindings, depth, remaining, &nested)
-                        .map(|t| Self::Tree(Box::new(t)))
-                } else {
-                    super::tree::FallenTreeFeature::decode(
-                        json, bindings, depth, remaining, &nested,
-                    )
-                    .map(|t| Self::FallenTree(Box::new(t)))
-                }
-            }
-            "minecraft:weighted_random_selector" => Ok(Self::WeightedChoice(
-                OptionalWeightedList::decode(required(&object, "features")?, |raw| {
-                    PlacedFeatureDefinition::decode(
-                        raw.get(),
-                        depth + 1,
-                        remaining,
-                        empty_tags,
-                        blocks,
-                    )
-                })?,
-            )),
-            "minecraft:sequence" | "minecraft:overlay" | "minecraft:simple_random_selector" => {
-                let raw = required(&object, "features")?;
-                let name = serde_json::from_str::<String>(raw.get()).ok();
-                let named_empty = name
-                    .as_deref()
-                    .and_then(|s| s.strip_prefix('#'))
-                    .map(identifier)
-                    .transpose()?
-                    .is_some_and(|name| empty_tags.contains(&name));
-                if named_empty {
-                    return Ok(match kind.as_str() {
-                        "minecraft:sequence" => Self::Sequence(vec![]),
-                        "minecraft:overlay" => Self::Overlay(vec![]),
-                        _ => Self::RandomChoice(vec![]),
-                    });
-                }
-                let values = if raw.get().trim_start().starts_with('[') {
-                    list(raw)?
-                } else {
-                    vec![raw.to_owned()]
-                };
-                if values.is_empty() {
-                    return Err(DecodeError::Field("empty feature list"));
-                }
-                let features = values
-                    .iter()
-                    .map(|raw| {
-                        PlacedFeatureDefinition::decode(
-                            raw.get(),
-                            depth + 1,
-                            remaining,
-                            empty_tags,
-                            blocks,
-                        )
-                    })
-                    .collect::<Result<_, _>>()?;
-                Ok(match kind.as_str() {
-                    "minecraft:sequence" => Self::Sequence(features),
-                    "minecraft:overlay" => Self::Overlay(features),
-                    _ => Self::RandomChoice(features),
-                })
-            }
-            "minecraft:random_patch" | "minecraft:flower" | "minecraft:no_bonemeal_flower" => {
-                // RandomPatchConfiguration uses MapCodec.orElse for these fields.
-                let integer = |name, default, min| {
-                    super::optional(&object, name)
-                        .and_then(|raw| super::int_range(raw, name, min, i32::MAX).ok())
-                        .unwrap_or(default)
-                };
-                Ok(Self::RandomPatch {
-                    tries: integer("tries", 128, 1),
-                    xz_spread: integer("xz_spread", 7, 0),
-                    y_spread: integer("y_spread", 3, 0),
-                    feature: Box::new(PlacedFeatureDefinition::decode(
-                        required(&object, "feature")?.get(),
-                        depth + 1,
-                        remaining,
-                        empty_tags,
-                        blocks,
-                    )?),
-                })
-            }
-            "minecraft:random_boolean_selector" => Ok(Self::BooleanChoice(Box::new([
-                PlacedFeatureDefinition::decode(
-                    required(&object, "feature_true")?.get(),
-                    depth + 1,
-                    remaining,
-                    empty_tags,
-                    blocks,
-                )?,
-                PlacedFeatureDefinition::decode(
-                    required(&object, "feature_false")?.get(),
-                    depth + 1,
-                    remaining,
-                    empty_tags,
-                    blocks,
-                )?,
-            ]))),
-            "minecraft:random_selector" => {
-                let values = list(required(&object, "features")?)?;
-                let mut features = Vec::with_capacity(values.len());
-                for raw in values {
-                    let entry: Object = serde_json::from_str(raw.get())?;
-                    let feature = PlacedFeatureDefinition::decode(
-                        required(&entry, "feature")?.get(),
-                        depth + 1,
-                        remaining,
-                        empty_tags,
-                        blocks,
-                    )?;
-                    let chance: f32 = number_text(required(&entry, "chance")?)?
-                        .parse()
-                        .map_err(|_| DecodeError::Field("feature chance"))?;
-                    if !(0. ..=1.).contains(&chance) || chance.is_sign_negative() {
-                        return Err(DecodeError::Field("feature chance"));
-                    }
-                    features.push((chance, feature));
-                }
-                Ok(Self::ChanceChoice {
-                    features,
-                    fallback: Box::new(PlacedFeatureDefinition::decode(
-                        required(&object, "default")?.get(),
-                        depth + 1,
-                        remaining,
-                        empty_tags,
-                        blocks,
-                    )?),
-                })
-            }
-            _ => Self::decode_leaf(json, &object, &kind, depth, remaining, blocks),
-        }
-    }
-
-    // Leaf codecs have many temporary results in debug builds. Keep their frame
-    // off the stack while decoding nested features.
-    #[inline(never)]
-    fn decode_leaf(
-        json: &str,
-        object: &Object,
-        kind: &str,
-        depth: usize,
-        remaining: &mut usize,
-        blocks: Option<&FeatureBlockBindings<'_>>,
-    ) -> Result<Self, DecodeError> {
-        match kind {
             "minecraft:no_op" => Ok(Self::NoOp),
             "minecraft:template" => super::structure::features::TemplateFeature::decode(
                 json,
@@ -712,22 +430,22 @@ impl FeatureDefinition {
                     .as_ref()
                     .ok_or(DecodeError::Field("neighbor spread provider bindings"))?;
                 let provider = catalog.provider_with_budget(
-                    required(object, "block")?.get(),
+                    required(&object, "block")?.get(),
                     providers,
                     depth + 1,
                     remaining,
                 )?;
                 let neighbors =
-                    bindings.predicate_block_set(required(object, "accepted_neighbors")?.get())?;
+                    bindings.predicate_block_set(required(&object, "accepted_neighbors")?.get())?;
                 let can_replace = super::block_predicate::BlockPredicate::decode_with_blocks(
-                    required(object, "can_replace")?.get(),
+                    required(&object, "can_replace")?.get(),
                     depth + 1,
                     remaining,
                     Some(bindings),
                 )?;
                 let mut integer = |name, low, high| {
                     let value = super::value_provider::IntProvider::decode(
-                        required(object, name)?,
+                        required(&object, name)?,
                         depth + 1,
                         remaining,
                     )?;
@@ -747,6 +465,68 @@ impl FeatureDefinition {
                     attempts,
                     xz_offset,
                     y_offset,
+                })
+            }
+            "minecraft:single_block_pillar" => {
+                let bindings =
+                    blocks.ok_or(DecodeError::Field("pillar block bindings unavailable"))?;
+                let (providers, catalog, _) = bindings
+                    .simple_blocks
+                    .as_ref()
+                    .ok_or(DecodeError::Field("pillar provider bindings unavailable"))?;
+                let provider = catalog.provider_with_budget(
+                    required(&object, "block")?.get(),
+                    providers,
+                    depth + 1,
+                    remaining,
+                )?;
+                let can_replace = match super::optional(&object, "can_replace") {
+                    Some(raw) => super::block_predicate::BlockPredicate::decode_with_blocks(
+                        raw.get(),
+                        depth + 1,
+                        remaining,
+                        Some(bindings),
+                    )?,
+                    None => {
+                        super::block_predicate::BlockPredicate::from_json(r#"{"type":"true"}"#)?
+                    }
+                };
+                let direction =
+                    match serde_json::from_str::<String>(required(&object, "direction")?.get())?
+                        .as_str()
+                    {
+                        "up" => horizon_core::geometry::Direction::Up,
+                        "down" => horizon_core::geometry::Direction::Down,
+                        _ => return Err(DecodeError::Field("pillar vertical direction")),
+                    };
+                let chance = match super::optional(&object, "chance_to_continue") {
+                    Some(raw) => number_text(raw)?
+                        .parse::<f64>()
+                        .map_err(|_| DecodeError::Field("pillar chance"))?
+                        as f32,
+                    None => 1.0,
+                };
+                if !(0.0..=1.0).contains(&chance) || chance.is_sign_negative() {
+                    return Err(DecodeError::Field("pillar chance"));
+                }
+                let cap = super::optional(&object, "cap_feature")
+                    .map(|raw| {
+                        PlacedFeatureDefinition::decode(
+                            raw.get(),
+                            depth + 1,
+                            remaining,
+                            empty_tags,
+                            blocks,
+                        )
+                        .map(Box::new)
+                    })
+                    .transpose()?;
+                Ok(Self::Pillar {
+                    provider,
+                    can_replace,
+                    direction,
+                    chance,
+                    cap,
                 })
             }
             "minecraft:block_column" => super::block_column::BlockColumnFeature::decode(
@@ -799,6 +579,33 @@ impl FeatureDefinition {
                 remaining,
             )
             .map(Self::ScatteredOre),
+            "minecraft:vegetation_patch" | "minecraft:waterlogged_vegetation_patch" => {
+                let bindings = blocks.ok_or(DecodeError::Field("vegetation patch bindings"))?;
+                let nested = |json: &str, depth: usize, remaining: &mut usize| {
+                    PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
+                };
+                super::vegetation::VegetationPatchFeature::decode(
+                    json, bindings, depth, remaining, &nested,
+                )
+                .map(|f| Self::VegetationPatch(Box::new(f)))
+            }
+            "minecraft:root_system" => {
+                let bindings = blocks.ok_or(DecodeError::Field("root system bindings"))?;
+                let nested = |json: &str, depth: usize, remaining: &mut usize| {
+                    PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
+                };
+                super::root_system::RootSystemFeature::decode(
+                    json, bindings, depth, remaining, &nested,
+                )
+                .map(|f| Self::RootSystem(Box::new(f)))
+            }
+            "minecraft:coral_tree" | "minecraft:coral_claw" => {
+                let nested = |json: &str, depth: usize, remaining: &mut usize| {
+                    PlacedFeatureDefinition::decode(json, depth, remaining, empty_tags, blocks)
+                };
+                super::vegetation::CoralFeature::decode(json, depth, remaining, &nested)
+                    .map(|f| Self::Coral(Box::new(f)))
+            }
             "minecraft:huge_red_mushroom" | "minecraft:huge_brown_mushroom" => {
                 super::vegetation::HugeMushroomFeature::decode(
                     json,
@@ -826,15 +633,13 @@ impl FeatureDefinition {
                 remaining,
             )
             .map(|f| Self::Geode(Box::new(f))),
-            "minecraft:speleothem_cluster" | "minecraft:dripstone_cluster" => {
-                super::dripstone::SpeleothemClusterFeature::decode(
-                    json,
-                    blocks.ok_or(DecodeError::Field("speleothem cluster bindings"))?,
-                    depth,
-                    remaining,
-                )
-                .map(|f| Self::SpeleothemCluster(Box::new(f)))
-            }
+            "minecraft:speleothem_cluster" => super::dripstone::SpeleothemClusterFeature::decode(
+                json,
+                blocks.ok_or(DecodeError::Field("speleothem cluster bindings"))?,
+                depth,
+                remaining,
+            )
+            .map(|f| Self::SpeleothemCluster(Box::new(f))),
             "minecraft:large_dripstone" => super::dripstone::LargeDripstoneFeature::decode(
                 json,
                 blocks.ok_or(DecodeError::Field("large dripstone bindings"))?,
@@ -842,26 +647,6 @@ impl FeatureDefinition {
                 remaining,
             )
             .map(|f| Self::LargeDripstone(Box::new(f))),
-            "minecraft:seagrass" => super::marine::SeagrassFeature::decode(
-                json,
-                blocks.ok_or(DecodeError::Field("seagrass bindings"))?,
-            )
-            .map(|f| Self::Seagrass(Box::new(f))),
-            "minecraft:kelp" => super::marine::KelpFeature::decode(
-                json,
-                blocks.ok_or(DecodeError::Field("kelp bindings"))?,
-            )
-            .map(|f| Self::Kelp(Box::new(f))),
-            "minecraft:sea_pickle" => super::marine::SeaPickleFeature::decode(
-                json,
-                blocks.ok_or(DecodeError::Field("sea pickle bindings"))?,
-            )
-            .map(|f| Self::SeaPickle(Box::new(f))),
-            "minecraft:desert_well" => super::marine::DesertWellFeature::decode(
-                json,
-                blocks.ok_or(DecodeError::Field("desert well bindings"))?,
-            )
-            .map(|f| Self::DesertWell(Box::new(f))),
             "minecraft:projected_random_patchy_square" => {
                 super::projected::ProjectedPatchySquareFeature::decode(
                     json,
@@ -902,42 +687,125 @@ impl FeatureDefinition {
                 blocks.ok_or(DecodeError::Field("iceberg bindings"))?,
             )
             .map(|f| Self::Iceberg(Box::new(f))),
-            "minecraft:ice_spike" => super::ice_spike::IceSpikeFeature::decode(
-                json,
-                blocks.ok_or(DecodeError::Field("ice spike bindings"))?,
-            )
-            .map(Self::IceSpike),
             "minecraft:multiface_growth" => super::vegetation::MultifaceGrowthFeature::decode(
                 json,
                 blocks.ok_or(DecodeError::Field("multiface bindings"))?,
             )
             .map(|f| Self::MultifaceGrowth(Box::new(f))),
-            "minecraft:basalt_pillar" => {
-                super::nether::BasaltPillarFeature::decode(json).map(Self::BasaltPillar)
+            "minecraft:tree" | "minecraft:fallen_tree" => {
+                let bindings = blocks.ok_or(DecodeError::Field("tree bindings"))?;
+                let nested = |json: &str, depth: usize, remaining: &mut usize| {
+                    Self::decode(json, depth, remaining, empty_tags, blocks)
+                };
+                if kind == "minecraft:tree" {
+                    super::tree::TreeFeature::decode(json, bindings, depth, remaining, &nested)
+                        .map(|t| Self::Tree(Box::new(t)))
+                } else {
+                    super::tree::FallenTreeFeature::decode(
+                        json, bindings, depth, remaining, &nested,
+                    )
+                    .map(|t| Self::FallenTree(Box::new(t)))
+                }
             }
-            "minecraft:nether_forest_vegetation" => {
-                let bindings =
-                    blocks.ok_or(DecodeError::Field("nether vegetation bindings unavailable"))?;
-                super::nether::NetherForestVegetationFeature::decode(
-                    json, bindings, depth, remaining,
-                )
-                .map(|f| Self::NetherForestVegetation(Box::new(f)))
+            "minecraft:weighted_random_selector" => Ok(Self::WeightedChoice(
+                OptionalWeightedList::decode(required(&object, "features")?, |raw| {
+                    PlacedFeatureDefinition::decode(
+                        raw.get(),
+                        depth + 1,
+                        remaining,
+                        empty_tags,
+                        blocks,
+                    )
+                })?,
+            )),
+            "minecraft:sequence" | "minecraft:overlay" | "minecraft:simple_random_selector" => {
+                let raw = required(&object, "features")?;
+                let name = serde_json::from_str::<String>(raw.get()).ok();
+                let named_empty = name
+                    .as_deref()
+                    .and_then(|s| s.strip_prefix('#'))
+                    .map(identifier)
+                    .transpose()?
+                    .is_some_and(|name| empty_tags.contains(&name));
+                if named_empty {
+                    return Ok(match kind.as_str() {
+                        "minecraft:sequence" => Self::Sequence(vec![]),
+                        "minecraft:overlay" => Self::Overlay(vec![]),
+                        _ => Self::RandomChoice(vec![]),
+                    });
+                }
+                let values = if raw.get().trim_start().starts_with('[') {
+                    list(raw)?
+                } else {
+                    vec![raw.to_owned()]
+                };
+                if values.is_empty() {
+                    return Err(DecodeError::Field("empty feature list"));
+                }
+                let features = values
+                    .iter()
+                    .map(|raw| {
+                        PlacedFeatureDefinition::decode(
+                            raw.get(),
+                            depth + 1,
+                            remaining,
+                            empty_tags,
+                            blocks,
+                        )
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(match kind.as_str() {
+                    "minecraft:sequence" => Self::Sequence(features),
+                    "minecraft:overlay" => Self::Overlay(features),
+                    _ => Self::RandomChoice(features),
+                })
             }
-            "minecraft:weeping_vines" => {
-                let bindings =
-                    blocks.ok_or(DecodeError::Field("weeping vines bindings unavailable"))?;
-                super::nether::WeepingVinesFeature::decode(json, bindings).map(Self::WeepingVines)
-            }
-            "minecraft:twisting_vines" => {
-                let bindings =
-                    blocks.ok_or(DecodeError::Field("twisting vines bindings unavailable"))?;
-                super::nether::TwistingVinesFeature::decode(json, bindings).map(Self::TwistingVines)
-            }
-            "minecraft:basalt_columns" => {
-                let bindings =
-                    blocks.ok_or(DecodeError::Field("basalt columns bindings unavailable"))?;
-                super::nether::BasaltColumnsFeature::decode(json, bindings, remaining)
-                    .map(|f| Self::BasaltColumns(Box::new(f)))
+            "minecraft:random_boolean_selector" => Ok(Self::BooleanChoice(Box::new([
+                PlacedFeatureDefinition::decode(
+                    required(&object, "feature_true")?.get(),
+                    depth + 1,
+                    remaining,
+                    empty_tags,
+                    blocks,
+                )?,
+                PlacedFeatureDefinition::decode(
+                    required(&object, "feature_false")?.get(),
+                    depth + 1,
+                    remaining,
+                    empty_tags,
+                    blocks,
+                )?,
+            ]))),
+            "minecraft:random_selector" => {
+                let values = list(required(&object, "features")?)?;
+                let mut features = Vec::with_capacity(values.len());
+                for raw in values {
+                    let entry: Object = serde_json::from_str(raw.get())?;
+                    let feature = PlacedFeatureDefinition::decode(
+                        required(&entry, "feature")?.get(),
+                        depth + 1,
+                        remaining,
+                        empty_tags,
+                        blocks,
+                    )?;
+                    let chance: f32 = number_text(required(&entry, "chance")?)?
+                        .parse()
+                        .map_err(|_| DecodeError::Field("feature chance"))?;
+                    if !(0. ..=1.).contains(&chance) || chance.is_sign_negative() {
+                        return Err(DecodeError::Field("feature chance"));
+                    }
+                    features.push((chance, feature));
+                }
+                Ok(Self::ChanceChoice {
+                    features,
+                    fallback: Box::new(PlacedFeatureDefinition::decode(
+                        required(&object, "default")?.get(),
+                        depth + 1,
+                        remaining,
+                        empty_tags,
+                        blocks,
+                    )?),
+                })
             }
             _ => match super::mod_features::ModFeatureDefinition::decode(&kind, json) {
                 Some(feature) => feature.map(|f| Self::Mod(Box::new(f))),
@@ -991,13 +859,6 @@ impl FeatureDefinition {
             Self::Basic(feature) => feature
                 .place(world, random, origin, run.blocks)
                 .map_err(FeatureExecutionError::Basic),
-            Self::BasaltPillar(feature) => feature.place(world, random, origin, run.blocks),
-            Self::NetherForestVegetation(feature) => {
-                feature.place(world, random, origin, run.blocks)
-            }
-            Self::WeepingVines(feature) => feature.place(world, random, origin, run.blocks),
-            Self::TwistingVines(feature) => feature.place(world, random, origin, run.blocks),
-            Self::BasaltColumns(feature) => feature.place(world, random, origin, run.blocks),
             Self::NoOp => Ok(true),
             Self::Mod(feature) => feature.place(world, random, origin),
             Self::Template(feature) => feature
@@ -1059,28 +920,6 @@ impl FeatureDefinition {
             Self::BlockPile(feature) => feature
                 .place(world, random, origin)
                 .map_err(FeatureExecutionError::BlockPile),
-            Self::RandomPatch {
-                tries,
-                xz_spread,
-                y_spread,
-                feature,
-            } => {
-                let xz_bound = xz_spread.wrapping_add(1);
-                let y_bound = y_spread.wrapping_add(1);
-                let mut any = false;
-                for _ in 0..*tries {
-                    let x = random.next_int_bound(xz_bound)? - random.next_int_bound(xz_bound)?;
-                    let y = random.next_int_bound(y_bound)? - random.next_int_bound(y_bound)?;
-                    let z = random.next_int_bound(xz_bound)? - random.next_int_bound(xz_bound)?;
-                    let position = [
-                        origin[0].wrapping_add(x),
-                        origin[1].wrapping_add(y),
-                        origin[2].wrapping_add(z),
-                    ];
-                    any |= feature.place_in(&mut placer, world, random, position, run)?;
-                }
-                Ok(any)
-            }
             Self::NeighborSpread {
                 provider,
                 neighbors,
@@ -1199,20 +1038,14 @@ impl FeatureDefinition {
             Self::Coral(feature) => feature.place(world, random, origin, &mut |f, w, r, p| {
                 f.place_in(&mut placer, w, r, p, run)
             }),
-            Self::Coral1211(feature) => feature.place(world, random, origin),
             Self::HugeMushroom(feature) => feature.place(world, random, origin),
             Self::MultifaceGrowth(feature) => feature.place(world, random, origin),
             Self::Lake(feature) => feature.place(world, random, origin),
             Self::MonsterRoom(feature) => feature.place(world, random, origin),
             Self::Geode(feature) => feature.place(world, random, origin),
             Self::Iceberg(feature) => feature.place(world, random, origin),
-            Self::IceSpike(feature) => feature.place(world, random, origin),
             Self::SpeleothemCluster(feature) => feature.place(world, random, origin),
             Self::LargeDripstone(feature) => feature.place(world, random, origin),
-            Self::Seagrass(feature) => feature.place(world, random, origin),
-            Self::Kelp(feature) => feature.place(world, random, origin),
-            Self::SeaPickle(feature) => feature.place(world, random, origin),
-            Self::DesertWell(feature) => feature.place(world, random, origin),
             Self::HugeFungus(feature) => feature.place(world, random, origin),
             Self::SculkPatch(feature) => feature.place(world, random, origin),
             Self::EndSpike(feature) => feature.place(world, random, origin),

@@ -252,7 +252,7 @@ fn block_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
             let mapped = match ids::active() {
                 Some((ids, ids::Way::Up)) => ids.block.up(old),
                 Some((ids, ids::Way::Down)) => ids.block.down(old),
-                None | Some((_, ids::Way::Native | ids::Way::NativeWrite)) => Some(old),
+                None => Some(old),
             };
             w.varint(mapped.unwrap_or(0));
         }

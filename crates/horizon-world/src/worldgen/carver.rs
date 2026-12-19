@@ -68,7 +68,7 @@ impl CaveCarver {
         let kind = identifier(&serde_json::from_str::<String>(
             required(&object, "type")?.get(),
         )?)?;
-        if kind != "minecraft:cave" && kind != "minecraft:nether_cave" {
+        if kind != "minecraft:cave" {
             return Err(DecodeError::Field("cave carver type"));
         }
         let probability: f32 = number_text(required(&object, "probability")?)?
@@ -77,22 +77,12 @@ impl CaveCarver {
         if !(0.0..=1.0).contains(&probability) || probability.is_sign_negative() {
             return Err(DecodeError::Field("carver probability"));
         }
-        // 1.21.11's cave carver carries the pre-1.21.5 shape: no count,
-        // thickness or room multiplier. Its carving maths is not ported yet,
-        // so those three stay neutral there; the rest is shared.
-        let count = match object.get("count") {
-            Some(raw) => IntProvider::from_json(raw.get())?,
-            None => IntProvider::Constant(1),
-        };
+        let count = IntProvider::from_json(required(&object, "count")?.get())?;
         if count.bounds()[0] < 0 {
             return Err(DecodeError::Field("carver count"));
         }
         let provider = |name| FloatProvider::from_json(required(&object, name)?.get());
-        let provider_or = |name, default| match object.get(name) {
-            Some(raw) => FloatProvider::from_json(raw.get()),
-            None => Ok(FloatProvider::Constant(default)),
-        };
-        let thickness = provider_or("thickness", 1.0)?;
+        let thickness = provider("thickness")?;
         if thickness.bounds()[0] < 0. {
             return Err(DecodeError::Field("carver thickness"));
         }
@@ -109,9 +99,9 @@ impl CaveCarver {
                 .map(|v| serde_json::from_str(v.get()))
                 .transpose()?
                 .unwrap_or(false),
-            room_vertical_radius_multiplier: provider_or("room_vertical_radius_multiplier", 1.0)?,
-            horizontal_radius_multiplier: provider_or("horizontal_radius_multiplier", 1.0)?,
-            vertical_radius_multiplier: provider_or("vertical_radius_multiplier", 1.0)?,
+            room_vertical_radius_multiplier: provider("room_vertical_radius_multiplier")?,
+            horizontal_radius_multiplier: provider("horizontal_radius_multiplier")?,
+            vertical_radius_multiplier: provider("vertical_radius_multiplier")?,
             start_vertical_radius_multiplier: optional(&object, "start_vertical_radius_multiplier")
                 .map(|v| FloatProvider::from_json(v.get()))
                 .transpose()?
@@ -304,90 +294,5 @@ impl<O: CarverOutput> CaveRun<'_, O> {
             )?;
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 1.21.11's cave carver keeps the pre-1.21.5 shape: no count, thickness
-    /// or room multiplier (PLAN-1.21.11-native.md). The decode gives them the
-    /// neutral constants instead of failing the whole worldgen bundle.
-    #[test]
-    fn a_cave_carver_without_the_older_fields_carves_with_the_neutral_ones() {
-        let carver = CaveCarver::from_json(
-            r#"{"type":"minecraft:cave","probability":0.15,"floor_level":{"type":"minecraft:uniform","max_exclusive":-0.4,"min_inclusive":-1.0},"y":{"type":"minecraft:uniform","max_inclusive":{"absolute":180},"min_inclusive":{"above_bottom":8}}}"#,
-        )
-        .unwrap();
-        assert_eq!(carver.probability, 0.15);
-        assert!(matches!(carver.count, IntProvider::Constant(1)));
-        assert!(matches!(carver.thickness, FloatProvider::Constant(1.0)));
-        assert!(matches!(
-            carver.room_vertical_radius_multiplier,
-            FloatProvider::Constant(1.0)
-        ));
-        assert!(matches!(
-            carver.floor_level,
-            FloatProvider::Uniform {
-                min: -1.0,
-                max: -0.4
-            }
-        ));
-    }
-
-    /// A carver that carries the older fields reads them as written, not as
-    /// the neutral constants.
-    #[test]
-    fn a_cave_carver_with_the_older_fields_reads_them_as_written() {
-        let carver = CaveCarver::from_json(
-            r#"{"type":"minecraft:cave","probability":0.15,"count":6,"thickness":{"type":"minecraft:uniform","min_inclusive":0.1,"max_exclusive":0.9},"horizontal_radius_multiplier":{"type":"minecraft:uniform","min_inclusive":0.7,"max_exclusive":1.4},"vertical_radius_multiplier":2.0,"floor_level":-0.4,"y":{"type":"minecraft:uniform","max_inclusive":{"absolute":180},"min_inclusive":{"above_bottom":8}}}"#,
-        )
-        .unwrap();
-        assert!(matches!(carver.count, IntProvider::Constant(6)));
-        assert!(matches!(
-            carver.thickness,
-            FloatProvider::Uniform { min: 0.1, max: 0.9 }
-        ));
-        assert!(matches!(
-            carver.horizontal_radius_multiplier,
-            FloatProvider::Uniform { min: 0.7, max: 1.4 }
-        ));
-        assert!(matches!(
-            carver.vertical_radius_multiplier,
-            FloatProvider::Constant(2.0)
-        ));
-        assert!(matches!(carver.floor_level, FloatProvider::Constant(-0.4)));
-    }
-
-    /// A probability outside 0..=1 is refused under the shape 1.21.11 sends too.
-    #[test]
-    fn a_cave_carver_probability_stays_checked() {
-        let json = r#"{"type":"minecraft:cave","probability":1.5,"floor_level":-0.4,"y":{"type":"minecraft:uniform","max_inclusive":{"absolute":180},"min_inclusive":{"above_bottom":8}}}"#;
-        assert!(CaveCarver::from_json(json).is_err());
-    }
-
-    const CANYON_SHAPE: &str = r#""shape":{"distance_factor":{"type":"minecraft:uniform","max_exclusive":1.0,"min_inclusive":0.75},"horizontal_radius_factor":{"type":"minecraft:uniform","max_exclusive":1.0,"min_inclusive":0.75},"thickness":{"type":"minecraft:trapezoid","max":6.0,"min":0.0,"plateau":2.0},"vertical_radius_center_factor":0.0,"vertical_radius_default_factor":1.0,"width_smoothness":3}"#;
-
-    /// 1.21.11's canyon shape carries no `y_scale` inside it; the decode gives
-    /// the neutral constant instead of failing the whole worldgen bundle.
-    #[test]
-    fn a_canyon_without_y_scale_carves_with_a_neutral_one() {
-        let carver = CanyonCarver::from_json(&format!(
-            r#"{{"type":"minecraft:canyon","probability":0.01,"vertical_rotation":{{"type":"minecraft:uniform","max_exclusive":0.125,"min_inclusive":-0.125}},"y":{{"type":"minecraft:uniform","max_inclusive":{{"absolute":67}},"min_inclusive":{{"absolute":10}}}},{}}}"#,
-            CANYON_SHAPE
-        ))
-        .unwrap();
-        assert!(matches!(carver.shape.y_scale, FloatProvider::Constant(1.0)));
-    }
-
-    /// A canyon that carries the y scale reads it back as written.
-    #[test]
-    fn a_canyon_reads_the_y_scale_it_carries() {
-        let carver = CanyonCarver::from_json(&format!(
-            r#"{{"type":"minecraft:canyon","probability":0.01,"vertical_rotation":{{"type":"minecraft:uniform","max_exclusive":0.125,"min_inclusive":-0.125}},"y":{{"type":"minecraft:uniform","max_inclusive":{{"absolute":67}},"min_inclusive":{{"absolute":10}}}},"shape":{{"distance_factor":{{"type":"minecraft:uniform","max_exclusive":1.0,"min_inclusive":0.75}},"horizontal_radius_factor":{{"type":"minecraft:uniform","max_exclusive":1.0,"min_inclusive":0.75}},"thickness":{{"type":"minecraft:trapezoid","max":6.0,"min":0.0,"plateau":2.0}},"vertical_radius_center_factor":0.0,"vertical_radius_default_factor":1.0,"width_smoothness":3,"y_scale":3.0}}}}"#
-        ))
-        .unwrap();
-        assert!(matches!(carver.shape.y_scale, FloatProvider::Constant(3.0)));
     }
 }

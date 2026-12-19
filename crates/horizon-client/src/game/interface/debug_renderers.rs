@@ -105,11 +105,10 @@ impl Game<'_> {
         let block_light = self.debug_entry("visualize_block_light_levels");
         let sky_light = self.debug_entry("visualize_sky_light_levels");
         let solid = self.debug_entry("visualize_solid_faces");
-        let markers = self.sdk_light_markers();
         let Some(p) = &self.player else {
             return;
         };
-        if !(water || heightmap || block_light || sky_light || solid || !markers.is_empty()) {
+        if !(water || heightmap || block_light || sky_light || solid) {
             return;
         }
         let feet = [p.position.x, p.position.y, p.position.z].map(|v| v.floor() as i32);
@@ -124,17 +123,6 @@ impl Game<'_> {
         }
         if block_light || sky_light {
             light_level_texts(self, eye, block_light, sky_light, &mut texts);
-        }
-        for marker in markers {
-            let [x, y, z] = marker.pos.map(f64::from);
-            if let Some(sky) = marker.sky {
-                let color = srgb_lerp(f32::from(sky) / 15.0, 0xFF00_00FF, 0xFF00_FFFF);
-                texts.push(([x + 0.5, y + 0.25, z + 0.5], sky.to_string(), color));
-            }
-            if let Some(block) = marker.block {
-                let color = srgb_lerp(f32::from(block) / 15.0, 0xFFAA_0000, 0xFFFF_FF00);
-                texts.push(([x + 0.5, y + 0.5, z + 0.5], block.to_string(), color));
-            }
         }
         if solid {
             self.solid_face_shapes(eye, &mut fills);

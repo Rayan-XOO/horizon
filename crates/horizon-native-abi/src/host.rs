@@ -83,9 +83,14 @@ impl Loaded {
     /// Opens the library at `path` (on Android, in the app's own storage:
     /// external storage can't run code) and calls its entry.
     ///
-    /// Runs the library's code with the game's rights. The player installed the
-    /// library and left it on.
-    pub fn open(path: &Path, data_dir: &Path) -> Result<(Loaded, Outbox), String> {
+    /// # Safety
+    /// Runs the library's code with the game's rights.
+    /// Opens a user-installed native mod library (trusted by the player who enabled it).
+    pub fn open_trusted(path: &Path, data_dir: &Path) -> Result<(Loaded, Outbox), String> {
+        // SAFETY: the player installed and enabled this mod library.
+        unsafe { Self::open(path, data_dir) }
+    }
+    pub unsafe fn open(path: &Path, data_dir: &Path) -> Result<(Loaded, Outbox), String> {
         // SAFETY: the caller's promise.
         let lib = unsafe { libloading::Library::new(path) }.map_err(|e| e.to_string())?;
         type Entry = extern "C" fn(&mut Host) -> *const ModTable;
@@ -131,10 +136,6 @@ impl Loaded {
         f(&mut host);
         out
     }
-    /// The ABI this library was built for.
-    pub fn abi(&self) -> u32 {
-        self.table.abi
-    }
     pub fn tick(&self, game: &State) -> Outbox {
         let t = self.table;
         self.call(|h| {
@@ -170,3 +171,7 @@ impl Loaded {
         (ran, out)
     }
 }
+
+// SAFETY: Loaded is owned by Game on the main thread and only accessed under &mut Game.
+unsafe impl Send for Loaded {}
+unsafe impl Sync for Loaded {}

@@ -236,11 +236,9 @@ fn scd_histogram_pass(
         atomicStore(&scd_buffer[offset + i], 0u);
     }
     workgroupBarrier();
-    // Every other row (AMD: every row): the histograms are normalized before they are
-    // compared, and half the shared-memory atomics cost a phone half as much.
-    var coord = vec2<i32>(i32(start.x + 4u * gid.x), i32(start.y + 2u * gid.y));
+    var coord = vec2<i32>(i32(start.x + 4u * gid.x), i32(start.y + gid.y));
     if u32(coord.x) < stop.x {
-        for (; u32(coord.y) < stop.y; coord.y += 256) {
+        for (; u32(coord.y) < stop.y; coord.y += 128) {
             let color = vec4(
                 load_luma(luma_in, coord),
                 load_luma(luma_in, coord + vec2(1, 0)),

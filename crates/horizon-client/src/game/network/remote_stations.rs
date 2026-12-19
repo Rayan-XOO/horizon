@@ -68,46 +68,21 @@ impl Game<'_> {
         }) {
             return;
         }
-        // The loom recomputes its selectable patterns on every input change
-        // (`LoomMenu.slotsChanged`): keep what the menu session derived so a
-        // push from the server fills the pattern buttons, not just a local click.
-        let mut loom = None;
-        let loom_open = self.station.as_ref().is_some_and(|s| s.kind == Kind::Loom);
         self.menu_session(|menu, env, to_menu| {
             let i = to_menu(internal)?;
             let stack = menu.slot(i).cloned();
             menu.set_slot(env, i, stack);
-            if loom_open {
-                loom = Some((menu.data[0], menu.loom_patterns.clone()));
-            }
             Some(true)
         });
-        if let Some((selected, patterns)) = loom {
-            if let Some(s) = self.station.as_mut() {
-                s.loom.selected = usize::try_from(selected).ok();
-                s.loom.patterns = patterns;
-            }
-            self.loom_screen_changed();
-        }
         if internal == super::stations::INPUT
-            && self
+            && let Some(s) = self
                 .station
-                .as_ref()
-                .is_some_and(|s| s.kind == Kind::Stonecutter)
+                .as_mut()
+                .filter(|s| s.kind == Kind::Stonecutter)
         {
             // The client menu's `Slot.set` on the input runs the screen's
-            // listener (`StonecutterMenu.container.setChanged`), which
-            // `setupRecipeList` fills from the new input: a server's push
-            // must list the recipes itself, not just rewind the scroller.
-            let input = self
-                .station
-                .as_ref()
-                .and_then(|s| s.inputs.first().and_then(Clone::clone));
-            let stone = stone_setup_recipes(&self.stations().recipes.stonecutting, input.as_ref());
-            if let Some(s) = self.station.as_mut() {
-                s.stone = stone;
-                s.stonecutter_changed();
-            }
+            // listener (`StonecutterMenu.container.setChanged`).
+            s.stonecutter_changed();
         }
         // AnvilScreen.slotChanged: the box shows the new input's name, which
         // its responder sends.
@@ -210,85 +185,5 @@ impl Game<'_> {
         {
             let _ = self.remote_button_click(button);
         }
-    }
-}
-
-/// `StonecutterMenu.setupRecipeList`: the indices into `stonecutting` whose
-/// input the stack matches, in registry order, with none selected; the input
-/// item is kept as the list's own, as `Stonecutter.input` records it.
-fn stone_setup_recipes(
-    stonecutting: &[horizon_client::stations::Stonecutting],
-    input: Option<&horizon_client::items::ItemStack>,
-) -> horizon_client::menu::Stonecutter {
-    let mut stone = horizon_client::menu::Stonecutter::default();
-    let Some(stack) = input else {
-        return stone;
-    };
-    stone.input = Some(stack.item.clone());
-    stone.recipes = stonecutting
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.input.test(stack))
-        .map(|(i, _)| i)
-        .collect();
-    stone
-}
-
-#[cfg(test)]
-mod tests {
-    use horizon_client::items::ItemStack;
-    use horizon_client::stations::Stonecutting;
-    use std::sync::Arc;
-
-    fn recipe(id: &str, input: &str, result: &str) -> Stonecutting {
-        Stonecutting {
-            id: id.into(),
-            input: horizon_client::crafting::Ingredient::of(vec![input.to_owned()]),
-            result: stack(result, 1),
-        }
-    }
-
-    fn stack(item: &str, count: u32) -> ItemStack {
-        ItemStack {
-            item: Arc::from(item),
-            count,
-            damage: 0,
-            extra: None,
-        }
-    }
-
-    #[test]
-    fn stonecutter_lists_the_recipes_of_the_pushed_input() {
-        let recipes = vec![
-            recipe(
-                "minecraft:stone_stairs",
-                "minecraft:stone",
-                "minecraft:stone_stairs",
-            ),
-            recipe(
-                "minecraft:stone_bricks",
-                "minecraft:stone",
-                "minecraft:stone_bricks",
-            ),
-            recipe(
-                "minecraft:oak_planks",
-                "minecraft:oak_log",
-                "minecraft:oak_planks",
-            ),
-        ];
-        // A stone input lists only the two stone recipes, in registry order.
-        let stone = super::stone_setup_recipes(&recipes, Some(&stack("minecraft:stone", 1)));
-        assert_eq!(stone.recipes, vec![0, 1]);
-        assert_eq!(stone.input.as_deref(), Some("minecraft:stone"));
-        // Oak log lists its one recipe.
-        let log = super::stone_setup_recipes(&recipes, Some(&stack("minecraft:oak_log", 1)));
-        assert_eq!(log.recipes, vec![2]);
-        // Nothing in the input clears the list and the remembered item.
-        let empty = super::stone_setup_recipes(&recipes, None);
-        assert!(empty.recipes.is_empty());
-        assert_eq!(empty.input, None);
-        // An item no recipe takes lists nothing.
-        let junk = super::stone_setup_recipes(&recipes, Some(&stack("minecraft:dirt", 1)));
-        assert!(junk.recipes.is_empty());
     }
 }

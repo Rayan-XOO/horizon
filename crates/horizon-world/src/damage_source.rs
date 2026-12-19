@@ -2,6 +2,7 @@
 //! Catalogs are immutable snapshots; runtime registry reload and wire IDs remain
 //! separate from these local definition indices.
 use crate::{
+    DATA_VERSION,
     compression::invalid,
     worldgen::tags::{TagDefinitions, identifier},
 };
@@ -52,12 +53,7 @@ impl Catalog {
     /// Imports native decoded definitions and resolves raw tag resources with
     /// the shared tag implementation. No data-pack or network IDs are invented.
     pub fn from_json(v: &Value, resources: &Value) -> io::Result<Self> {
-        let version = v["data_version"].as_i64();
-        if !version.is_some_and(|version| {
-            i32::try_from(version).is_ok_and(|version| {
-                horizon_core::profile::GameProfile::selected().accepts_data_version(version)
-            })
-        }) {
+        if v["data_version"].as_i64() != Some(i64::from(DATA_VERSION)) {
             return Err(invalid("damage catalog data version mismatch"));
         }
         let mut definitions = Vec::new();

@@ -1436,6 +1436,7 @@ fn names(caps: &[Capability]) -> String {
     format!("[{}]", names.join(", "))
 }
 
+pub mod hnmod;
 pub mod native;
 pub mod page;
 pub mod record;

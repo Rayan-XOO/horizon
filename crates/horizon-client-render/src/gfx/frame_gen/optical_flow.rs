@@ -40,11 +40,6 @@
 pub const BLOCK_SIZE: u32 = 8;
 /// `OpticalFlowMaxPyramidLevels`: the search's levels.
 const LEVELS: usize = 7;
-/// The finest level searched. AMD searches level 0 (the display's size); on a phone's
-/// GPU that one search cost more than the rest of the frame (10 ms on an Adreno 830),
-/// so the search stops a level above and level 0's vectors are level 1's, scaled and
-/// each the best of its 4 nearest by `scale_pass`, as each level's prediction is.
-const FINEST_SEARCH: usize = 1;
 /// `HistogramBins * HistogramsPerDim²`: the scene change histograms.
 const HISTOGRAM_WIDTH: u64 = 256 * 9;
 
@@ -338,11 +333,7 @@ impl OpticalFlow {
             scd_previous_histogram,
             scd_temp,
             scd_output,
-            vectors: if FINEST_SEARCH == 0 {
-                filtered[0].clone()
-            } else {
-                predicted[0].clone()
-            },
+            vectors: filtered[0].clone(),
             flow_sizes,
             resource_frame: 0,
             frame_index: 0,
@@ -363,19 +354,6 @@ impl OpticalFlow {
         color: &wgpu::TextureView,
         peak: Option<f32>,
         reset: bool,
-    ) {
-        self.dispatch_timed(device, queue, encoder, color, reset, None);
-    }
-
-    /// `dispatch`, each pass timed by `timer` when there is one.
-    pub fn dispatch_timed(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        color: &wgpu::TextureView,
-        reset: bool,
-        mut timer: Option<&mut super::timer::StageTimer>,
     ) {
         let reset = reset || self.first;
         self.first = false;
@@ -413,30 +391,16 @@ impl OpticalFlow {
         );
         let p = &self.pipelines;
         let [w, h] = self.display;
-        // One pass a dispatch, so `timer` can stamp between them.
-        let mut run = |encoder: &mut wgpu::CommandEncoder,
-                       name: &'static str,
-                       pipeline: &wgpu::ComputePipeline,
-                       group: &wgpu::BindGroup,
-                       x,
-                       y,
-                       z| {
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Optical flow"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, group, &[]);
-                pass.dispatch_workgroups(x, y, z);
-            }
-            if let Some(t) = timer.as_deref_mut() {
-                t.stage(encoder, name);
-            }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Optical flow"),
+            timestamp_writes: None,
+        });
+        let mut run = |pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, x, y, z| {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(x, y, z);
         };
         run(
-            encoder,
-            "flow.prepare_luma",
             &p.prepare_luma,
             &prepare,
             (w.div_ceil(2)).div_ceil(16),
@@ -446,8 +410,6 @@ impl OpticalFlow {
         for (k, group) in frame.luma_pyramid.iter().enumerate() {
             let size = self.display.map(|v| (v >> (k + 1)).max(1));
             run(
-                encoder,
-                "flow.luma_pyramid",
                 &p.luma_pyramid,
                 group,
                 size[0].div_ceil(8),
@@ -456,24 +418,17 @@ impl OpticalFlow {
             );
         }
         run(
-            encoder,
-            "flow.scd_histogram",
             &p.scd_histogram,
             &frame.scd_histogram,
             ((w / 4) / 3).div_ceil(32),
             16,
             9,
         );
-        run(encoder, "flow.scd_divergence", &p.scd_divergence, &self.scd_divergence, 9, 3, 1);
-        run(encoder, "flow.scd_finalize", &p.scd_finalize, &self.scd_finalize, 9, 1, 1);
+        run(&p.scd_divergence, &self.scd_divergence, 9, 3, 1);
+        run(&p.scd_finalize, &self.scd_finalize, 9, 1, 1);
         for level in (0..LEVELS).rev() {
-            if level < FINEST_SEARCH {
-                break;
-            }
             let luma = self.display.map(|v| (v >> level).max(1));
             run(
-                encoder,
-                "flow.search",
                 &p.search,
                 &frame.search[level],
                 (luma[0].div_ceil(4) * 16).div_ceil(64),
@@ -482,8 +437,6 @@ impl OpticalFlow {
             );
             let size = self.flow_sizes[level];
             run(
-                encoder,
-                "flow.filter",
                 &p.filter,
                 &self.filter[level],
                 size[0].div_ceil(16),
@@ -493,8 +446,6 @@ impl OpticalFlow {
             if level > 0 {
                 let next = self.flow_sizes[level - 1];
                 run(
-                    encoder,
-                    "flow.scale",
                     &p.scale,
                     &frame.scale[level - 1],
                     next[0].div_ceil(4),
@@ -503,6 +454,7 @@ impl OpticalFlow {
                 );
             }
         }
+        drop(pass);
         self.resource_frame = (self.resource_frame + 1) % 16;
     }
 

@@ -12,7 +12,7 @@ use horizon_client::{
     },
     text::Text,
 };
-use horizon_core::{position::BlockPos, profile::GameProfile};
+use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play;
 use std::collections::HashSet;
 use {
@@ -354,7 +354,7 @@ impl Game<'_> {
             size,
             blocks,
             &entities,
-            GameProfile::selected().data_version(),
+            horizon_core::version::DATA_VERSION,
         )
     }
 
@@ -448,7 +448,7 @@ impl Game<'_> {
                         [0; 3],
                         Vec::new(),
                         &[],
-                        GameProfile::selected().data_version(),
+                        horizon_core::version::DATA_VERSION,
                     )
                 },
                 |e| e.tag,

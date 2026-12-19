@@ -17,48 +17,6 @@ use horizon_core::use_animation::UseAnimation;
 use horizon_world::consumable::Consumable;
 pub type ItemConsumable = Consumable<String, ConsumeEffect>;
 
-/// The native profile's prepared resources name data components with the
-/// server's own ids, while `item_sync` reads the pinned ids the codecs
-/// renumbered. Name each pinned id with the release's own component so a
-/// stack decoded outside a packet still keeps its written book, container and
-/// trim. A pinned profile's resources are already numbered the way its client
-/// reads them, even when an older server is on the wire: leave those alone.
-pub fn component_name_registry(
-    builtin: &Builtin,
-    profile: horizon_core::profile::GameProfile,
-) -> Arc<Builtin> {
-    use horizon_protocol::adapter::ids::{self, Way};
-    if profile != horizon_core::profile::GameProfile::V1_21_11 {
-        return Arc::new(builtin.clone());
-    }
-    let Some(table) = horizon_protocol::adapter::ServerVersion::V1_21_11.ids() else {
-        return Arc::new(builtin.clone());
-    };
-    let Some(native) = builtin.get("minecraft:data_component_type").cloned() else {
-        return Arc::new(builtin.clone());
-    };
-    let mut names = vec![String::new(); native.names.len()];
-    let _renumbering = ids::renumbering(table, Way::Native);
-    for (native_id, name) in native.names.iter().enumerate() {
-        let pinned = ids::component(native_id as i32);
-        if pinned < 0 {
-            continue;
-        }
-        let index = pinned as usize;
-        if index >= names.len() {
-            names.resize(index + 1, String::new());
-        }
-        names[index] = name.clone();
-    }
-    drop(_renumbering);
-    let mut out = builtin.clone();
-    out.registries.insert(
-        "minecraft:data_component_type".into(),
-        horizon_protocol::registry::Ids::from_names(names),
-    );
-    Arc::new(out)
-}
-
 /// A stack from the wire: its item by the built-in registry's id, its
 /// components by the synced registries' (enchantments, trims).
 /// Unknown ids, air, and non-positive counts normalise to the empty stack.

@@ -50,11 +50,11 @@ pub fn hidden_options(options: &ParticleOptions) -> bool {
     }
     let name = match &options.mod_particle {
         Some(name) => name.clone(),
-        None => format!("minecraft:{}", options.ty.name()),
+        None => format!("minecraft:{}", options.ty.name()).into(),
     };
     HIDDEN
         .lock()
-        .is_ok_and(|hidden| hidden.values().any(|names| names.contains(&name)))
+        .is_ok_and(|hidden| hidden.values().any(|names| names.contains(name.as_ref())))
 }
 
 #[cfg(test)]
