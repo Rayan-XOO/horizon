@@ -3,8 +3,10 @@
 use super::guest::{Guest, SavedBody};
 use crate::{
     items::ItemStack,
-    save::{Level, put, read_dat, uuid_from_tag, uuid_tag, write_dat},
+    save::{Level, put, read_dat, uuid_from_tag, uuid_tag, write_dat_durable},
 };
+#[cfg(test)]
+use crate::save::write_dat;
 use horizon_protocol::crypto::uuid_string;
 use horizon_world::{
     attachments::{ATTACHMENTS_KEY, attachment_compound},
@@ -187,7 +189,7 @@ pub fn migrate_owner(world: &Path, level: &mut Level, old: u128, new: u128) -> b
     if let Some(mut tag) = source {
         // The player file is named after its `UUID` (`PlayerDataStorage.save`).
         put(&mut tag, "UUID", uuid_tag(new_ints));
-        if let Err(e) = write_dat(&new_file, tag.clone()) {
+        if let Err(e) = write_dat_durable(&new_file, tag.clone()) {
             log::warn!(
                 "Horizon: cannot move the owner's playerdata to {}: {e}",
                 new_file.display()
@@ -338,7 +340,7 @@ pub fn player_tag(guest: &Guest) -> Tag {
 /// Save a leaving guest, including its saved vehicle tree.
 pub fn save(guest: &Guest, world: &Path) {
     let file = path(world, guest.uuid);
-    if let Err(e) = write_dat(&file, player_tag(guest)) {
+    if let Err(e) = write_dat_durable(&file, player_tag(guest)) {
         log::warn!("Horizon: {} is not saved: {e}", file.display());
     }
 }
@@ -366,7 +368,7 @@ pub struct SavedPlayer {
 }
 
 fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
-    write_dat(&snapshot.file, snapshot.tag)
+    write_dat_durable(&snapshot.file, snapshot.tag)
         .map(|()| SavedPlayer {
             uuid: snapshot.uuid,
             name: snapshot.name,

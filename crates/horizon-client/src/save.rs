@@ -4387,7 +4387,7 @@ impl Level {
             .join("data")
             .join(format!("{}.dat", uuid_text(uuid)));
         back_up_unreadable_player(&player_file);
-        write_dat(&player_file, self.player_tag())
+        write_dat_durable(&player_file, self.player_tag())
     }
 
     fn write_internal(&mut self, dir: &Path, write_player: bool, upload: bool) -> Result<()> {
@@ -4626,7 +4626,7 @@ impl Level {
         if write_player {
             self.write_player(dir)?;
         }
-        write_dat(&dir.join("level.dat"), Tag::compound([("Data", data)]))?;
+        write_dat_durable(&dir.join("level.dat"), Tag::compound([("Data", data)]))?;
         Ok(())
     }
 }

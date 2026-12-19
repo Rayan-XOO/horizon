@@ -444,12 +444,10 @@ impl ApplicationHandler for Game<'_> {
             {
                 self.screen = Screen::Paused;
             }
-            // Android may kill a background app without another word: the world, the
-            // player's inventory and position are saved now, before the server pauses.
-            if self.integrated.is_some() && self.title.is_none() {
-                let reply = self.owner_console_command("save-all flush");
-                log::info!("Horizon: saved on going to the background: {reply:?}");
-            }
+            // Android may kill a background app without another word: synchronously
+            // save and flush the integrated server's world, player inventory and
+            // position before the server pauses.
+            self.save_integrated_on_suspend();
             if let Some(server) = &self.integrated {
                 server.set_paused(true);
             }
@@ -470,6 +468,31 @@ impl ApplicationHandler for Game<'_> {
     /// window turns it into a window close, so Minecraft.stop saves the world.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.shut_down();
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Game<'_> {
+    /// Synchronously save and flush the integrated server's world (chunks,
+    /// entities, level.dat and player inventory/position) before the app goes
+    /// to the background on Android, where the OS may kill the process at any
+    /// moment.
+    pub(super) fn save_integrated_on_suspend(&mut self) {
+        let Some(server) = &self.integrated else {
+            return;
+        };
+        if self.title.is_some() {
+            return;
+        }
+        match server.call(|game| {
+            game.save_game()
+                .and_then(|()| game.save.flush())
+                .map_err(|e| e.to_string())
+        }) {
+            Some(Ok(())) => log::info!("Horizon: saved world on going to the background"),
+            Some(Err(e)) => log::warn!("Horizon: background save failed: {e}"),
+            None => log::warn!("Horizon: background save did not complete (server unavailable)"),
+        }
     }
 }
 
