@@ -198,30 +198,88 @@ impl Surface for NativeSurface {
         let original_format = device.shared.private_caps.map_texture_format(config.format);
         let mut raw_flags = vk::SwapchainCreateFlagsKHR::empty();
         let mut raw_view_formats: Vec<vk::Format> = vec![];
-        if !config.view_formats.is_empty() {
-            raw_flags |= vk::SwapchainCreateFlagsKHR::MUTABLE_FORMAT;
-            raw_view_formats = config
-                .view_formats
-                .iter()
-                .map(|f| device.shared.private_caps.map_texture_format(*f))
-                .collect();
-            raw_view_formats.push(original_format);
+        if !config.view_formats.is_empty()
+            && device
+                .shared
+                .enabled_extensions
+                .contains(&khr::swapchain_mutable_format::NAME)
+        {
+            for f in &config.view_formats {
+                let mapped = device.shared.private_caps.map_texture_format(*f);
+                if mapped != original_format && !raw_view_formats.contains(&mapped) {
+                    raw_view_formats.push(mapped);
+                }
+            }
+            if !raw_view_formats.is_empty() {
+                raw_flags |= vk::SwapchainCreateFlagsKHR::MUTABLE_FORMAT;
+                raw_view_formats.push(original_format);
+            }
         }
+
+        let surface_caps = unsafe {
+            self.functor
+                .get_physical_device_surface_capabilities(device.shared.physical_device, self.raw)
+        }
+        .ok();
+        let pre_transform = surface_caps.map_or(vk::SurfaceTransformFlagsKHR::IDENTITY, |caps| {
+            if caps
+                .supported_transforms
+                .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+            {
+                vk::SurfaceTransformFlagsKHR::IDENTITY
+            } else {
+                caps.current_transform
+            }
+        });
+        let min_image_count = {
+            let requested = config.maximum_frame_latency + 1;
+            if let Some(caps) = surface_caps {
+                let clamped = requested.max(caps.min_image_count);
+                if caps.max_image_count > 0 {
+                    clamped.min(caps.max_image_count)
+                } else {
+                    clamped
+                }
+            } else {
+                requested
+            }
+        };
+        let image_extent = if let Some(caps) = surface_caps {
+            if caps.max_image_extent.width > 0 && caps.max_image_extent.height > 0 {
+                vk::Extent2D {
+                    width: config
+                        .extent
+                        .width
+                        .clamp(caps.min_image_extent.width, caps.max_image_extent.width),
+                    height: config
+                        .extent
+                        .height
+                        .clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+                }
+            } else {
+                vk::Extent2D {
+                    width: config.extent.width,
+                    height: config.extent.height,
+                }
+            }
+        } else {
+            vk::Extent2D {
+                width: config.extent.width,
+                height: config.extent.height,
+            }
+        };
 
         let mut info = vk::SwapchainCreateInfoKHR::default()
             .flags(raw_flags)
             .surface(self.raw)
-            .min_image_count(config.maximum_frame_latency + 1) // TODO: https://github.com/gfx-rs/wgpu/issues/2869
+            .min_image_count(min_image_count) // TODO: https://github.com/gfx-rs/wgpu/issues/2869
             .image_format(original_format)
             .image_color_space(color_space)
-            .image_extent(vk::Extent2D {
-                width: config.extent.width,
-                height: config.extent.height,
-            })
+            .image_extent(image_extent)
             .image_array_layers(config.extent.depth_or_array_layers)
             .image_usage(conv::map_texture_usage(config.usage))
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
+            .pre_transform(pre_transform)
             .composite_alpha(conv::map_composite_alpha_mode(config.composite_alpha_mode))
             .present_mode(conv::map_present_mode(config.present_mode))
             .clipped(true)

@@ -97,7 +97,7 @@ pub(super) fn surface_config(
     let mut config = config.clone();
     if let Some(output) = encoding {
         config.format = output.format();
-        config.view_formats = vec![output.format()];
+        config.view_formats = Vec::new();
         config.color_space = output.color_space();
         config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
     }
