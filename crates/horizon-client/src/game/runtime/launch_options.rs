@@ -200,7 +200,12 @@ impl Options {
             .ok_or("missing executable directory")?
             .join("resources");
         let mut o = Self {
-            resources: if sibling.join("horizon-resources.json").exists() {
+            resources: if let Some(path) =
+                std::env::var_os("HORIZON_RESOURCES").filter(|p| !p.is_empty())
+            {
+                // Android: set by android_main to the app's storage (ANDROID.md).
+                path.into()
+            } else if sibling.join("horizon-resources.json").exists() {
                 sibling
             } else {
                 std::path::Path::new(".local/horizon-client").join(horizon_core::VANILLA_VERSION)
