@@ -26,7 +26,7 @@ struct OitCloudBoundsOut {
 ) -> OitCloudBoundsOut {
     return OitCloudBoundsOut(
         globals.view_proj * vec4(position + cloud.offset.xyz, 1.0),
-        cloud.colors[light.x].a,
+        cloud_color(light.x).a,
     );
 }
 @vertex fn vs_oit_cloud_transmittance(
@@ -36,7 +36,7 @@ struct OitCloudBoundsOut {
     let world = position + cloud.offset.xyz;
     return OitCloudTransOut(
         globals.view_proj * vec4(world, 1.0),
-        cloud.colors[light.x].a,
+        cloud_color(light.x).a,
         length(world),
     );
 }
@@ -47,7 +47,7 @@ struct OitCloudBoundsOut {
     let world = position + cloud.offset.xyz;
     return OitCloudAccOut(
         globals.view_proj * vec4(world, 1.0),
-        cloud.colors[light.x],
+        cloud_color(light.x),
         length(world),
     );
 }

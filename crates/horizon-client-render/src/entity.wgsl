@@ -210,9 +210,19 @@ struct CloudInfo {
     colors: array<vec4<f32>, 4>,
 }
 @group(1) @binding(0) var<uniform> cloud: CloudInfo;
+// Switch instead of a dynamically indexed uniform array, as portal_color: some OpenGL drivers
+// (Adreno, older Intel) fail to compile or link a shader that indexes an array with a variable.
+fn cloud_color(i: u32) -> vec4<f32> {
+    switch i {
+        case 0u: { return cloud.colors[0]; }
+        case 1u: { return cloud.colors[1]; }
+        case 2u: { return cloud.colors[2]; }
+        default: { return cloud.colors[3]; }
+    }
+}
 @vertex fn vs_cloud(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>, @location(5) normal: vec4<f32>) -> Out {
-    return entity_vertex(position + cloud.offset.xyz, uv, overlay, cloud.colors[light.x], light, normal);
+    return entity_vertex(position + cloud.offset.xyz, uv, overlay, cloud_color(light.x), light, normal);
 }
 // rendertype_end_portal.fsh: the layer colours.
 // Switch instead of a dynamically indexed constant array: older OpenGL drivers
