@@ -243,13 +243,13 @@ fn hiz_downsample(@builtin(global_invocation_id) gid: vec3<u32>) {
 /// mip chain of the reversed-Z min-depth Hi-Z pyramid.
 const COMPUTE_TEST: &str = "
 fn mark_seen(t: u32) {
-    results[t] = params.stamp;
+    results.w[t] = params.stamp;
     let test = tests[t].data;
     for (var k = 0u; k < (test.z & 0xffffu); k++) {
-        phase2[(test.y + k) * 5u + 1u] = 1u;
+        phase2.w[(test.y + k) * 5u + 1u] = 1u;
     }
     for (var k = 0u; k < (test.z >> 16u); k++) {
-        phase2[(test.w + k) * 5u + 1u] = 1u;
+        phase2.w[(test.w + k) * 5u + 1u] = 1u;
     }
 }
 

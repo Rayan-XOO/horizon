@@ -205,20 +205,23 @@ fn world_vertex(bent: bool, position: vec3<f32>, uv: vec2<f32>,
     out.tier = (overlay >> 16u) & 0xffu;
     return out;
 }
+// The four cloud colours are separate members, not an array: the same std140 layout
+// (offset, then four vec4), but Adreno's OpenGL ES compiler failed to link the Clouds
+// program (vs_cloud + fs_entity) with an empty log while the same module's other
+// programs linked, and a uniform array read in the vertex stage is what vs_cloud adds.
 struct CloudInfo {
     offset: vec4<f32>,
-    colors: array<vec4<f32>, 4>,
+    color0: vec4<f32>,
+    color1: vec4<f32>,
+    color2: vec4<f32>,
+    color3: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> cloud: CloudInfo;
-// Switch instead of a dynamically indexed uniform array, as portal_color: some OpenGL drivers
-// (Adreno, older Intel) fail to compile or link a shader that indexes an array with a variable.
+// No array and no switch: plain selects on the cloud colour index (light.x).
 fn cloud_color(i: u32) -> vec4<f32> {
-    switch i {
-        case 0u: { return cloud.colors[0]; }
-        case 1u: { return cloud.colors[1]; }
-        case 2u: { return cloud.colors[2]; }
-        default: { return cloud.colors[3]; }
-    }
+    let c = select(cloud.color0, cloud.color1, i == 1u);
+    let d = select(c, cloud.color2, i == 2u);
+    return select(d, cloud.color3, i >= 3u);
 }
 @vertex fn vs_cloud(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>, @location(5) normal: vec4<f32>) -> Out {

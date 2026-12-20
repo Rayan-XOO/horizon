@@ -49,6 +49,17 @@ pub fn load(
             FluidDefinitionLoadError::Invalid,
         )
     };
+    // Resources prepared before the export existed (Android 0.4.9.2 resources, output
+    // version 4) have no `fluid_state_definitions`. The phone cannot run the Java
+    // exporters again, so the vanilla table, which never changes between preparations
+    // of the same game, is filled in here instead of refusing to start.
+    let vanilla;
+    let value = if value.get("fluid_state_definitions").is_none() && is_vanilla_registry(fluids) {
+        vanilla = vanilla_definitions(value);
+        &vanilla
+    } else {
+        value
+    };
     let entries = value
         .get("fluid_state_definitions")
         .ok_or_else(|| {
@@ -109,6 +120,51 @@ pub fn load(
         .collect()
 }
 
+fn is_vanilla_registry(fluids: &[&str]) -> bool {
+    fluids
+        .iter()
+        .copied()
+        .eq(crate::fluid::FluidKind::ALL.iter().map(|k| k.name()))
+}
+
+/// `behaviour` with the vanilla `fluid_state_definitions` the exporter writes: the empty
+/// fluid has no properties, every other fluid has `falling` (false by default), and the
+/// flowing fluids also have `level` 1..=8 (1 by default).
+fn vanilla_definitions(behaviour: &serde_json::Value) -> serde_json::Value {
+    use crate::fluid::{FluidKind, FluidState};
+    let mut definitions = serde_json::Map::new();
+    for kind in FluidKind::ALL {
+        let flowing = matches!(kind, FluidKind::FlowingWater | FluidKind::FlowingLava);
+        let default = FluidState::new(kind, if flowing { 1 } else { 8 }, false)
+            .to_json()
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let mut properties = serde_json::Map::new();
+        if default.get("properties").is_some() {
+            properties.insert("falling".into(), serde_json::json!(["false", "true"]));
+            if flowing {
+                properties.insert(
+                    "level".into(),
+                    serde_json::json!((1..=8).map(|i| i.to_string()).collect::<Vec<_>>()),
+                );
+            }
+        }
+        definitions.insert(
+            kind.name().into(),
+            serde_json::json!({ "properties": properties, "default": default }),
+        );
+    }
+    let mut out = behaviour.clone();
+    if let Some(object) = out.as_object_mut() {
+        object.insert(
+            "fluid_state_definitions".into(),
+            serde_json::Value::Object(definitions),
+        );
+    }
+    out
+}
+
 // The engine codec is lenient; preparation metadata must roundtrip exactly.
 fn decode_exact(value: &serde_json::Value) -> Option<FluidState> {
     let state = FluidState::from_json(&value.to_string()).ok()?;
@@ -166,5 +222,23 @@ mod tests {
                 .and_then(|e| e.downcast_ref::<FluidDefinitionLoadError>()),
             Some(FluidDefinitionLoadError::Missing)
         ));
+    }
+
+    #[test]
+    fn old_preparations_without_the_export_get_the_vanilla_table() {
+        let fluids: Vec<&str> = crate::fluid::FluidKind::ALL.iter().map(|k| k.name()).collect();
+        let definitions = load(&serde_json::json!({"fluids": fluids}), &fluids).unwrap();
+        assert_eq!(definitions.len(), 5);
+        assert!(definitions["minecraft:empty"].properties.is_empty());
+        assert_eq!(
+            definitions["minecraft:water"].properties,
+            vec![("falling".to_string(), vec!["false".to_string(), "true".to_string()])]
+        );
+        assert_eq!(
+            definitions["minecraft:flowing_lava"].properties[1],
+            ("level".to_string(), (1..=8).map(|i| i.to_string()).collect::<Vec<_>>())
+        );
+        assert!(definitions["minecraft:lava"].default.is_source());
+        assert!(!definitions["minecraft:lava"].default.falling());
     }
 }
