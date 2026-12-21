@@ -250,6 +250,7 @@ impl Game<'_> {
             // resource-reload failure still shows on the title (#4428).
             let drawn = self.draw_title_screen_with_pre_hook(batch);
             if drawn && let Some(title) = &self.title {
+                let start = batch.vertices.len();
                 let mut decorate = |row: horizon_client::multiplayer::SavedServerRow<'_>,
                                     batch: &mut HudBatch| {
                     self.decorate_server_row(row, batch)
@@ -271,6 +272,21 @@ impl Game<'_> {
                     &mut |phase, batch| self.draw_screen_phase(batch, phase),
                     decorate,
                 );
+                let _ = start;
+            #[cfg(target_os = "android")]
+            // Android: the focused field (a server address, say) moves up above the soft keyboard, as the chat does.
+            if let Some([_, fy, _, fh]) = title.focused_rect((batch.width.ceil(), batch.height.ceil())) {
+                let px = crate::game::android_ime::ime_inset();
+                if px > 0.0 && batch.scale > 0.0 {
+                    let visible = batch.height - px / batch.scale;
+                    let dy = (visible - (fy + fh + 4.0)).min(0.0).floor();
+                    if dy < 0.0 {
+                        for v in &mut batch.vertices[start..] {
+                            v.pos[1] += dy;
+                        }
+                    }
+                }
+            }
             }
             // ScreenEvent.Render.Post over the title's own screens: a mod draws
             // over them here (a pack browser over Create New World, say), and the

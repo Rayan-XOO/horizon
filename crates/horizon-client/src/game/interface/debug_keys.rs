@@ -362,7 +362,51 @@ impl Game<'_> {
         };
         let (left, right) = d.columns(&footer);
         let atlas = &self.gui.atlas;
-        let mut draws = debug_overlay::draw(&atlas.font, [&left, &right], scale, width);
+        // F3 is laid out in debug-scale pixels (scale is that scale over the GUI
+        // scale). Convert GUI-pixel clearances so the columns start below the FPS
+        // overlay and, on Android, below the Chat / More / Pause row.
+        let pose = scale.max(0.001);
+        let to_debug = |gui: f32| (gui / pose).ceil() as i32;
+        let overlay_bottom = horizon_client::perf_overlay::box_bottom(self.settings.horizon.overlay);
+        let mut left_top = 2;
+        let mut right_top = 2;
+        if overlay_bottom > 0.0 {
+            let below = to_debug(overlay_bottom);
+            #[cfg(target_os = "android")]
+            {
+                // The numbers box is top-left on Android.
+                left_top = left_top.max(below);
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                // On desktop the numbers box is top-right.
+                right_top = right_top.max(below);
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            // Default Chat / More / Pause: centre at 9% of the height, half-size 15.6.
+            let buttons = batch.height * 0.09 + 15.6 + 4.0;
+            right_top = right_top.max(to_debug(buttons));
+        }
+        let mut draws = debug_overlay::draw_insets(
+            &atlas.font,
+            [&left, &right],
+            scale,
+            width,
+            debug_overlay::Insets {
+                left_top,
+                right_top,
+                // Phones: clear the rounded corners and the camera cutout at the
+                // sides, and centre the columns where the screen is square.
+                side: if cfg!(target_os = "android") {
+                    ((width as f32) * 0.035).ceil().max(2.0) as i32
+                } else {
+                    2
+                },
+                center_in: cfg!(target_os = "android").then_some(height),
+            },
+        );
         if self.debug {
             let charts = self.debug_charts.draw(
                 &atlas.font,

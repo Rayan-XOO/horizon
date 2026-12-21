@@ -1688,6 +1688,25 @@ impl Game<'_> {
             screen.release();
         }
     }
+    /// The focused chat's input bar plus the history panel. A tap inside
+    /// this area must not close the screen; a tap on empty space around it
+    /// does, on a phone.
+    fn chat_panel_contains(&self, cursor: (f32, f32), height: f32) -> bool {
+        const PAD: f64 = 8.0;
+        let (x, y) = (f64::from(cursor.0), f64::from(cursor.1));
+        let height = f64::from(height);
+        // ChatScreen.init: the input is at (4, height-12), size (width-4, 12)
+        // and spans almost the full width.
+        if y >= height - 12.0 - PAD && y < height + PAD {
+            return true;
+        }
+        let opts = self.ui.chat.options;
+        let scale = opts.scale.max(0.001);
+        let hist_w = f64::from(opts.width_px()) * scale + PAD;
+        let hist_h = f64::from(opts.height_px(true)) * scale;
+        let bottom = height - 40.0;
+        x >= -PAD && x < hist_w && y >= bottom - hist_h - PAD && y < bottom + PAD
+    }
     pub(super) fn chat_click(&mut self) {
         let cursor = self.cursor.input();
         let height = self.renderer.as_ref().map_or(720.0, |r| {
@@ -1760,6 +1779,9 @@ impl Game<'_> {
             return;
         }
         let Some(style) = style else {
+            if self.android_touch_ui() && !self.chat_panel_contains(cursor, height) {
+                self.close_chat(ChatExit::Intentional);
+            }
             return;
         };
         // ChatScreen.handleComponentClicked: with Shift held only an

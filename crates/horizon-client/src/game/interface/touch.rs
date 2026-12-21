@@ -1524,7 +1524,8 @@ impl Game<'_> {
             && self.player.is_some()
             && self.title.is_none()
             && self.pad_in_menu()
-            && self.screen != super::Screen::Creative
+            // The creative screen's own close X was dropped in the upstream merge:
+            // the shared X closes it too.
             && !self.touch_text_focused()
     }
 

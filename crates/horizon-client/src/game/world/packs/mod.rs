@@ -36,6 +36,12 @@ pub fn packs_dir() -> PathBuf {
 }
 /// `Blaze3D.openPath`: the desktop's handler on the folder (the default file manager).
 pub fn open_folder(dir: &Path) {
+    #[cfg(target_os = "android")]
+    {
+        crate::game::android_ime::open_game_folder(dir);
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     if let Err(e) = horizon_client::desktop::open_path(dir) {
         log::warn!("Horizon: could not open {}: {e}", dir.display());
     }

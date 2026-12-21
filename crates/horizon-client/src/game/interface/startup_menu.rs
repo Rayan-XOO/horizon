@@ -1514,6 +1514,7 @@ impl Loading {
                 _ => None,
             };
             title.set_title_banner_parallax(self.settings.extras.title_banner_parallax);
+            let start = batch.vertices.len();
             title.draw_with_items(
                 &gui.atlas,
                 items,
@@ -1524,6 +1525,21 @@ impl Loading {
                 &mut |_, _| {},
                 None, // A ClientHost is not available until the game takes over.
             );
+            let _ = start;
+            #[cfg(target_os = "android")]
+            // Android: the focused field (a server address, say) moves up above the soft keyboard, as the chat does.
+            if let Some([_, fy, _, fh]) = title.focused_rect((batch.width.ceil(), batch.height.ceil())) {
+                let px = crate::game::android_ime::ime_inset();
+                if px > 0.0 && batch.scale > 0.0 {
+                    let visible = batch.height - px / batch.scale;
+                    let dy = (visible - (fy + fh + 4.0)).min(0.0).floor();
+                    if dy < 0.0 {
+                        for v in &mut batch.vertices[start..] {
+                            v.pos[1] += dy;
+                        }
+                    }
+                }
+            }
         }
         if let Some(focus) = self.menu.key_focus
             && self.menu.pending.is_none()
