@@ -209,6 +209,8 @@ fn entity_pipeline_factory<'a>(
     cloud_layout: &'a wgpu::PipelineLayout,
     entity_shader: &'a wgpu::ShaderModule,
     entity_vertex: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+    // The entity vertices plus the clouds' uniform buffer as instance vertex buffer 1.
+    cloud_vertex: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     frame_format: wgpu::TextureFormat,
     linear: bool,
 ) -> impl Fn(EntityPipelineOptions<'_>) -> wgpu::RenderPipeline + Copy + 'a {
@@ -232,7 +234,7 @@ fn entity_pipeline_factory<'a>(
                 module: entity_shader,
                 entry_point: Some(if clouds { "vs_cloud" } else { vertex }),
                 compilation_options: Default::default(),
-                buffers: entity_vertex,
+                buffers: if clouds { cloud_vertex } else { entity_vertex },
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode,
@@ -4528,7 +4530,8 @@ impl Renderer {
         let cloud_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud transforms and colors"),
             size: std::mem::size_of::<crate::clouds::Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            // VERTEX too: vs_cloud reads it as instance attributes (entity.wgsl).
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let cloud_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4561,6 +4564,17 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &ENTITY_ATTRIBUTES,
         })];
+        // clouds::Uniform: offset, then the four face colours, one instance for every vertex.
+        let cloud_instance_attributes =
+            wgpu::vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4];
+        let cloud_vertex = [
+            entity_vertex[0].clone(),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<crate::clouds::Uniform>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &cloud_instance_attributes,
+            }),
+        ];
         let static_entity_origin_attributes = wgpu::vertex_attr_array![7=>Sint32x3];
         let static_entity_vertex = [
             Some(wgpu::VertexBufferLayout {
@@ -4580,6 +4594,7 @@ impl Renderer {
             &cloud_layout,
             &entity_shader,
             &entity_vertex,
+            &cloud_vertex,
             frame_format,
             linear_light,
         );
@@ -4756,6 +4771,7 @@ impl Renderer {
                 &entity_layout,
                 &cloud_layout,
                 &entity_shader,
+                &entity_vertex,
                 &entity_vertex,
                 overlay_format,
                 false,
@@ -14846,6 +14862,7 @@ impl Renderer {
                                     wgpu::IndexFormat::Uint32,
                                 );
                                 pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
+                                pass.set_vertex_buffer(1, self.cloud_uniform.slice(..));
                                 for range in cloud_ranges {
                                     pass.draw_indexed(range.clone(), 0, 0..1);
                                 }
@@ -15226,6 +15243,7 @@ impl Renderer {
                 // clipped by the rasterizer instead.
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
+                pass.set_vertex_buffer(1, self.cloud_uniform.slice(..));
                 pass.draw_indexed(0..cloud_quads * 6, 0, 0..1);
             }
             // LevelRenderer.executeClassicTransparency: weather after translucent

@@ -564,11 +564,22 @@ impl Oit {
             ),
         });
         let cloud_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint8x4,5=>Snorm8x4,6=>Float32x2];
-        let cloud_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<super::Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &cloud_attributes,
-        })];
+        // Vertex buffer 1: the clouds' uniform buffer as one instance (offset, four colours),
+        // as the Clouds pipeline: no second uniform block in the vertex stage (Adreno GLES).
+        let cloud_instance_attributes =
+            wgpu::vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4];
+        let cloud_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<super::Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &cloud_attributes,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<crate::clouds::Uniform>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &cloud_instance_attributes,
+            }),
+        ];
         let cloud_pipeline = |label, vertex, fragment, stage: Stage| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
