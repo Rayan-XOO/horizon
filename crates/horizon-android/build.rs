@@ -9,12 +9,31 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=tls_keys.c");
-    if let Ok(out) = Command::new("git").args(["rev-parse", "--git-path", "HEAD"]).output()
-        && out.status.success()
+    // HEAD itself does not change on a commit of the same branch: watch the branch ref
+    // (and packed-refs) too, so HORIZON_BUILD_REV follows every commit.
+    let git_path = |what: &str| {
+        Command::new("git")
+            .args(["rev-parse", "--git-path", what])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let branch = Command::new("git")
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    for what in [Some("HEAD".to_string()), branch, Some("packed-refs".to_string())]
+        .into_iter()
+        .flatten()
     {
-        let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !head.is_empty() {
-            println!("cargo:rerun-if-changed={head}");
+        if let Some(path) = git_path(&what)
+            && PathBuf::from(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
         }
     }
     let rev = Command::new("git")
