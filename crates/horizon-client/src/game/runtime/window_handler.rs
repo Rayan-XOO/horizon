@@ -305,6 +305,32 @@ impl Game<'_> {
             }
         }
         follow_keymap(&mut event);
+        // Android's back button or gesture: Escape (close the screen, or pause).
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack)
+        {
+            if key.state == ElementState::Pressed && !key.repeat {
+                self.touch_back();
+            }
+            return;
+        }
+        // Android sends fingers as Touch; they go to the touch controls (and through them
+        // to the menus as pointer clicks). Dropped in the upstream merge, which left the
+        // game on screen but deaf to touch.
+        if let WindowEvent::Touch(touch) = &event {
+            self.touch_event(event_loop, *touch);
+            return;
+        }
+        // The touch editor's "+ Button" waits for a key: a hardware keyboard's goes to it.
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && let PhysicalKey::Code(code) = key.physical_key
+            && self.touch_capture_hardware_key_pending()
+        {
+            if key.state == ElementState::Pressed && !key.repeat {
+                self.touch_capture_hardware_key(code);
+            }
+            return;
+        }
         // The button as reported, before Ctrl-click emulation swaps it: the
         // physical-input queries read this, and it is kept current even for
         // events the loading-overlay preview then takes.
@@ -547,6 +573,9 @@ impl Game<'_> {
         }
         self.flush_dropped_files();
         self.input_frame();
+        self.touch_frame();
+        #[cfg(target_os = "android")]
+        self.android_input_frame(event_loop);
         horizon_client::spans::time("pads", || self.poll_pads(event_loop));
         self.settle_after_run(event_loop);
         self.pause_if_inactive();
