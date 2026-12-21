@@ -210,13 +210,16 @@ fn apply_safe_mode(internal: &std::path::Path, home: &std::path::Path) {
         .unwrap_or(0);
     let chosen = chosen_api(home);
     let version = crash::version();
+    let build = option_env!("HORIZON_BUILD_REV").unwrap_or("");
     if let Ok(note) = std::fs::read_to_string(&forced)
-        && note.lines().find_map(|l| l.strip_prefix("version:")) != Some(version.as_str())
+        && (note.lines().find_map(|l| l.strip_prefix("version:")) != Some(version.as_str())
+            || (!build.is_empty()
+                && note.lines().find_map(|l| l.strip_prefix("build:")) != Some(build)))
         && chosen != GraphicsApi::OpenGl
     {
-        // Safe start from another release: this one may have fixed what failed. Tried once; a
-        // single failure brings safe start back.
-        log::info!("Horizon: safe start was from another version; trying {} again", chosen.label());
+        // Safe start from another release or build: this one may have fixed what failed.
+        // Tried once; a single failure brings safe start back.
+        log::info!("Horizon: safe start was from another build; trying {} again", chosen.label());
         let _ = std::fs::remove_file(&forced);
         failures = 1;
     }
@@ -244,9 +247,10 @@ fn apply_safe_mode(internal: &std::path::Path, home: &std::path::Path) {
         let _ = std::fs::write(
             &forced,
             format!(
-                "Vulkan failed to start twice; delete this file to try it again\napi:{}\nversion:{}\n",
+                "Vulkan failed to start twice; delete this file to try it again\napi:{}\nversion:{}\nbuild:{}\n",
                 chosen.name(),
-                version
+                version,
+                build
             ),
         );
     }

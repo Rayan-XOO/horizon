@@ -9,6 +9,22 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=tls_keys.c");
+    if let Ok(out) = Command::new("git").args(["rev-parse", "--git-path", "HEAD"]).output()
+        && out.status.success()
+    {
+        let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !head.is_empty() {
+            println!("cargo:rerun-if-changed={head}");
+        }
+    }
+    let rev = Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=HORIZON_BUILD_REV={rev}");
     let target = env::var("TARGET").unwrap_or_default();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
         return;
