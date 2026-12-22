@@ -209,8 +209,6 @@ fn entity_pipeline_factory<'a>(
     cloud_layout: &'a wgpu::PipelineLayout,
     entity_shader: &'a wgpu::ShaderModule,
     entity_vertex: &'a [Option<wgpu::VertexBufferLayout<'a>>],
-    // The entity vertices plus the clouds' uniform buffer as instance vertex buffer 1.
-    cloud_vertex: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     frame_format: wgpu::TextureFormat,
     linear: bool,
 ) -> impl Fn(EntityPipelineOptions<'_>) -> wgpu::RenderPipeline + Copy + 'a {
@@ -234,7 +232,7 @@ fn entity_pipeline_factory<'a>(
                 module: entity_shader,
                 entry_point: Some(if clouds { "vs_cloud" } else { vertex }),
                 compilation_options: Default::default(),
-                buffers: if clouds { cloud_vertex } else { entity_vertex },
+                buffers: entity_vertex,
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode,
@@ -2546,6 +2544,15 @@ fn requested_split() -> Option<u32> {
         .and_then(|v| v.parse().ok())
         .filter(|&n| (1..=SPRITE_SPLIT).contains(&n))
 }
+/// Fast Opaque Pass on Android (`Renderer::set_opaque_split`).
+static ANDROID_SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Solid terrain in two passes (`Renderer::opaque_split`).
+fn split_solid_on(backend: wgpu::Backend, no_gpu_culling: bool) -> bool {
+    backend == wgpu::Backend::Metal
+        || (cfg!(target_os = "android")
+            && no_gpu_culling
+            && ANDROID_SPLIT.load(std::sync::atomic::Ordering::Relaxed))
+}
 fn adapter_requested_split(info: &wgpu::AdapterInfo, asked: Option<u32>, n: u32) -> Option<u32> {
     // Metal can fail on big mipmapped arrays (#8471): 512 layers each, more only for n > 8 x 512.
     asked.or((info.backend == wgpu::Backend::Metal).then(|| n.div_ceil(SPRITE_ARRAYS).max(512)))
@@ -4530,8 +4537,7 @@ impl Renderer {
         let cloud_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Cloud transforms and colors"),
             size: std::mem::size_of::<crate::clouds::Uniform>() as u64,
-            // VERTEX too: vs_cloud reads it as instance attributes (entity.wgsl).
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let cloud_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4564,17 +4570,6 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &ENTITY_ATTRIBUTES,
         })];
-        // clouds::Uniform: offset, then the four face colours, one instance for every vertex.
-        let cloud_instance_attributes =
-            wgpu::vertex_attr_array![7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4,11=>Float32x4];
-        let cloud_vertex = [
-            entity_vertex[0].clone(),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<crate::clouds::Uniform>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &cloud_instance_attributes,
-            }),
-        ];
         let static_entity_origin_attributes = wgpu::vertex_attr_array![7=>Sint32x3];
         let static_entity_vertex = [
             Some(wgpu::VertexBufferLayout {
@@ -4594,7 +4589,6 @@ impl Renderer {
             &cloud_layout,
             &entity_shader,
             &entity_vertex,
-            &cloud_vertex,
             frame_format,
             linear_light,
         );
@@ -4771,7 +4765,6 @@ impl Renderer {
                 &entity_layout,
                 &cloud_layout,
                 &entity_shader,
-                &entity_vertex,
                 &entity_vertex,
                 overlay_format,
                 false,
@@ -5236,7 +5229,7 @@ impl Renderer {
         // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
         // meshes put all their opaque quads first, so each pass draws its part
         // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
-        crate::mesher::group_parts(tiled_solid_gpu(&adapter.get_info()));
+        crate::mesher::group_parts(tiled_solid_gpu(&adapter.get_info()) || split_solid_on(adapter.get_info().backend, !flat_wanted));
         // Section draws can read the same page even without flat-list compute support.
         let mut arena = arena::Arena::new(
             &device,
@@ -5266,8 +5259,8 @@ impl Renderer {
             // so Metal draws vanilla terrain flat at any count.
             let min_sections = if flat::is_broken_intel_vulkan(&info)
                 || flat::is_adreno_dx12(&info)
-                || info.backend == wgpu::Backend::Metal
                 || flat::is_xclipse(&info)
+                || info.backend == wgpu::Backend::Metal
                 || std::env::var("HORIZON_FLAT_DRAWS").as_deref() == Ok("1")
             {
                 0
@@ -5426,7 +5419,8 @@ impl Renderer {
             },
             mapped_at_creation: false,
         });
-        // HORIZON_GPU_CULL=0 turns occlusion culling off, `all` culls every
+        // HORIZON_GPU_CULL=0 turns occlusion culling off (Android: any other
+        // value turns it on), `all` culls every
         // frame however few its draws and little it hides, `shader` tests in
         // the fragment shader (`InShader`), `early` forces early-depth box
         // rasterization (`Early`), `compute` forces Hi-Z compute (`Compute`).
@@ -5435,6 +5429,10 @@ impl Renderer {
         let adapter_info = adapter.get_info();
         let mut cull = cull::Cull::supported(&adapter, &device)
             .filter(|_| occlusion_culling_requested(&adapter_info, cull_env.as_deref().ok()))
+            // Off on Android unless asked for (HORIZON_GPU_CULL=1): on mobile
+            // tilers (Adreno) its box test let sections drop out for a frame
+            // or a few after a block changed, showing through terrain.
+            .filter(|_| !cfg!(target_os = "android") || cull_env.is_ok())
             .map(|depth_test| match cull_env.as_deref() {
                 Ok("shader") => cull::DepthTest::InShader,
                 Ok("compute") if cull::compute_hiz_supported(&adapter, &device) => {
@@ -6276,7 +6274,7 @@ impl Renderer {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.suspended = true;
     }
-    /// Android: a new native window after lose_surface.
+    /// Android: a new native window after `lose_surface`.
     pub fn regain_surface(&mut self) -> Result<()> {
         if self.surface.is_some() {
             return Ok(());
@@ -6460,6 +6458,19 @@ impl Renderer {
     /// Whether solid quads facing away from the eye are left out.
     pub fn section_sides(&self) -> bool {
         self.sides_on
+    }
+    /// Whether opaque terrain draws first, apart from cutout terrain (Fast Opaque
+    /// Pass): always on Metal, the setting on Android, off elsewhere.
+    pub fn opaque_split(&self) -> bool {
+        self.split_solid()
+    }
+    /// Fast Opaque Pass on Android: solid terrain in two passes, the opaque one with
+    /// no discard, so a tiler keeps its hidden surface removal for most of the world.
+    pub fn set_opaque_split(&mut self, on: bool) {
+        ANDROID_SPLIT.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn split_solid(&self) -> bool {
+        split_solid_on(self.info.backend, self.gpu_culling.is_none())
     }
     /// Switches leaving out solid quads facing away, for A/B checks.
     pub fn set_section_sides(&mut self, on: bool) {
@@ -9757,6 +9768,7 @@ impl Renderer {
     }
     #[horizon_mod_api_macros::replaceable]
     pub fn render(&mut self, frame: &Frame) -> Result<bool> {
+        crate::sdk_post::capture(frame);
         self.world_warp = frame.world_warp.filter(WorldWarp::is_valid);
         // A lost device cannot accept uploads either. Leave recovery to the
         // owner instead of submitting atlas patches to the invalid device.
@@ -11195,7 +11207,7 @@ impl Renderer {
         // then the cutout ones (`Part`), each solid pass drawing its own:
         // `[..opaque_draws]`, then the rest; phase 2 likewise. A fading list's
         // quads all draw in the cutout pass.
-        let split_solid = tiled_solid_gpu(&self.info) && !msaa_on;
+        let split_solid = (tiled_solid_gpu(&self.info) || split_solid_on(self.info.backend, self.gpu_culling.is_none())) && !msaa_on;
         let parts = |fading: bool| -> &'static [(u8, Quads)] {
             match (split_solid, fading) {
                 (false, _) => &[(0, Quads::All)],
@@ -13522,7 +13534,7 @@ impl Renderer {
         // Two solid passes only where a discard costs the GPU its hidden surface
         // removal: Apple's tiled GPUs, behind Metal. Elsewhere the second pass
         // would double the solid draw calls and vertex work for nothing.
-        let split_solid = tiled_solid_gpu(&self.info) && !msaa_on;
+        let split_solid = (tiled_solid_gpu(&self.info) || split_solid_on(self.info.backend, self.gpu_culling.is_none())) && !msaa_on;
         let translucent_pipeline = material.map_or(&self.translucent, |m| m.translucent);
         let pack_flat = material.and_then(|m| m.flat);
         let pack_flat_msaa = material
@@ -14862,7 +14874,6 @@ impl Renderer {
                                     wgpu::IndexFormat::Uint32,
                                 );
                                 pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
-                                pass.set_vertex_buffer(1, self.cloud_uniform.slice(..));
                                 for range in cloud_ranges {
                                     pass.draw_indexed(range.clone(), 0, 0..1);
                                 }
@@ -15243,7 +15254,6 @@ impl Renderer {
                 // clipped by the rasterizer instead.
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
-                pass.set_vertex_buffer(1, self.cloud_uniform.slice(..));
                 pass.draw_indexed(0..cloud_quads * 6, 0, 0..1);
             }
             // LevelRenderer.executeClassicTransparency: weather after translucent

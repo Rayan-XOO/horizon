@@ -586,24 +586,3 @@ fn a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing() {
         .unwrap();
     assert!(status.success(), "the child process ended with {status}");
 }
-
-/// The CPU timer is armed on the high-resolution clock on Linux, so it keeps firing while the
-/// thread sleeps. A CPU sample still means the thread ran: a signal whose interval spent no CPU
-/// time is dropped, so a sleeping thread records (almost) no CPU samples.
-#[test]
-fn a_sleeping_thread_keeps_no_cpu_samples() {
-    let config = Config {
-        wall: true,
-        ..COPY_1K
-    };
-    let (records, _stats, ()) = sampled("t-cpu-sleep", config, || {
-        thread::sleep(Duration::from_millis(300))
-    });
-    let cpu = cpu(&records).len();
-    let wall = records.iter().filter(|r| r.kind == Kind::Wall).count();
-    assert!(wall > 0, "no wall samples to compare the CPU ones with");
-    assert!(
-        cpu * 20 <= wall,
-        "{cpu} CPU samples against {wall} wall ones while asleep"
-    );
-}

@@ -306,12 +306,6 @@ struct ThreadState {
     wall_timer: Mutex<Option<os::Timer>>,
     wall_period_ns: AtomicU64,
     wall_cpu_ns: AtomicU64,
-    /// Requested interval of the CPU timer, and the thread's CPU clock at the last kept CPU sample.
-    /// The Linux CPU clock advances only at the scheduler tick, so the timer is armed on the
-    /// high-resolution monotonic clock and a signal that finds no CPU time spent in the interval
-    /// (the thread was asleep) is dropped rather than recorded as a sample.
-    cpu_period_ns: AtomicU64,
-    cpu_clock_ns: AtomicU64,
 }
 
 impl ThreadState {
@@ -412,17 +406,6 @@ fn on_sample(regs: Regs, wall: bool) {
         let used = now.saturating_sub(state.wall_cpu_ns.swap(now, Relaxed));
         WALL | u64::from(used > state.wall_period_ns.load(Relaxed) / 2)
     } else {
-        // The CPU timer runs on the high-resolution clock on Linux, so it can fire while the thread
-        // was asleep (a queued signal handled the moment it runs). Keep a sample only when the
-        // interval actually spent CPU time; an idle thread then records nothing, like a CPU timer.
-        let period = state.cpu_period_ns.load(Relaxed);
-        if period != 0 {
-            let now = os::thread_cpu_ns();
-            let used = now.saturating_sub(state.cpu_clock_ns.swap(now, Relaxed));
-            if used < period / 2 {
-                return;
-            }
-        }
         0
     };
     let (copy, bounds) = (state.copy_bytes.load(Relaxed), state.bounds);
@@ -586,8 +569,6 @@ pub fn start(config: Config, select: impl Fn(&str) -> bool) -> io::Result<Sessio
             counter.store(0, Relaxed);
         }
         state.copy_bytes.store(copy, Relaxed);
-        state.cpu_period_ns.store(1_000_000_000 / u64::from(config.hz.max(1)), Relaxed);
-        state.cpu_clock_ns.store(0, Relaxed);
         state.armed.store(true, Release);
         session.threads.push(state.clone());
         *state.timer.lock().unwrap() = Some(os::arm(&state.target, config.hz)?);

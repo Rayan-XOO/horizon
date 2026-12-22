@@ -305,32 +305,6 @@ impl Game<'_> {
             }
         }
         follow_keymap(&mut event);
-        // Android's back button or gesture: Escape (close the screen, or pause).
-        if let WindowEvent::KeyboardInput { event: key, .. } = &event
-            && key.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack)
-        {
-            if key.state == ElementState::Pressed && !key.repeat {
-                self.touch_back();
-            }
-            return;
-        }
-        // Android sends fingers as Touch; they go to the touch controls (and through them
-        // to the menus as pointer clicks). Dropped in the upstream merge, which left the
-        // game on screen but deaf to touch.
-        if let WindowEvent::Touch(touch) = &event {
-            self.touch_event(event_loop, *touch);
-            return;
-        }
-        // The touch editor's "+ Button" waits for a key: a hardware keyboard's goes to it.
-        if let WindowEvent::KeyboardInput { event: key, .. } = &event
-            && let PhysicalKey::Code(code) = key.physical_key
-            && self.touch_capture_hardware_key_pending()
-        {
-            if key.state == ElementState::Pressed && !key.repeat {
-                self.touch_capture_hardware_key(code);
-            }
-            return;
-        }
         // The button as reported, before Ctrl-click emulation swaps it: the
         // physical-input queries read this, and it is kept current even for
         // events the loading-overlay preview then takes.
@@ -358,6 +332,19 @@ impl Game<'_> {
             self.trace_window_event(origin, &event);
         }
         if self.loading_overlay_preview_takes(&event) {
+            return;
+        }
+        // Android's back button or gesture: Escape (close the screen, or pause).
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.logical_key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack)
+        {
+            if key.state == ElementState::Pressed && !key.repeat {
+                self.touch_back();
+            }
+            return;
+        }
+        if let WindowEvent::Touch(touch) = &event {
+            self.touch_event(event_loop, *touch);
             return;
         }
         if let WindowEvent::KeyboardInput { event, .. } = &event
@@ -592,6 +579,12 @@ impl Game<'_> {
             ));
             return;
         }
+        // In the background nothing is simulated or drawn: the loop waits for resumed.
+        #[cfg(target_os = "android")]
+        if crate::game::ANDROID_BACKGROUND.load(std::sync::atomic::Ordering::Relaxed) {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         if let Some(w) = &self.window {
             if synthesizes_the_frame(
                 self.options.offscreen,
@@ -642,6 +635,17 @@ impl Game<'_> {
 impl ApplicationHandler for Game<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
+            #[cfg(target_os = "android")]
+            {
+                crate::game::ANDROID_BACKGROUND.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.audio.set_output_paused(false);
+                self.previous = Instant::now();
+            }
+            if let Some(renderer) = &mut self.renderer
+                && let Err(e) = renderer.regain_surface()
+            {
+                log::warn!("Horizon: surface not recreated: {e}");
+            }
             return;
         }
         debug_keys::warm_debug_cpu();

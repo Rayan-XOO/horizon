@@ -5858,6 +5858,58 @@ impl EntityModelDocument {
 pub fn load_model(root: &Path, key: &str) -> Option<Part> {
     EntityModelDocument::load(root).ok()?.model(key)
 }
+/// `load_model` for a caller that asks for one layer at a time and may ask for dozens (a mod's
+/// `bake_layer`). The document is 2.5 MB of JSON, so its layers stay as text from the first call
+/// on, and each call parses only its own.
+pub fn load_single_model(root: &Path, key: &str) -> Option<Part> {
+    type Layers = HashMap<String, Box<serde_json::value::RawValue>>;
+    static KEPT: std::sync::Mutex<Option<(std::path::PathBuf, Layers)>> =
+        std::sync::Mutex::new(None);
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.as_ref().is_none_or(|(of, _)| of != root) {
+        let document = fs::read(root.join("entity-models.json")).ok()?;
+        *kept = Some((root.to_owned(), serde_json::from_slice(&document).ok()?));
+    }
+    let layer = kept.as_ref()?.1.get(key)?;
+    let layer = serde_json::from_str(layer.get()).ok()?;
+    Some(Part::parse("root", &layer))
+}
+#[cfg(test)]
+mod single_model_tests {
+    use super::{load_model, load_single_model};
+
+    /// A layer read alone is the document's, and only the first of a folder needs the file.
+    #[test]
+    fn a_layer_read_alone_is_the_documents() {
+        let root =
+            std::env::temp_dir().join(format!("horizon-single-model-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("entity-models.json");
+        std::fs::write(
+            &file,
+            r#"{"minecraft:cow_baby#main": {"pose": [0, 24.5, 0, 0, 0, 0, 1, 1, 1], "children": {
+                "head": {"pose": [0, 4, -8, 0.1, 0, 0, 1, 1, 1], "normals": [[0, 1, 0]],
+                    "polygons": [[[0, 0, 0, 0.25, 0], [1, 0, 0, 0.5, 0], [1, 0, 1, 0.5, 1], [0, 0, 1, 0.25, 1]]]},
+                "body": {"pose": [0, 5, 2]}}},
+            "minecraft:chest#main": {"children": {"lid": {"pose": [0, 9, 1]}}}}"#,
+        )
+        .unwrap();
+        let whole = |key| format!("{:?}", load_model(&root, key).unwrap());
+        let (cow, chest) = (
+            whole("minecraft:cow_baby#main"),
+            whole("minecraft:chest#main"),
+        );
+        let alone = |key| load_single_model(&root, key).map(|part| format!("{part:?}"));
+        assert_eq!(alone("minecraft:cow_baby#main"), Some(cow));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(alone("minecraft:chest#main"), Some(chest));
+        assert_eq!(alone("minecraft:none#main"), None);
+        std::fs::remove_dir(&root).unwrap();
+        assert!(load_single_model(&root.join("gone"), "minecraft:chest#main").is_none());
+    }
+}
 /// ModelPart.render: translate, rotate ZYX, scale, then children.
 pub fn render_model(
     part: &Part,

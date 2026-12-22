@@ -24,14 +24,7 @@ public final class VanillaBasicFeatureOracle {
         net.minecraft.SharedConstants.tryDetectVersion();net.minecraft.server.Bootstrap.bootStrap();
         final Block[] BLOCKS={Blocks.AIR,Blocks.STONE,Blocks.COBBLESTONE,Blocks.END_STONE,Blocks.OBSIDIAN};
         if(args[0].equals("export")) {
-            var values = new JsonArray();
-            for (var block : BLOCKS) values.add(Block.getId(block.defaultBlockState()));
-            for (var block : new Block[]{Blocks.GLOWSTONE, Blocks.NETHERRACK, Blocks.BASALT,
-                    Blocks.BLACKSTONE, Blocks.CAVE_AIR, Blocks.VOID_AIR}) {
-                values.add(Block.getId(block.defaultBlockState()));
-            }
-            Files.writeString(Path.of(args[1]), values.toString());
-            return;
+            var values=new JsonArray();for(var block:BLOCKS)values.add(Block.getId(block.defaultBlockState()));Files.writeString(Path.of(args[1]),values.toString());return;
         }
         Path dir=Path.of(args[1]);
         var contextMethod=VanillaPlacementOracle.class.getDeclaredMethod("context",JsonObject.class);contextMethod.setAccessible(true);

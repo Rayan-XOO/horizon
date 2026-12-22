@@ -96,12 +96,19 @@ pub enum Preset {
     Balanced,
     Quality,
     Ultra,
+    /// Phones (Android): a lower render resolution upscaled to the screen, Dynamic Resolution
+    /// holding the target frame rate, GPU Culling's Auto and the look kept (see `preset::table`).
     MobileBalanced,
+    /// Phones short on GPU: the above with the lowest settings.
     MobilePerformance,
     #[default]
     Custom,
 }
 impl Preset {
+    /// The presets the in-game graphics screen's stepper offers. The phone presets
+    /// (`MobileBalanced`, `MobilePerformance`) are applied on a phone's first start and read
+    /// from `horizon-graphics.txt` (`parse`), but are not in this list until the screen shows
+    /// them: the launcher's own graphics page picks them.
     pub const ALL: [Preset; 6] = [
         Preset::FullPerformance,
         Preset::Performance,
@@ -110,35 +117,47 @@ impl Preset {
         Preset::Ultra,
         Preset::Custom,
     ];
+    /// Every preset, the phone ones included, in the order a file or a launcher lists them.
+    pub const EVERY: [Preset; 8] = [
+        Preset::FullPerformance,
+        Preset::Performance,
+        Preset::Balanced,
+        Preset::Quality,
+        Preset::Ultra,
+        Preset::MobileBalanced,
+        Preset::MobilePerformance,
+        Preset::Custom,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Preset::FullPerformance => "full_performance",
-            Preset::MobileBalanced => "mobile_balanced",
-            Preset::MobilePerformance => "mobile_performance",
             Preset::Performance => "performance",
             Preset::Balanced => "balanced",
             Preset::Quality => "quality",
             Preset::Ultra => "ultra",
+            Preset::MobileBalanced => "mobile_balanced",
+            Preset::MobilePerformance => "mobile_performance",
             Preset::Custom => "custom",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Preset::FullPerformance => "Full Performance",
-            Preset::MobileBalanced => "Mobile Balanced",
-            Preset::MobilePerformance => "Mobile Performance",
             Preset::Performance => "Performance",
             Preset::Balanced => "Balanced",
             Preset::Quality => "Quality",
             Preset::Ultra => "Ultra",
+            Preset::MobileBalanced => "Mobile Balanced",
+            Preset::MobilePerformance => "Mobile Performance",
             Preset::Custom => "Custom",
         }
     }
+    /// Whether this preset is one of the phone presets.
     pub fn is_mobile(self) -> bool {
         matches!(self, Preset::MobileBalanced | Preset::MobilePerformance)
     }
     fn parse(s: &str) -> Self {
-        Self::ALL
+        Self::EVERY
             .into_iter()
             .find(|p| p.name() == s)
             .unwrap_or_default()
@@ -400,38 +419,28 @@ impl FarDetail {
 pub enum FrameGeneration {
     #[default]
     Off,
-    /// Lightweight async timewarp: reproject the previous frame by camera rotation only.
-    Timewarp,
-    /// FSR 3.1's frame interpolation: optical flow, depth, the camera's and entities' own
-    /// motion, a frame halfway between two real ones. For phones with a fast GPU.
-    Interpolation,
+    /// AMD FidelityFX Super Resolution 3.1's frame interpolation, ported to WGSL.
+    Fsr31,
 }
 impl FrameGeneration {
-    pub const ALL: [FrameGeneration; 3] = [
-        FrameGeneration::Off,
-        FrameGeneration::Timewarp,
-        FrameGeneration::Interpolation,
-    ];
+    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Fsr31];
     pub fn name(self) -> &'static str {
         match self {
             FrameGeneration::Off => "off",
-            FrameGeneration::Timewarp => "timewarp",
-            FrameGeneration::Interpolation => "interpolation",
+            FrameGeneration::Fsr31 => "fsr3.1",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             FrameGeneration::Off => "Off",
-            FrameGeneration::Timewarp => "Timewarp",
-            FrameGeneration::Interpolation => "Interpolation",
+            FrameGeneration::Fsr31 => "FSR 3.1",
         }
     }
     fn parse(s: &str) -> Self {
-        match s {
-            "timewarp" | "on" | "fsr3.1" => Self::Timewarp,
-            "interpolation" => Self::Interpolation,
-            _ => Self::Off,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|f| f.name() == s)
+            .unwrap_or_default()
     }
 }
 
@@ -1096,6 +1105,11 @@ pub struct Graphics {
     /// pack uniforms still match. Off by default: vanilla loaders redraw every frame
     /// (or every `shadowInterval`), and a hit with a stale key shows old shadows.
     pub shadow_cache: bool,
+    /// Opaque terrain drawn apart from cutout terrain (leaves, grass), first
+    /// and with a shader that never discards, so the GPU's early depth test
+    /// stays on. Off by default (0.3.5 had it on under `opaqueSplit`, which is
+    /// now ignored); it changes only how fast terrain draws.
+    pub opaque_split: bool,
     /// Whether hardware ray tracing (`EXPERIMENTAL_RAY_QUERY` and `RayScene`) follows the pack
     /// (`auto`), is always requested (`on`), or stays disabled (`off`).
     pub ray_tracing: RayTracingMode,
@@ -1177,6 +1191,7 @@ impl Default for Graphics {
             safe_start: None,
             battery: false,
             shadow_cache: false,
+            opaque_split: cfg!(target_os = "android"),
             ray_tracing: RayTracingMode::Auto,
             api: GraphicsApi::Auto,
             terrain_pipeline: TerrainPipelineMode::Auto,
@@ -1368,6 +1383,7 @@ impl Graphics {
                 "shadowCache" => g.shadow_cache = flag(g.shadow_cache),
                 "rayTracing" => g.ray_tracing = RayTracingMode::parse(value),
                 "batchTranslucent" => g.translucent_batching = flag(g.translucent_batching),
+                "fastOpaquePass" => g.opaque_split = flag(g.opaque_split),
                 "graphicsApi" => g.api = GraphicsApi::from_name(value).unwrap_or_default(),
                 "terrainPipeline" => g.terrain_pipeline = TerrainPipelineMode::parse(value),
                 "watchdogApi" => g.watchdog_api = GraphicsApi::from_name(value),
@@ -1405,7 +1421,7 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nfastOpaquePass:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1460,6 +1476,7 @@ impl Graphics {
             self.hdr_look.name(),
             bool_text(self.battery),
             bool_text(self.shadow_cache),
+            bool_text(self.opaque_split),
             self.ray_tracing.name(),
             self.api.name(),
             self.shader_pack,
@@ -1854,7 +1871,7 @@ mod tests {
             upscaling: Upscaling::Balanced,
             upscaling_sharpness: 40,
             screenshot_quality: 4,
-            frame_generation: FrameGeneration::Timewarp,
+            frame_generation: FrameGeneration::Fsr31,
             hdr: HdrMode::On,
             hdr_paper_white: 240,
             hdr_peak: 1400,
@@ -1868,6 +1885,7 @@ mod tests {
             safe_start: Some("Dx12 10de:25a9 NVIDIA GeForce RTX 2050; ; 32.0.16.2124".into()),
             battery: true,
             shadow_cache: true,
+            opaque_split: true,
             ray_tracing: RayTracingMode::On,
             api: GraphicsApi::Dx12,
             terrain_pipeline: TerrainPipelineMode::Flat,
@@ -2112,6 +2130,72 @@ mod tests {
                 assert_eq!(Graphics::parse(&s.horizon.serialize()), s.horizon);
             }
         }
+    }
+
+    /// The phone presets render below the screen's size and let Dynamic Resolution hold the
+    /// target frame rate, with GPU Culling's Auto and occlusion culling on: the levers that
+    /// answer BRIEF N's ~34 FPS at full resolution on a phone GPU.
+    #[test]
+    fn mobile_presets_render_below_screen_size_and_hold_the_frame_rate() {
+        for preset in [Preset::MobileBalanced, Preset::MobilePerformance] {
+            assert!(preset.is_mobile(), "{preset:?}");
+            let mut s = crate::settings::Settings::default();
+            apply_preset(preset, &mut s);
+            let g = &s.horizon;
+            assert_eq!(g.preset, preset);
+            assert!(g.resolution_scale < 100, "{preset:?} renders below 100%");
+            assert!(g.dynamic_resolution, "{preset:?} holds the frame rate");
+            assert_eq!(g.target_fps, 60, "{preset:?}");
+            assert_eq!(g.gpu_culling, GpuCullingMode::Auto, "{preset:?}");
+            assert!(g.cave_culling, "{preset:?} keeps occlusion culling");
+            // The chosen preset survives a save and load.
+            assert_eq!(Graphics::parse(&g.serialize()), *g);
+        }
+        // The desktop presets still draw at the size the player set, without Dynamic Resolution.
+        for preset in [Preset::Performance, Preset::Balanced, Preset::Quality] {
+            assert!(!preset.is_mobile(), "{preset:?}");
+            let mut s = crate::settings::Settings::default();
+            apply_preset(preset, &mut s);
+            assert!(!s.horizon.dynamic_resolution, "{preset:?}");
+        }
+    }
+
+    /// Host benchmark of the phone preset's Dynamic Resolution against BRIEF N's numbers: on
+    /// the S24 FE a world frame costs ~18 ms on the GPU at full resolution (~34 FPS, the report).
+    /// With the mobile preset's 70% floor, the loop must drive the GPU time under the 60 FPS
+    /// budget and then hold there, not drift up, over thousands of frames.
+    #[test]
+    fn dynamic_resolution_reaches_60_fps_on_the_reported_phone_gpu() {
+        use crate::dynamic_resolution::{DynamicResolution, Pace};
+        let mut d = DynamicResolution::new();
+        let floor = 70;
+        // GPU cost falls with the pixels: 18 ms at 100%, so (scale/100)^2 of it at `scale`.
+        let gpu_at = |scale: u32| 18.0 * (scale as f32 / 100.0).powi(2);
+        let budget = 1000.0 / 60.0;
+        let mut frames = 0u32;
+        // Ten minutes of frames at 60 FPS: the scale must settle and stay, and the frame stay
+        // under budget (no upward drift as it climbs toward 100%).
+        while frames < 36_000 {
+            let scale = d.scale(floor);
+            let gpu = gpu_at(scale);
+            let frame_ms = gpu.max(1000.0 / 120.0);
+            if let Some(next) = d.observe(Some(gpu), frame_ms, floor, 60, Pace::Quick) {
+                assert!(next >= floor && next <= 100, "{next}");
+            }
+            frames += 1;
+        }
+        let settled = d.scale(floor);
+        assert!(settled >= floor, "{settled}");
+        assert!(
+            gpu_at(settled) <= budget * 1.05,
+            "GPU {:.2} ms at {settled}% is over the 60 FPS budget {budget:.2} ms",
+            gpu_at(settled)
+        );
+        // The scale did not creep up to 100% (which would put the frame back over budget).
+        assert!(
+            settled < 100,
+            "settled at {settled}%: the frame would be over budget"
+        );
     }
 
     #[test]

@@ -16,7 +16,13 @@ rm -rf "$OUT/stage" && mkdir -p "$OUT/stage/lib"
 # 32-bit ARM too, for the phones that run a 32-bit Android (Redmi 9A and the like); x86_64 for Chromebooks.
 ABIS="${HORIZON_ABIS:-arm64-v8a armeabi-v7a x86_64}"
 for ABI in $ABIS; do
-  cargo ndk -t "$ABI" -P 26 -o "$OUT/jni" build -p horizon-android --profile "$PROFILE" ${CARGO_FLAGS:-}
+  # cargo_tls.sh: std rebuilt with thread-local storage (Android has 128 pthread keys); see there. Run as cargo-ndk itself: cargo would set CARGO to its own path.
+  HORIZON_REAL_CARGO="$(command -v cargo)" CARGO="$PWD/packaging/android/cargo_tls.sh" \
+    "$(command -v cargo-ndk)" ndk -t "$ABI" -P 26 --link-builtins -o "$OUT/jni" build -p horizon-android --profile "$PROFILE" ${CARGO_FLAGS:-}
+  # Emulated TLS is in clang's builtins (--link-builtins): without it the library does not load at all.
+  if "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-nm -D --undefined-only "$OUT/jni/$ABI/libhorizon.so" | grep -q "__emutls"; then
+    echo "error: libhorizon.so ($ABI) needs __emutls_get_address, which Android does not have" >&2; exit 1
+  fi
   mkdir -p "$OUT/stage/lib/$ABI"
   "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip -o "$OUT/stage/lib/$ABI/libhorizon.so" "$OUT/jni/$ABI/libhorizon.so"
 done

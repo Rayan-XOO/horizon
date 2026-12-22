@@ -1548,22 +1548,6 @@ impl Chat {
             .map(|m| m.content.component())
             .collect()
     }
-    /// The messages the Chat option lets show (`visibleMessagesFilter`), oldest
-    /// first so the list reads top to bottom the way the chat draws it, with
-    /// each line's plain text and where it came from. At most `n`, keeping the
-    /// newest `n` of the shown messages. A mod that hides `VanillaLayer::Chat`
-    /// reads these to draw the same lines back.
-    pub fn shown_messages(&self, n: usize) -> Vec<(String, ChatSource)> {
-        let mut out: Vec<(String, ChatSource)> = self
-            .messages
-            .iter()
-            .filter(|m| self.abilities.shows(m.source))
-            .take(n)
-            .map(|m| (m.content.plain(), m.source))
-            .collect();
-        out.reverse();
-        out
-    }
 }
 
 /// `SuggestionsList.getNarrationMessage` for entry `index` of `count`.

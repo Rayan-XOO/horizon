@@ -195,11 +195,17 @@ pub struct Flat {
 /// sides it shows the eye (`mesher::Sides`), so it counts sections.
 pub const MIN_SECTIONS: usize = 1600;
 
-/// Minimum visible sections on Android Vulkan before switching to flat draws.
+/// Android Vulkan draws vanilla terrain flat from this many sections. Phone GPUs are
+/// tilers whose drivers pay for every indirect draw: on an Adreno 710 at 16 chunks
+/// a frame's GPU time went from 46 ms per-section to 22 ms flat (GoyDevv's
+/// horizon-android measurements); an Xclipse 940 spent 11 ms of a 13 ms frame in the
+/// world pass per-section at 1,500 sections, the same at 60% resolution.
 pub const ANDROID_MIN_SECTIONS: usize = 512;
 
 /// Samsung's Xclipse (AMD RDNA in Exynos) under Vulkan on Android: per-section indirect draws
-/// cost it far more than flat ones at any count.
+/// cost it far more than flat ones at any count. A Galaxy A57's Xclipse 550 at render distance
+/// 10 (419 sections, under `ANDROID_MIN_SECTIONS`) spent 41 ms in the world pass drawing per
+/// section; at 14 (765 sections, flat) 13 ms for the whole frame.
 pub fn is_xclipse(info: &wgpu::AdapterInfo) -> bool {
     is_android_vulkan(info) && info.name.contains("Xclipse")
 }
@@ -349,7 +355,7 @@ fn buffer(
 ) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: size.max(16),
+        size: size.max(16).next_multiple_of(16),
         // Tests read the tables back.
         usage: usage
             | wgpu::BufferUsages::COPY_DST

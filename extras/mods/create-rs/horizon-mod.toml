@@ -1,0 +1,26 @@
+id = "create_rs"
+name = "Create (Rust)"
+version = "0.1.7"
+description = "Create's rotating machines, rewritten in Rust for Horizon."
+authors = ["leanwrldd"]
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+# Create's own namespace: blocks, items and block entities stay `create:...`, so worlds keep them. The id is
+# `create_rs` because the registry keeps `create` for an earlier, archived port (Delete228's).
+namespaces = ["create"]
+
+# Create's own art (models, textures, sounds, block states, language text) is All Rights Reserved, so the package
+# doesn't carry it: the launcher layers it from the player's own copy of Create's jar, fetched from Modrinth by this
+# exact hash on first use (horizon docs: reference/manifest.md, "Original Java jar layers"). `take` keeps Create's
+# data/ (the package has its own) and other namespaces out; a jar that takes no data/ is needed on clients only.
+# The package's own files win over the jar's at the same path (tools/build_content.py writes only what it changes).
+[[jar]]
+id = "create"
+version = "6.0.10"
+sha512 = "11cc8fc049d2f67f6548c7abfada6b82a3adb5c7ca410a742de04bbca76e03862c518721b88d806f6e6d768a4d68531fdb903a85859b25d1484d550cc7bafd4b"
+take = ["assets/create"]
+
+[wasm]
+sha512 = "5af999af9ac932bb136a18add98fb4761741d665e5ecfaa0e541546d6a3dda63da3b1127b3d46761ae3fadf116132d91e84b8a511b485cf42a33a02fd8d3ebf2"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

@@ -85,6 +85,8 @@ impl Game<'_> {
         let (world_partial_tick, partial_tick) = self.frame_partial_ticks();
         self.extras.frame_partial_ticks = Some((world_partial_tick, partial_tick));
         self.native_render_frame_pre(elapsed, world_partial_tick, partial_tick);
+        // SDK mods' own frame (mod ABI 4).
+        self.sdk_frame(elapsed);
         // A clear a mod asked for (in this frame's `RenderFrameEvent.Pre`, or after the last
         // frame was drawn) lands before this frame's particles are drawn, paused or not.
         self.apply_mod_particle_clear();
@@ -233,6 +235,7 @@ impl Game<'_> {
         }
         self.draw_pvp_hud(batch, &mut corners);
         self.prebuilt_hud(batch, &mut corners);
+        self.sdk_hud(batch, &mut corners);
         self.native_render_gui_post(batch, &mut corners);
     }
     /// The height the status effect icons take at the top right

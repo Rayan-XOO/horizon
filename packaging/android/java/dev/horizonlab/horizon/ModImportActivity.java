@@ -12,27 +12,47 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Enumeration;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.util.zip.ZipFile;
 
 /**
- * Installs a file opened with Horizon, shared to it, or picked from the Profile screen.
- * A .hnmod goes to files/mods/, a .hmod to files/horizon-mods/, a .hshader or a shaders/
- * folder zip to files/shaderpacks/, and a resource pack zip to files/resourcepacks/.
- * The game reads mods when it starts (game/prebuilt_mods.rs) and shader packs from
- * shaderpacks/ (shader_pack_list.rs).
+ * Installs a mod (.hnmod -> mods/, .hmod -> horizon-mods/), a shader pack
+ * (.hshader or shader .zip -> shaderpacks/), or a resource pack (pack.mcmeta .zip -> resourcepacks/)
+ * opened with Horizon, shared to it, or picked from the Profile screen.
  */
 public class ModImportActivity extends Activity {
     private static final int PICK = 1;
     private static final long MAX_BYTES = 256L << 20;
     private AlertDialog dialog;
 
+    private enum Kind {
+        NATIVE_MOD,
+        CONTENT_MOD,
+        SHADER_PACK,
+        RESOURCE_PACK
+    }
+
+    private static final class Target {
+        final String folder;
+        final String fileName;
+        final Kind kind;
+
+        Target(String folder, String fileName, Kind kind) {
+            this.folder = folder;
+            this.fileName = fileName;
+            this.kind = kind;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        Ui.immersive(this);
         Intent intent = getIntent();
         Uri uri = null;
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
@@ -65,27 +85,32 @@ public class ModImportActivity extends Activity {
      */
     private void confirm(final Uri uri) {
         if ("file".equals(uri.getScheme())) {
-            toast(Ui.t("Откройте файл через «Поделиться» или кнопку в профиле.", "Share the file to Horizon, or use the button on the profile screen."));
+            toast(Ui.t(
+                    "Откройте файл через «Поделиться» или кнопку в профиле.",
+                    "Share the file to Horizon, or use the button on the profile screen."));
             finish();
             return;
         }
         String name = displayName(uri);
-        Kind guessed = kindFromName(name);
-        boolean nativeMod = guessed == Kind.NATIVE_MOD || guessed == Kind.CONTENT_MOD;
-        String title = nativeMod
-                ? Ui.t("Установить мод?", "Install this mod?")
-                : guessed == Kind.SHADER || guessed == Kind.SHADER_ZIP
-                ? Ui.t("Установить шейдерпак?", "Install this shader pack?")
-                : guessed == Kind.RESOURCE
-                ? Ui.t("Установить ресурспак?", "Install this resource pack?")
-                : Ui.t("Установить файл?", "Install this file?");
-        String body = displayName(uri) + "\n\n" + (nativeMod
-                ? Ui.t(
-                        "Мод получает полный доступ к игре и вашему входу в Microsoft. Устанавливайте только те моды, которым доверяете.",
-                        "A mod gets full access to the game and your Microsoft sign-in. Only install mods you trust.")
-                : Ui.t(
-                        "Файл будет скопирован в папку игры. Шейдерпаки с сайта Horizon это .hshader или zip с папкой shaders/.",
-                        "The file will be copied into the game folder. Horizon website shaders are a .hshader or a zip with a shaders/ folder."));
+        String lower = name.toLowerCase(Locale.ROOT);
+        String title;
+        String body;
+        if (lower.endsWith(".hshader")) {
+            title = Ui.t("Установить шейдерпак?", "Install this shader pack?");
+            body = name + "\n\n" + Ui.t(
+                    "Файл будет скопирован в папку shaderpacks/.",
+                    "The file will be copied into shaderpacks/.");
+        } else if (lower.endsWith(".hnmod") || lower.endsWith(".hmod")) {
+            title = Ui.t("Установить мод?", "Install this mod?");
+            body = name + "\n\n" + Ui.t(
+                    "Мод получает полный доступ к игре и вашему входу в Microsoft. Устанавливайте только те моды, которым доверяете.",
+                    "A mod gets full access to the game and your Microsoft sign-in. Only install mods you trust.");
+        } else {
+            title = Ui.t("Установить в Horizon?", "Install into Horizon?");
+            body = name + "\n\n" + Ui.t(
+                    "Horizon определит тип файла (мод, шейдерпак или ресурспак). Моды получают полный доступ к игре и входу Microsoft - устанавливайте только проверенные файлы.",
+                    "Horizon will detect the file type (mod, shader pack, or resource pack). Mods get full access to the game and your Microsoft sign-in - only install files you trust.");
+        }
         dialog = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(body)
@@ -110,163 +135,269 @@ public class ModImportActivity extends Activity {
     }
 
     private void install(Uri uri) {
-        String name = displayName(uri);
-        if (!safeName(name)) {
-            toast(Ui.t("Не удалось установить: плохое имя файла: ", "Could not install: bad file name: ") + name);
-            return;
+        String rawName = displayName(uri);
+        String name = sanitizeName(rawName);
+        File staged = new File(getCacheDir(), "import-" + System.nanoTime() + ".tmp");
+        try {
+            copyUriToFile(uri, staged);
+            if (staged.length() == 0) {
+                toast(Ui.t("Файл пустой: ", "File is empty: ") + name);
+                return;
+            }
+            if (looksLikeHtml(staged)) {
+                toast(Ui.t(
+                        "Это HTML-страница ошибки, а не файл мода или шейдера. Скачайте сам файл заново: ",
+                        "This is an HTML error page, not a mod or shader file. Download the file itself again: ") + name);
+                return;
+            }
+            if (name.toLowerCase(Locale.ROOT).endsWith(".hshader") && !isValidZip(staged)) {
+                toast(Ui.t("Повреждённый архив шейдерпака: ", "Corrupted shader pack archive: ") + name);
+                return;
+            }
+            Target target = classify(staged, name);
+            if (target == null) {
+                toast(Ui.t(
+                        "Неподдерживаемый файл (нужен .hnmod, .hmod, .hshader или .zip с шейдером/ресурспаком): ",
+                        "Unsupported file (expected .hnmod, .hmod, .hshader, or a shader/resource pack .zip): ") + name);
+                return;
+            }
+            File dir = new File(SetupActivity.home(this), target.folder);
+            dir.mkdirs();
+            File out = new File(dir, target.fileName);
+            File part = new File(dir, target.fileName + ".part");
+            try {
+                copyFile(staged, part);
+            } catch (Exception e) {
+                part.delete();
+                toast(Ui.t("Не удалось установить файл: ", "Could not install the file: ") + e.getMessage());
+                return;
+            }
+            if (!part.renameTo(out)) {
+                out.delete();
+                if (!part.renameTo(out)) {
+                    part.delete();
+                    toast(Ui.t("Не удалось установить файл: ", "Could not install the file: ") + target.fileName);
+                    return;
+                }
+            }
+            toast(successMessage(target));
+        } catch (Exception e) {
+            toast(Ui.t("Не удалось установить файл: ", "Could not install the file: ") + e.getMessage());
+        } finally {
+            staged.delete();
         }
-        File home = new File(SetupActivity.home(this));
-        File staging = new File(home, name + ".part");
+    }
+
+    private String successMessage(Target target) {
+        switch (target.kind) {
+            case SHADER_PACK:
+                return Ui.t("Шейдерпак установлен: ", "Shader pack installed: ") + target.fileName
+                        + Ui.t(". Выберите его в Настройки > Настройки Horizon > Шейдерпаки.",
+                        ". Select it in Options > Horizon Settings > Shader Packs.");
+            case RESOURCE_PACK:
+                return Ui.t("Ресурспак установлен: ", "Resource pack installed: ") + target.fileName
+                        + Ui.t(". Выберите его в Настройки > Наборы ресурсов.",
+                        ". Select it in Options > Resource Packs.");
+            case NATIVE_MOD:
+            case CONTENT_MOD:
+            default:
+                return Ui.t("Мод установлен: ", "Mod installed: ") + target.fileName
+                        + Ui.t(". Перезапустите игру; он в Настройки > Моды.",
+                        ". Restart the game; it is in Options > Mods.");
+        }
+    }
+
+    private Target classify(File staged, String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".hnmod")) {
+            return new Target("mods", name, Kind.NATIVE_MOD);
+        }
+        if (lower.endsWith(".hmod")) {
+            return new Target("horizon-mods", name, Kind.CONTENT_MOD);
+        }
+        if (lower.endsWith(".hshader")) {
+            return new Target("shaderpacks", name, Kind.SHADER_PACK);
+        }
+        if (lower.endsWith(".zip") || isZipMagic(staged)) {
+            return classifyZip(staged, name, lower);
+        }
+        return null;
+    }
+
+    private Target classifyZip(File staged, String name, String lower) {
+        boolean hasRootHorizonShader = false;
+        boolean hasNestedHorizonShader = false;
+        boolean hasClassicShaders = false;
+        boolean hasPackMcmeta = false;
+        boolean hasHorizonMod = false;
+
+        try (ZipFile zip = new ZipFile(staged)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            int seen = 0;
+            while (entries.hasMoreElements() && seen < 4096) {
+                seen++;
+                String raw = entries.nextElement().getName();
+                if (raw == null) continue;
+                String entry = raw.replace('\\', '/');
+                while (entry.startsWith("/")) entry = entry.substring(1);
+                String entryLower = entry.toLowerCase(Locale.ROOT);
+                if (entryLower.equals("horizon-shaders.toml")) {
+                    hasRootHorizonShader = true;
+                } else if (entryLower.endsWith("/horizon-shaders.toml") && depth(entryLower) == 1) {
+                    hasNestedHorizonShader = true;
+                } else if (entryLower.equals("shaders/")
+                        || entryLower.startsWith("shaders/")
+                        || entryLower.contains("/shaders/")) {
+                    hasClassicShaders = true;
+                } else if (entryLower.equals("pack.mcmeta")
+                        || (entryLower.endsWith("/pack.mcmeta") && depth(entryLower) == 1)) {
+                    hasPackMcmeta = true;
+                } else if (entryLower.equals("horizon-mod.toml")
+                        || (entryLower.endsWith("/horizon-mod.toml") && depth(entryLower) == 1)) {
+                    hasHorizonMod = true;
+                }
+            }
+        } catch (IOException e) {
+            return null;
+        }
+
+        if (hasRootHorizonShader) {
+            String outName = normalizeExtension(name, lower, ".hshader");
+            return new Target("shaderpacks", outName, Kind.SHADER_PACK);
+        }
+        if (hasNestedHorizonShader || hasClassicShaders) {
+            String outName = lower.endsWith(".zip") ? name : name + ".zip";
+            return new Target("shaderpacks", outName, Kind.SHADER_PACK);
+        }
+        if (hasHorizonMod) {
+            String outName = normalizeExtension(name, lower, ".hmod");
+            return new Target("horizon-mods", outName, Kind.CONTENT_MOD);
+        }
+        if (hasPackMcmeta) {
+            String outName = lower.endsWith(".zip") ? name : name + ".zip";
+            return new Target("resourcepacks", outName, Kind.RESOURCE_PACK);
+        }
+        return null;
+    }
+
+    private static int depth(String path) {
+        int slashes = 0;
+        for (int i = 0; i < path.length(); i++) {
+            if (path.charAt(i) == '/') slashes++;
+        }
+        return slashes;
+    }
+
+    private static String normalizeExtension(String name, String lower, String ext) {
+        if (lower.endsWith(ext)) return name;
+        if (lower.endsWith(ext + ".zip")) {
+            return name.substring(0, name.length() - 4);
+        }
+        if (lower.endsWith(".zip")) {
+            return name.substring(0, name.length() - 4) + ext;
+        }
+        return name + ext;
+    }
+
+    private static boolean isValidZip(File f) {
+        try (ZipFile zip = new ZipFile(f)) {
+            return zip.size() > 0;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean isZipMagic(File f) {
+        byte[] head = new byte[4];
+        try (InputStream in = new FileInputStream(f)) {
+            int n = in.read(head);
+            return n >= 4 && head[0] == 'P' && head[1] == 'K'
+                    && ((head[2] == 3 && head[3] == 4) || (head[2] == 5 && head[3] == 6));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static boolean looksLikeHtml(File f) {
+        byte[] buf = new byte[512];
+        int n;
+        try (InputStream in = new FileInputStream(f)) {
+            n = in.read(buf);
+        } catch (IOException e) {
+            return false;
+        }
+        if (n <= 0) return false;
+        // ZIP or ELF binary magic is never HTML.
+        if (n >= 4 && buf[0] == 'P' && buf[1] == 'K' && (buf[2] == 3 || buf[2] == 5)) return false;
+        if (n >= 4 && buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') return false;
+        int start = 0;
+        // Skip UTF-8 BOM if present.
+        if (n >= 3 && (buf[0] & 0xFF) == 0xEF && (buf[1] & 0xFF) == 0xBB && (buf[2] & 0xFF) == 0xBF) {
+            start = 3;
+        }
+        String head = new String(buf, start, n - start, StandardCharsets.UTF_8)
+                .trim()
+                .toLowerCase(Locale.ROOT);
+        return head.startsWith("<!doctype html")
+                || head.startsWith("<html")
+                || head.startsWith("<head")
+                || head.startsWith("<?xml")
+                || head.contains("<html")
+                || head.contains("<!doctype html");
+    }
+
+    private void copyUriToFile(Uri uri, File dst) throws IOException {
         try (InputStream in = getContentResolver().openInputStream(uri);
-             OutputStream o = new FileOutputStream(staging)) {
-            if (in == null) throw new java.io.IOException("no data");
+             OutputStream o = new FileOutputStream(dst)) {
+            if (in == null) throw new IOException("no data");
             byte[] buf = new byte[1 << 16];
             long total = 0;
             for (int n; (n = in.read(buf)) > 0; ) {
                 total += n;
-                if (total > MAX_BYTES) throw new java.io.IOException("over 256 MiB");
+                if (total > MAX_BYTES) throw new IOException("over 256 MiB");
                 o.write(buf, 0, n);
             }
-        } catch (Exception e) {
-            staging.delete();
-            toast(Ui.t("Не удалось установить: ", "Could not install: ") + e.getMessage());
-            return;
         }
-        Kind kind = classify(staging, name);
-        if (kind == Kind.HTML) {
-            staging.delete();
-            toast(Ui.t(
-                    "Это веб-страница, а не пак. Скачайте файл ещё раз с сайта Horizon (нужен .hshader или zip).",
-                    "That is a web page, not a pack. Download the file again from the Horizon website (a .hshader or a zip)."));
-            return;
-        }
-        if (kind == Kind.UNKNOWN) {
-            staging.delete();
-            toast(Ui.t(
-                    "Это не мод и не шейдер Horizon (.hnmod, .hmod, .hshader или zip с папкой shaders/): ",
-                    "Not a Horizon mod or shader (.hnmod, .hmod, .hshader, or a zip with a shaders/ folder): ") + name);
-            return;
-        }
-        File dir = new File(home, kind.folder);
-        dir.mkdirs();
-        File out = new File(dir, name);
-        if (!staging.renameTo(out)) {
-            out.delete();
-            if (!staging.renameTo(out)) {
-                staging.delete();
-                toast(Ui.t("Не удалось установить: ", "Could not install: ") + name);
-                return;
+    }
+
+    private static void copyFile(File src, File dst) throws IOException {
+        try (InputStream in = new FileInputStream(src);
+             OutputStream o = new FileOutputStream(dst)) {
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                o.write(buf, 0, n);
             }
         }
-        toast(kind.done(name));
     }
 
-    private enum Kind {
-        NATIVE_MOD("mods",
-                "Мод установлен: ", "Mod installed: ",
-                ". Перезапустите игру; он в Настройки > Моды.",
-                ". Restart the game; it is in Options > Mods."),
-        CONTENT_MOD("horizon-mods",
-                "Мод установлен: ", "Mod installed: ",
-                ". Перезапустите игру; он в Настройки > Моды.",
-                ". Restart the game; it is in Options > Mods."),
-        SHADER("shaderpacks",
-                "Шейдерпак установлен: ", "Shader pack installed: ",
-                ". Перезапустите игру; он в Настройки > Наборы шейдеров.",
-                ". Restart the game; it is in Options > Shader Packs."),
-        SHADER_ZIP("shaderpacks",
-                "Шейдерпак установлен: ", "Shader pack installed: ",
-                ". Перезапустите игру; он в Настройки > Наборы шейдеров.",
-                ". Restart the game; it is in Options > Shader Packs."),
-        RESOURCE("resourcepacks",
-                "Ресурспак установлен: ", "Resource pack installed: ",
-                ". Перезапустите игру; он в Настройки > Наборы ресурсов.",
-                ". Restart the game; it is in Options > Resource Packs."),
-        HTML("", "", "", "", ""),
-        UNKNOWN("", "", "", "", "");
-
-        final String folder;
-        final String doneRu, doneEn, tailRu, tailEn;
-
-        Kind(String folder, String doneRu, String doneEn, String tailRu, String tailEn) {
-            this.folder = folder;
-            this.doneRu = doneRu;
-            this.doneEn = doneEn;
-            this.tailRu = tailRu;
-            this.tailEn = tailEn;
-        }
-
-        String done(String name) {
-            return Ui.t(doneRu, doneEn) + name + Ui.t(tailRu, tailEn);
-        }
-    }
-
-    private static Kind kindFromName(String name) {
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
-        if (lower.endsWith(".hnmod")) return Kind.NATIVE_MOD;
-        if (lower.endsWith(".hmod")) return Kind.CONTENT_MOD;
-        if (lower.endsWith(".hshader")) return Kind.SHADER;
-        if (lower.endsWith(".zip")) return Kind.SHADER_ZIP;
-        return Kind.UNKNOWN;
-    }
-
-    /** By the name, then by what is inside a zip: official Horizon shaders are a .hshader. */
-    private static Kind classify(File file, String name) {
-        if (looksLikeHtml(file)) return Kind.HTML;
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
-        if (lower.endsWith(".hnmod")) return Kind.NATIVE_MOD;
-        if (lower.endsWith(".hmod")) return Kind.CONTENT_MOD;
-        if (lower.endsWith(".hshader")) return isZip(file) ? Kind.SHADER : Kind.HTML;
-        if (isZip(file)) {
-            if (zipHas(file, "horizon-shaders.toml") || zipHas(file, "shaders/")) return Kind.SHADER_ZIP;
-            if (zipHas(file, "pack.mcmeta")) return Kind.RESOURCE;
-        }
-        return Kind.UNKNOWN;
-    }
-
-    private static boolean safeName(String name) {
-        if (name.isEmpty() || name.length() > 120) return false;
-        if (name.equals(".") || name.equals("..")) return false;
+    private static String sanitizeName(String raw) {
+        if (raw == null) return "pack";
+        String name = raw.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        StringBuilder sb = new StringBuilder(name.length());
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);
-            if (c == '/' || c == '\\' || c < 32) return false;
-        }
-        return true;
-    }
-
-    private static boolean isZip(File file) {
-        try (InputStream in = new FileInputStream(file)) {
-            byte[] b = new byte[4];
-            return in.read(b) == 4 && b[0] == 'P' && b[1] == 'K';
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private static boolean looksLikeHtml(File file) {
-        try (InputStream in = new FileInputStream(file)) {
-            byte[] b = new byte[64];
-            int n = in.read(b);
-            if (n <= 0) return false;
-            String start = new String(b, 0, n, java.nio.charset.StandardCharsets.US_ASCII)
-                    .trim()
-                    .toLowerCase(java.util.Locale.ROOT);
-            return start.startsWith("<!doctype") || start.startsWith("<html") || start.startsWith("<head");
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private static boolean zipHas(File file, String prefix) {
-        try (ZipInputStream z = new ZipInputStream(new FileInputStream(file))) {
-            ZipEntry e;
-            while ((e = z.getNextEntry()) != null) {
-                String n = e.getName().replace('\\', '/');
-                if (n.equals(prefix) || n.startsWith(prefix)) return true;
+            if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*'
+                    || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                sb.append('_');
+            } else {
+                sb.append(c);
             }
-        } catch (Exception ignored) {
         }
-        return false;
+        String clean = sb.toString().trim();
+        while (clean.startsWith(".")) clean = clean.substring(1).trim();
+        if (clean.isEmpty()) return "pack";
+        if (clean.length() > 120) {
+            int dot = clean.lastIndexOf('.');
+            if (dot > 0 && clean.length() - dot <= 16) {
+                String ext = clean.substring(dot);
+                clean = clean.substring(0, 120 - ext.length()) + ext;
+            } else {
+                clean = clean.substring(0, 120);
+            }
+        }
+        return clean;
     }
 
     private String displayName(Uri uri) {

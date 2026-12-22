@@ -333,6 +333,7 @@ pub(super) fn load_world_rest(
         biomes.list.len(),
         threads
     );
+    horizon_threads::release_free_memory();
     progress.set(8);
     Ok(WorldRest {
         table_inputs: WorldTableInputs {

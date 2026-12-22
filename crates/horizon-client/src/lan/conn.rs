@@ -1949,7 +1949,12 @@ fn serve_login(
     // integrated server's own player through memory, derive the profile
     // from the name. Behind a Velocity proxy (forwarding.secret) the proxy has
     // authenticated the player and the profile is the one it forwards.
-    let online = shared.config.online.as_ref().filter(|_| !c.is_memory());
+    // A crossplay bridge's session (horizon_hooks::crossplay): the bridge vouched for the name
+    // just before it connected over loopback, and the other edition's login checked the player.
+    let bridged = !c.is_memory()
+        && address.ip().is_loopback()
+        && horizon_hooks::crossplay::engine::take_admitted(&hello.name);
+    let online = shared.config.online.as_ref().filter(|_| !c.is_memory() && !bridged);
     let forwarding = shared
         .config
         .forwarding_secret

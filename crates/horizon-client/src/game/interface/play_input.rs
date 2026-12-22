@@ -391,12 +391,7 @@ impl Game<'_> {
                 return Ok(false);
             }
         }
-        let mut toggle_options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
-        // A hardware keyboard on Android holds to sneak, as on the desktop with
-        // hold mode: the toggle option is for touch.
-        if cfg!(target_os = "android") && source == Source::Keyboard && key == KeyCode::ShiftLeft {
-            toggle_options[0] = false;
-        }
+        let toggle_options = [self.settings.toggle_crouch, self.settings.toggle_sprint];
         let held_elsewhere = !pressed
             && toggle_slot(key).is_some_and(|slot| self.toggle_held_elsewhere(slot, key, source));
         let screen_open = !gameplay_has_keyboard(

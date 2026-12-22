@@ -173,6 +173,33 @@ fn composed() -> Vec<(&'static str, Vec<&'static str>, String)> {
             vec!["terrain.wgsl", "rt_unpack.wgsl"],
             super::rt::scene::unpack_shader(),
         ),
+        // With the world warp's functions, as `world_post`, `frame_gen::motion` and
+        // `frame_gen::interpolation` build them.
+        (
+            "world_post.wgsl",
+            vec!["world_post.wgsl"],
+            super::world_warp::with_warp(include_str!("../world_post.wgsl")),
+        ),
+        (
+            "motion.wgsl",
+            vec!["motion.wgsl"],
+            super::world_warp::with_warp(include_str!("frame_gen/motion.wgsl")),
+        ),
+        (
+            "interpolation.wgsl",
+            vec!["interpolation.wgsl"],
+            super::world_warp::with_warp(include_str!("frame_gen/interpolation.wgsl")),
+        ),
+        (
+            "mod celestial",
+            vec!["mod_celestial.wgsl"],
+            super::wgsl_prefix::HDR_LIGHT.to_owned() + include_str!("mod_celestial.wgsl"),
+        ),
+        (
+            "terrain mesh culling",
+            vec!["terrain_mesh_cull.wgsl"],
+            super::surface_setup::mesh_shader::cull_shader(),
+        ),
         (
             "terrain mesh shader",
             vec!["terrain.wgsl", "terrain_mesh.wgsl"],
@@ -322,7 +349,7 @@ fn unaligned_buffers(source: &str) -> Vec<(bool, String)> {
                 continue;
             }
             let size = module.types[var.ty].inner.size(module.to_ctx());
-            if !size.is_multiple_of(16) {
+            if size % 16 != 0 {
                 out.push((
                     compute,
                     format!(
@@ -371,7 +398,7 @@ fn no_render_pipeline_binds_a_buffer_off_16_bytes() {
         files.len()
     );
     // terrain.wgsl needs hdr_light.wgsl's declarations: checked as the assembled "terrain".
-    for must in ["terrain", "hdr_stats.wgsl", "visibility buffer", "GPU culling occlusion test"] {
+    for must in ["terrain", "HDR emission thresholds", "visibility buffer", "GPU culling occlusion test"] {
         assert!(sources.iter().any(|(n, _)| n == must), "{must} is not checked");
     }
     let (mut render, mut compute) = (Vec::new(), Vec::new());
@@ -489,7 +516,11 @@ fn every_shader_builds_for_vulkan_and_opengl_es() {
                     continue;
                 }
             };
-            let spv = naga::back::spv::Options::default();
+            let mut spv = naga::back::spv::Options::default();
+            if name.contains(" mesh ") {
+                // What a device with mesh shaders takes.
+                spv.lang_version = (1, 4);
+            }
             let spv_pipeline = naga::back::spv::PipelineOptions {
                 shader_stage: entry.stage,
                 entry_point: entry.name.clone(),
@@ -497,9 +528,14 @@ fn every_shader_builds_for_vulkan_and_opengl_es() {
             if let Err(e) = naga::back::spv::write_vec(&module, &info, &spv, Some(&spv_pipeline)) {
                 failed.push(format!("{name}::{} (SPIR-V): {e}", entry.name));
             }
-            // Never built on OpenGL: frame generation (Vulkan only) and the custom-item glint
-            // (`CitGlintPass::new` keeps the vanilla glint there).
-            if name == "interpolation.wgsl" || (name.starts_with("hud.wgsl") && entry.name == "fs_cit_glint") {
+            // Never built on OpenGL: mesh shaders and their culling, the compute occlusion test,
+            // frame generation (Vulkan only), the custom-item glint (`CitGlintPass::new` keeps
+            // the vanilla glint there) and `tfr`'s passes, which no renderer makes yet.
+            if name.contains(" mesh ")
+                || ["interpolation.wgsl", "motion.wgsl", "depth_copy.wgsl", "prepare.wgsl"].contains(&name.as_str())
+                || (name == "GPU culling occlusion test" && entry.name == "test_boxes")
+                || (name.starts_with("hud.wgsl") && entry.name == "fs_cit_glint")
+            {
                 continue;
             }
             // Compute stages need GLSL ES 3.10; both versions the GL backend asks for.

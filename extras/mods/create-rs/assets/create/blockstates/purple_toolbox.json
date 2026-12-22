@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=east": {
+      "model": "create:block/purple_toolbox",
+      "y": 90
+    },
+    "facing=north": {
+      "model": "create:block/purple_toolbox"
+    },
+    "facing=south": {
+      "model": "create:block/purple_toolbox",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "create:block/purple_toolbox",
+      "y": 270
+    }
+  }
+}

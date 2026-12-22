@@ -273,7 +273,6 @@ fn render_with_core(
             &layout,
             &shader,
             &buffers,
-            &buffers,
             wgpu::TextureFormat::Rgba8Unorm,
             false,
         )(EntityPipelineOptions {

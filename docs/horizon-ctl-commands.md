@@ -70,7 +70,6 @@ Every command `horizon-ctl` takes, its MCP tool in `horizon-ctl mcp` (the launch
 | `interact X Y Z [FACE] [--sneak]` | `interact` | Right-click a block: open a chest or crafting table, press a button, open a door | `x` (integer, required): block X<br>`y` (integer, required): block Y<br>`z` (integer, required): block Z<br>`face` (down, up, north, south, west, east): which face to click<br>`--sneak` (boolean): sneak while clicking: use the held item on the block instead of opening it |
 | `use-item [--hold SECONDS]` | `use_item` | Right-click with the held item: eat, drink, throw, draw a bow | `--hold` (number): hold the button this long |
 | `attack [ID]` | `attack` | Swing at what the crosshair targets (after facing entity ID) | `id` (integer): entity id to face first |
-| `use-entity [ID]` | `use_entity` | Right-click an entity: trade with a villager, open a horse's saddlebags | `id` (integer): entity id to face first |
 | `select SLOT\|ITEM` | `select` | Select a hotbar slot 1-9, or the hotbar slot holding ITEM | `slot` (string, required): 1-9 or an item id |
 | `drop [all]` | `drop` | Drop one of the held item, or the whole stack | `all` (boolean): drop the whole stack |
 | `hunt ID [--timeout S]` | `hunt` | Walk up to a mob and hit it until it is gone, then pick up its drops | `id` (integer, required): entity id from entities<br>`--timeout` (number): give up after this many seconds (default 30) |

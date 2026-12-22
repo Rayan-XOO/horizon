@@ -1,0 +1,29 @@
+{
+  "type": "create:crushing",
+  "processing_time": 400,
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:not",
+      "value": {
+        "type": "neoforge:tag_empty",
+        "tag": "c:storage_blocks/raw_lead"
+      }
+    }
+  ],
+  "ingredients": [
+    {
+      "tag": "c:storage_blocks/raw_lead"
+    }
+  ],
+  "results": [
+    {
+      "count": 9,
+      "id": "create:crushed_raw_lead"
+    },
+    {
+      "chance": 0.75,
+      "id": "create:experience_nugget",
+      "count": 9
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "parent": "create:block/large_water_wheel/block",
+  "textures": {
+    "log": "block/cherry_log",
+    "planks": "block/cherry_planks",
+    "log_top": "block/cherry_log_top"
+  }
+}

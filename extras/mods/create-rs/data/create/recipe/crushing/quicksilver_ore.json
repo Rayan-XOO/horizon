@@ -1,0 +1,31 @@
+{
+  "type": "create:crushing",
+  "processing_time": 400,
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:not",
+      "value": {
+        "type": "neoforge:tag_empty",
+        "tag": "c:ores/quicksilver"
+      }
+    }
+  ],
+  "ingredients": [
+    {
+      "tag": "c:ores/quicksilver"
+    }
+  ],
+  "results": [
+    {
+      "id": "create:crushed_raw_quicksilver"
+    },
+    {
+      "chance": 0.75,
+      "id": "create:crushed_raw_quicksilver"
+    },
+    {
+      "chance": 0.75,
+      "id": "create:experience_nugget"
+    }
+  ]
+}

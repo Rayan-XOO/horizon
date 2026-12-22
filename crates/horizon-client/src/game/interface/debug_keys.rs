@@ -10,6 +10,7 @@ use horizon_client::{
     gizmos::Gizmos,
     hud::HudBatch,
     hud_layout, keybinds,
+    perf_overlay,
     text::{ClickEvent, Style, Text},
 };
 use horizon_core::geometry::{Axis, Vec3};
@@ -362,12 +363,12 @@ impl Game<'_> {
         };
         let (left, right) = d.columns(&footer);
         let atlas = &self.gui.atlas;
-        // F3 is laid out in debug-scale pixels (scale is that scale over the GUI
+        // F3 is laid out in debug-scale pixels (`scale` is that scale over the GUI
         // scale). Convert GUI-pixel clearances so the columns start below the FPS
         // overlay and, on Android, below the Chat / More / Pause row.
         let pose = scale.max(0.001);
         let to_debug = |gui: f32| (gui / pose).ceil() as i32;
-        let overlay_bottom = horizon_client::perf_overlay::box_bottom(self.settings.horizon.overlay);
+        let overlay_bottom = perf_overlay::box_bottom(self.settings.horizon.overlay);
         let mut left_top = 2;
         let mut right_top = 2;
         if overlay_bottom > 0.0 {

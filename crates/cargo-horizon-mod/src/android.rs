@@ -8,7 +8,7 @@
 //! - `android --bundle <mod.hnmod>`: adds the library to that source bundle
 //!   instead (its mixins stay for the PC launcher), written to the same place.
 //! - `--lib <file.so>`: pack a library built elsewhere; no build.
-use horizon_mods::index::native::{Bundle, MANIFEST, Manifest};
+use horizon_mod_package::index::hnmod::{Bundle, MANIFEST, Manifest};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -19,7 +19,7 @@ const TARGET: &str = "aarch64-linux-android";
 
 pub fn main(args: &[String]) -> Result<(), String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
-    let lib = match super::flag(args, "--lib") {
+    let lib = match flag(args, "--lib") {
         Some(lib) => PathBuf::from(lib),
         None => build(&root)?,
     };
@@ -27,7 +27,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     if !bytes.starts_with(b"\x7fELF") {
         return Err(format!("{}: not an ELF library", lib.display()));
     }
-    let (mut manifest, mut files) = match super::flag(args, "--bundle") {
+    let (mut manifest, mut files) = match flag(args, "--bundle") {
         Some(path) => {
             let b = Bundle::read(Path::new(path))?;
             (b.manifest, b.files)
@@ -111,4 +111,17 @@ fn build(root: &Path) -> Result<PathBuf, String> {
     path.is_file()
         .then_some(path.clone())
         .ok_or_else(|| format!("{} was not built", path.display()))
+}
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == name {
+            return it.next().map(String::as_str);
+        }
+        if let Some(rest) = a.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            return Some(rest);
+        }
+    }
+    None
 }

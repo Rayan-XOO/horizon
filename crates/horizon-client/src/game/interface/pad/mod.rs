@@ -549,6 +549,11 @@ impl Game<'_> {
             return;
         }
         let activity = self.pad.activity.observe(&state, &self.settings.controller);
+        let threshold = self.settings.controller.trigger_threshold;
+        let pad_held = gamepad::radial(state.left, self.settings.controller.move_deadzone) != [0.0; 2]
+            || gamepad::radial(state.right, self.settings.controller.look_deadzone) != [0.0; 2]
+            || state.buttons != 0
+            || state.triggers.iter().any(|&t| t >= threshold);
         for (i, (stick, deadzone)) in [
             (&mut state.left, self.settings.controller.move_deadzone),
             (&mut state.right, self.settings.controller.look_deadzone),
@@ -564,6 +569,9 @@ impl Game<'_> {
                 self.pad.peaks[i] = [0.0; 2];
             }
         }
+        for button in std::mem::take(&mut self.pad.taps) {
+            self.pad.injected.set(button, false);
+        }
         let edges = self.pad.edges.update(&state, threshold);
         if edges.iter().any(|(_, down)| *down) && self.pad_focused() {
             // The pad gets the press only when a physical button went down this poll: a
@@ -573,8 +581,12 @@ impl Game<'_> {
             self.pressed_in_play(Played::Pad(pad));
         }
         let hardware_active = hardware.active(&self.settings.controller);
-        if activity && self.pad_focused() {
+        // A held stick or button is still playing, even if the stick is not moving
+        // and even if the window just lost focus.
+        if activity || pad_held {
             self.last_input = Instant::now();
+        }
+        if activity && self.pad_focused() {
             // Touch is not a controller: no pad cursor, glyphs or pad keyboard for it.
             if !touch_only && (hardware_active || !cfg!(target_os = "android")) {
                 self.pad.in_use = true;

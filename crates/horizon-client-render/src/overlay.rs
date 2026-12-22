@@ -44,17 +44,17 @@ pub fn creeper_progress(swelling: f32) -> f32 {
     }
 }
 
-/// The texels as WGSL constants, prepended to entity.wgsl.
+/// The texels as WGSL, prepended to entity.wgsl. The white row is [`white_alpha`] in integers and
+/// not a table: next to the clouds' uniform block, Adreno's OpenGL compiler (830, V@0800.64) cannot
+/// encode an index into one ("relative address offset overflow"), and the pipeline does not link.
 pub fn wgsl_constants() -> String {
     let [r, g, b, a] = HURT_TEXEL.map(|v| format!("{v}.0 / 255.0"));
-    let white: Vec<String> = (0..16)
-        .map(|u| format!("{}.0 / 255.0", white_alpha(u)))
-        .collect();
     format!(
         "// OverlayTexture (overlay.rs): the hurt texel and the white row's alpha by column.\n\
          const HURT_OVERLAY = vec4({r}, {g}, {b}, {a});\n\
-         const WHITE_OVERLAY_ALPHA = array<f32, 16>({});\n",
-        white.join(", ")
+         fn white_overlay_alpha(column: u32) -> f32 {{\n\
+         \x20   return f32(select(254u - ((51u * column) >> 2u), 255u, column == 0u)) / 255.0;\n\
+         }}\n"
     )
 }
 
@@ -73,6 +73,17 @@ mod tests {
             u32::from_be_bytes([HURT_TEXEL[3], HURT_TEXEL[0], HURT_TEXEL[1], HURT_TEXEL[2]]),
             0xB2FF_0000
         );
+    }
+
+    #[test]
+    fn the_shaders_white_row_is_the_texels() {
+        assert!(
+            wgsl_constants().contains("select(254u - ((51u * column) >> 2u), 255u, column == 0u)")
+        );
+        for u in 0..16 {
+            let shader = if u == 0 { 255 } else { 254 - ((51 * u) >> 2) };
+            assert_eq!(shader, u32::from(white_alpha(u)), "column {u}");
+        }
     }
 
     #[test]

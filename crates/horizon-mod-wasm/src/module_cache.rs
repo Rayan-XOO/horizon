@@ -166,8 +166,10 @@ impl ModuleCache {
         engine: &Engine,
         bytes: &[u8],
     ) -> wasmtime::Result<(Module, Source)> {
+        // An Android app can't start its own executable again (it is the system's app_process):
+        // the module compiles in the game's process, without the child's time budget.
         #[cfg(unix)]
-        let child = if cfg!(test) {
+        let child = if cfg!(test) || cfg!(target_os = "android") {
             None
         } else {
             Some((

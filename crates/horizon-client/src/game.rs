@@ -1,6 +1,5 @@
 //! The playable game loop: streaming world, player simulation at 20 ticks/s,
 //! block interaction, inventory and HUD.
-pub static EMERGENCY_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use key_codes::{
     container_key_clones, drop_held_behind_dialog, follow_named_keymap, gameplay_has_keyboard,
     glfw_button, glfw_modifiers, keyboard_button,
@@ -103,6 +102,7 @@ fn pack_files(world_tables: &Option<Arc<WorldTables>>) -> horizon_world::loot::P
 include!(concat!(env!("OUT_DIR"), "/game_modules.rs"));
 pub(crate) use inventory_add::{inventory_add, place_whole_in_empty};
 mod host;
+pub use autosave::EMERGENCY_SAVED;
 mod native_hooks;
 use editor_overlay::EditorOverlay;
 use event_loop::EventLoopCtl;
@@ -137,7 +137,7 @@ use horizon_client::{
     collisions,
     containers::{BlockEntity, Providers},
     crafting::Recipes,
-    creative::{Creative, Names},
+    creative::{Creative, CreativeLayout, Names},
     entities::{Experience, ExperienceOrb, ItemEntity},
     environment::Environment,
     first_person::{Hand, SwingAnimation},
@@ -8830,6 +8830,9 @@ impl Game<'_> {
             camera.z.floor() as i32,
         ];
         // The camera inside an opaque block sees nothing through it: disable.
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_opaque_split(self.settings.horizon.opaque_split);
+        }
         let cave_culling = self.settings.horizon.cave_culling
             && !self
                 .res
@@ -10222,6 +10225,11 @@ impl Game<'_> {
                 && !self.pad_synthetic_input()
             {
                 self.track_drag_button(*button, *state == ElementState::Pressed);
+                // Prebuilt Android mods and SDK mods see mouse buttons as keys.
+                self.prebuilt_key(
+                    &horizon_client::keybinds::mouse_name(*button),
+                    *state == ElementState::Pressed,
+                );
             }
             // A registered overlay screen takes its trigger key let go and clicks on it.
             if matches!(self.screen, Screen::Overlay(_))
@@ -10421,9 +10429,9 @@ impl Game<'_> {
                         if self.screen == Screen::Creative {
                             let mut batch = HudBatch::scratch(b.gui.size);
                             batch.reset_with_gui_size(b.gui);
-                            let (_, oy) = Self::creative_origin(&batch);
-                            self.creative_screen
-                                .drag_scrollbar(self.cursor.input().1 - oy);
+                            let (cx, cy) = self.cursor.input();
+                            let (_, ly) = self.creative_layout(&batch).to_local(cx, cy);
+                            self.creative_screen.drag_scrollbar(ly);
                         }
                         if self.screen == Screen::Inventory {
                             self.station_drag();
@@ -11256,6 +11264,8 @@ impl Game<'_> {
                     self.track_toggle_screens();
                     self.heal_hold_latches();
                     horizon_hooks::engine::published(self.is_published());
+                    // Bedrock players are LAN guests: a world no longer open lets them go.
+                    horizon_hooks::crossplay::engine::published(self.is_published());
                     self.report_activity();
                     // A queued world request also runs on a frame with no ticks.
                     if !exporting {
@@ -11418,6 +11428,7 @@ impl Game<'_> {
                         if let Some(presented) = presented_elapsed {
                             self.frame_stats.record(presented.as_secs_f32() * 1000.0);
                             if let Some((cpu, gpu)) = perf_times {
+                                self.perf_log.times(cpu, gpu);
                                 self.record_perf_frame(
                                     presented.as_secs_f32() * 1000.0,
                                     cpu,
@@ -11535,6 +11546,12 @@ impl Game<'_> {
             return Ok(false);
         }
         self.native_panel_key_event(key, pressed, repeat);
+        // Prebuilt Android mods and SDK mods see the key too (not its repeats).
+        if !repeat
+            && let Some(name) = horizon_client::keybinds::key_name(key)
+        {
+            self.prebuilt_key(name, pressed);
+        }
         // Screen.keyPressed sees the physical key, repeats included.
         if pressed
             && self.screen == Screen::Inventory
@@ -12423,6 +12440,7 @@ const NUMERIC_KEYS: [KeyCode; 11] = [
     KeyCode::Numpad8,
     KeyCode::Numpad9,
 ];
+
 
 /// A title-shaped frame: black clear and panorama, only the HUD is drawn.
 /// The window's `HWND`, for the boot screen's GDI paint (`horizon_threads`):

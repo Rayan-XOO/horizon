@@ -882,7 +882,7 @@ function render() {
   $('sideName').textContent = nick || t('Игрок', 'Player');
   $('topName').textContent = nick || t('Игрок', 'Player');
   if ($('nick') && document.activeElement !== $('nick')) $('nick').value = nick;
-  const v = N.version || '0.4.9.5';
+  const v = N.version || '0.4.9.2';
   const ver = document.querySelector('.sidefoot small');
   if (ver) ver.innerHTML = 'Horizon • ' + v + '<br>' + t('Неофициальный проект', 'Unofficial project');
   renderPlay();
@@ -997,7 +997,7 @@ function friendlyError(raw) {
   // catch-all, which hid that the player had a pack for another version.
   const v = /data version (\w+), this build needs (\d+)/.exec(e);
   if (e.startsWith('Wrong derived pack')) return t('Пакет horizon-derived.zip сделан для другой версии игры', 'horizon-derived.zip was made for another game version')
-    + (v ? ` (${v[1]} ≠ ${v[2]})` : '') + t('. Удалите его и импортируйте пакет для Horizon ', '. Delete it and import the pack for Horizon ') + (N.version || '0.4.9.5') + '.';
+    + (v ? ` (${v[1]} ≠ ${v[2]})` : '') + t('. Удалите его и импортируйте пакет для Horizon ', '. Delete it and import the pack for Horizon ') + (N.version || '0.4.9.2') + '.';
   if (e.includes('lacks horizon-resources.json')) return t('В horizon-derived.zip не хватает файлов: пакет неполный или не тот. Импортируйте его заново.', 'horizon-derived.zip lacks files: the pack is incomplete or the wrong one. Import it again.');
   if (e.includes('not the pinned one') || e.startsWith('Mojang lists no')) return t('Mojang поменяла файлы версии 26.3. Обновите Horizon.', 'Mojang changed the 26.3 files. Update Horizon.');
   if (e.startsWith('No derived pack')) return t('Не найден пакет данных Horizon. Импортируйте horizon-derived.zip и нажмите «Загрузить».', 'The Horizon data pack was not found. Import horizon-derived.zip and tap Download.');
@@ -1708,7 +1708,7 @@ const CHANGES = [
 function renderChangelog() {
   const panel = document.querySelector('#news .panel');
   if (!panel) return;
-  const v = N.version || '0.4.9.5';
+  const v = N.version || '0.4.9.2';
   panel.replaceChildren();
   const tag = document.createElement('span');
   tag.className = 'tag';

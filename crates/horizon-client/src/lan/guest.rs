@@ -705,6 +705,10 @@ pub struct Guest {
     pub waypoint_ranges: std::cell::Cell<Option<(u64, [Option<f64>; 2])>>,
     /// `LivingEntity.locatorBarIcon`: travels with this player between region owners.
     pub waypoint_icon: super::waypoints::Icon,
+    /// A crossplay bridge's player: blocks its client changed ahead of the server (a break, a
+    /// placement), with the action's sequence, or `i32::MIN` for a block it walked into. They are
+    /// sent their server states with the acknowledgement (`Hub::tick`).
+    pub resync: std::cell::RefCell<Vec<([i32; 3], i32)>>,
     pub sent_selected: usize,
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<InboxItem>,
@@ -844,6 +848,23 @@ impl Guest {
         self.next_window = self.next_window % 100 + 1;
         self.menu_generation = menu_generation();
         self.next_window
+    }
+}
+
+/// A bridge running apart from this server (a dedicated test server and a Bedrock bridge in
+/// another container): `HORIZON_BRIDGE_PEER`, its address. A session from there with the bridge's
+/// brand is a bridge's player (a Java player can come through the same address).
+fn bridge_peer() -> Option<std::net::IpAddr> {
+    static PEER: std::sync::OnceLock<Option<std::net::IpAddr>> = std::sync::OnceLock::new();
+    *PEER.get_or_init(|| std::env::var("HORIZON_BRIDGE_PEER").ok()?.trim().parse().ok())
+}
+
+impl Guest {
+    /// A crossplay bridge's player (horizon_hooks::crossplay): in from loopback under a name the
+    /// bridge vouched for. Its digging and collisions are the other edition's.
+    pub fn bridged(&self) -> bool {
+        (self.address.ip().is_loopback() && horizon_hooks::crossplay::engine::is_bridged(&self.name))
+            || (bridge_peer().is_some_and(|peer| peer == self.address.ip()) && self.brand == horizon_hooks::crossplay::BRIDGE_BRAND)
     }
 
     pub fn new(j: Joined, entity_id: i32, position: [f64; 3], view_distance: i32) -> Self {
@@ -1226,6 +1247,7 @@ impl Guest {
             ack_up_to: std::cell::Cell::new(-1),
             waypoint_ranges: std::cell::Cell::new(None),
             waypoint_icon: Default::default(),
+            resync: Default::default(),
             sent_selected: 0,
             inbox: VecDeque::new(),
             joined_tick: 0,

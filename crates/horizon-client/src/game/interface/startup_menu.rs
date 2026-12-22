@@ -1527,19 +1527,7 @@ impl Loading {
             );
             let _ = start;
             #[cfg(target_os = "android")]
-            // Android: the focused field (a server address, say) moves up above the soft keyboard, as the chat does.
-            if let Some([_, fy, _, fh]) = title.focused_rect((batch.width.ceil(), batch.height.ceil())) {
-                let px = crate::game::android_ime::ime_inset();
-                if px > 0.0 && batch.scale > 0.0 {
-                    let visible = batch.height - px / batch.scale;
-                    let dy = (visible - (fy + fh + 4.0)).min(0.0).floor();
-                    if dy < 0.0 {
-                        for v in &mut batch.vertices[start..] {
-                            v.pos[1] += dy;
-                        }
-                    }
-                }
-            }
+            lift_title_field(title, batch, start);
         }
         if let Some(focus) = self.menu.key_focus
             && self.menu.pending.is_none()
@@ -1613,6 +1601,29 @@ pub(super) fn list_menu_mods(mods: &mut horizon_client::mod_list::ModList) {
             native: None,
         });
     }
+}
+
+/// Android: the title's focused field (a server address, say) moves up above the soft keyboard,
+/// as the chat does, with everything drawn since `start`. Answers by how many window pixels.
+#[cfg(target_os = "android")]
+pub(super) fn lift_title_field(
+    title: &horizon_client::title::Title,
+    batch: &mut horizon_client::hud::HudBatch,
+    start: usize,
+) -> f32 {
+    let px = super::android_ime::ime_inset();
+    let size = (batch.width.ceil(), batch.height.ceil());
+    let Some([_, y, _, h]) = title.focused_rect(size) else {
+        return 0.0;
+    };
+    if px <= 0.0 || batch.scale <= 0.0 {
+        return 0.0;
+    }
+    let lift = (y + h + 4.0 - (batch.height - px / batch.scale)).max(0.0).ceil();
+    for v in &mut batch.vertices[start..] {
+        v.pos[1] -= lift;
+    }
+    lift * batch.scale
 }
 
 #[cfg(test)]

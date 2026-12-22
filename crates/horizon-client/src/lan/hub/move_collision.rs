@@ -22,6 +22,12 @@ pub(super) struct MoveCheck {
     pub(super) refusal: Option<Cause>,
     pub(super) stands: bool,
     pub(super) vertical_collision: Option<(bool, bool)>,
+    /// A Bedrock player a little inside a block it did not touch before: the feet put back
+    /// against it, as Geyser does (the move stands from there).
+    pub(super) corrected: Option<[f64; 3]>,
+    /// A Bedrock player sent back from inside a whole block: the block, which its client
+    /// may not have (a break it predicted that the server kept).
+    pub(super) inside_block: Option<[i32; 3]>,
 }
 
 impl Hub {
@@ -48,6 +54,8 @@ impl Hub {
                 refusal: None,
                 stands: false,
                 vertical_collision: None,
+                corrected: None,
+                inside_block: None,
             };
         };
         if g.spectator() || g.sleeping {
@@ -56,6 +64,8 @@ impl Hub {
                 refusal: None,
                 stands: false,
                 vertical_collision: g.spectator().then_some((false, false)),
+                corrected: None,
+                inside_block: None,
             };
         }
         // Entity.collide: the level's blocks, the entities that `canBeCollidedWith` the
@@ -362,7 +372,11 @@ where
         // `player_move_check`: a mod may let it stand (the move gate's own decision, `overridden`,
         // is not asked about).
         && (overridden || !allow(mod_api::MoveFail::Wrongly));
-    let fail = overridden || moved_wrongly;
+    // A Bedrock player's own collisions differ from Java's in the shaped blocks (pointed
+    // dripstone, walls, beds): the move's own collision is not held against them, and only
+    // whole blocks count below, so they are still kept out of dirt and stone.
+    let bridged = g.bridged();
+    let fail = (overridden || moved_wrongly) && !bridged;
     // Entity.move: verticalCollisionBelow, the player "stands on something".
     let stands = done.is_some_and(|done| movement.y < 0.0 && done.y != movement.y);
     let vertical_collision = done.and_then(|done| {
@@ -376,6 +390,8 @@ where
         refusal,
         stands,
         vertical_collision,
+        corrected: None,
+        inside_block: None,
     };
     if fail {
         let unobstructed = no_world_collision(
@@ -403,7 +419,9 @@ where
     // `ServerGamePacketListenerImpl.isEntityCollidingWithAnythingNew`: an entity or a block
     // the old box did not already touch (`CollisionGetter.getPreMoveCollisions`: the entity
     // collisions, then the blocks; the border is not among them).
-    let shrink = f64::from(1.0E-5_f32);
+    // A Bedrock client moves in floats: touching a wall, its side can be a float's step inside
+    // it (Geyser pushes such players out by that much); so much is let go.
+    let shrink = if bridged { 1.0E-3 } else { f64::from(1.0E-5_f32) };
     let shrink = Vec3::new(shrink, shrink, shrink);
     let old_box = old.deflate(shrink);
     // Building the old box's shape up front (horizon#17406) cost every move, including one
@@ -427,6 +445,9 @@ where
         {
             return result(Some(Cause::Entity));
         }
+    }
+    if bridged {
+        return bridged_blocks(g, to, old, new, height, shrink, context, world, result(None));
     }
     let Ok(scan) = BlockCollisionScan::new(world, context, new.deflate(shrink), false, 1 << 20)
     else {
@@ -640,5 +661,161 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+}
+
+/// A collision shape that is one whole block (stone, dirt), as a Bedrock player's collisions are
+/// held to (`check_scene_move`).
+fn whole_block(shape: &VoxelShape) -> bool {
+    let [a, b, c] = [Axis::X, Axis::Y, Axis::Z].map(|axis| shape.max(axis) - shape.min(axis));
+    shape.boxes().len() == 1 && a >= 1.0 - 1e-6 && b >= 1.0 - 1e-6 && c >= 1.0 - 1e-6
+}
+
+/// The block part of a Bedrock player's move (`check_move`'s scan, for a bridge's player): only
+/// whole blocks count, and one found a little inside a block it did not touch before is put back
+/// against it (twice at most: a corner); only deeper in is it sent back.
+#[allow(clippy::too_many_arguments)]
+fn bridged_blocks<W>(
+    g: &Guest,
+    to: [f64; 3],
+    old: Aabb,
+    new: Aabb,
+    height: f64,
+    shrink: Vec3,
+    context: CollisionContext,
+    world: &mut W,
+    base: MoveCheck,
+) -> MoveCheck
+where
+    W: BlockCollisionWorld<Error = io::Error> + EntityMovementWorld<Error = io::Error>,
+{
+    let Ok(old_shape) = VoxelShape::from_box(old.deflate(shrink)) else {
+        return base;
+    };
+    let (mut new, mut corrected) = (new, None);
+    for attempt in 0..3 {
+        let Ok(scan) = BlockCollisionScan::new(&mut *world, context, new.deflate(shrink), false, 1 << 20)
+        else {
+            return base;
+        };
+        let mut entered = None;
+        for hit in scan {
+            let Ok(hit) = hit else { break };
+            if !whole_block(&hit.shape) {
+                continue;
+            }
+            if !hit.shape.join_is_not_empty(&old_shape, ShapeOp::AND).unwrap_or(true) {
+                entered = Some(hit);
+                break;
+            }
+        }
+        let Some(hit) = entered else {
+            return MoveCheck { corrected, ..base };
+        };
+        // A Bedrock player crawls into a gap one block high on its own, and Java's pose
+        // (updatePlayerPose) follows only on the next tick: what the crawling box can do stands.
+        if attempt == 0 && height > 0.7 && crawl_fits(g, to, &mut *world, context, shrink) {
+            return base;
+        }
+        let back = (attempt < 2)
+            .then(|| hit.shape.bounds())
+            .flatten()
+            .and_then(|block| push_back(old.deflate(shrink), new, block, BRIDGED_PUSH));
+        let Some(back) = back else {
+            return MoveCheck {
+                refusal: Some(Cause::Block),
+                inside_block: Some([hit.position.x, hit.position.y, hit.position.z]),
+                ..base
+            };
+        };
+        new = new.move_by(back);
+        let feet = new.bottom_center();
+        corrected = Some([feet.x, feet.y, feet.z]);
+    }
+    MoveCheck {
+        refusal: Some(Cause::Block),
+        ..base
+    }
+}
+
+/// Whether a bridged player's crawling box (Pose.SWIMMING's) goes from where it is to `to`
+/// without entering a whole block it did not touch before.
+fn crawl_fits<W>(g: &Guest, to: [f64; 3], world: &mut W, context: CollisionContext, shrink: Vec3) -> bool
+where
+    W: BlockCollisionWorld<Error = io::Error>,
+{
+    // The player's scale, from its width (0.6 in every pose but sleeping).
+    let scale = g.dimensions().width / 0.6;
+    let d = crate::pose::Pose::Swimming.dimensions(scale);
+    let (half, height) = (f64::from(d.width) / 2.0, f64::from(d.height));
+    let at = |p: [f64; 3]| {
+        Aabb::new(
+            Vec3::new(p[0] - half, p[1], p[2] - half),
+            Vec3::new(p[0] + half, p[1] + height, p[2] + half),
+        )
+    };
+    let Ok(old) = VoxelShape::from_box(at(g.position).deflate(shrink)) else {
+        return false;
+    };
+    let Ok(scan) = BlockCollisionScan::new(world, context, at(to).deflate(shrink), false, 1 << 20) else {
+        return false;
+    };
+    for hit in scan {
+        let Ok(hit) = hit else { return false };
+        if whole_block(&hit.shape) && !hit.shape.join_is_not_empty(&old, ShapeOp::AND).unwrap_or(true) {
+            return false;
+        }
+    }
+    true
+}
+
+/// How far a bridged player may be put back against a block (blocks).
+const BRIDGED_PUSH: f64 = 0.1;
+
+/// The smallest move along one axis that takes `new` out of `block` back toward the side `old`
+/// was on, if within `limit`.
+fn push_back(old: Aabb, new: Aabb, block: Aabb, limit: f64) -> Option<Vec3> {
+    let mut best: Option<(f64, Axis)> = None;
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        let d = if old.max(axis) <= block.min(axis) {
+            block.min(axis) - new.max(axis)
+        } else if old.min(axis) >= block.max(axis) {
+            block.max(axis) - new.min(axis)
+        } else {
+            continue;
+        };
+        if d.abs() <= limit && best.is_none_or(|(b, _)| d.abs() < b.abs()) {
+            best = Some((d, axis));
+        }
+    }
+    best.map(|(d, axis)| match axis {
+        Axis::X => Vec3::new(d, 0.0, 0.0),
+        Axis::Y => Vec3::new(0.0, d, 0.0),
+        Axis::Z => Vec3::new(0.0, 0.0, d),
+    })
+}
+
+#[cfg(test)]
+mod bridged_tests {
+    use super::*;
+
+    #[test]
+    fn a_bedrock_player_a_little_inside_a_block_is_put_back_against_it() {
+        let block = Aabb::new(Vec3::new(10.0, 64.0, 0.0), Vec3::new(11.0, 65.0, 1.0));
+        let body = |x: f64, y: f64| Aabb::new(Vec3::new(x - 0.3, y, 0.2), Vec3::new(x + 0.3, y + 1.8, 0.8));
+        let back = push_back(body(9.6, 64.0), body(9.75, 64.0), block, BRIDGED_PUSH).unwrap();
+        assert!((back.x + 0.05).abs() < 1e-9 && back.y == 0.0 && back.z == 0.0, "{back:?}");
+        let back = push_back(body(10.5, 65.2), body(10.5, 64.97), block, BRIDGED_PUSH).unwrap();
+        assert!((back.y - 0.03).abs() < 1e-9 && back.x == 0.0, "{back:?}");
+        assert!(push_back(body(9.6, 64.0), body(10.2, 64.0), block, BRIDGED_PUSH).is_none());
+    }
+
+    #[test]
+    fn only_whole_blocks_hold_a_bedrock_player_back() {
+        assert!(whole_block(&VoxelShape::block()));
+        let dripstone = VoxelShape::from_box(Aabb::new(Vec3::new(0.3125, 0.0, 0.3125), Vec3::new(0.6875, 1.0, 0.6875))).unwrap();
+        assert!(!whole_block(&dripstone));
+        let slab = VoxelShape::from_box(Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.5, 1.0))).unwrap();
+        assert!(!whole_block(&slab));
     }
 }

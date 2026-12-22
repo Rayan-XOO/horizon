@@ -1,0 +1,8 @@
+{
+  "parent": "create:block/large_water_wheel/block_extension",
+  "textures": {
+    "log": "block/acacia_log",
+    "planks": "block/acacia_planks",
+    "log_top": "block/acacia_log_top"
+  }
+}

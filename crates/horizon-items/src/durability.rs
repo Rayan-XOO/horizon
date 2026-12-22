@@ -48,9 +48,6 @@ mod tests {
     /// saving.
     #[test]
     fn a_non_durable_stack_can_carry_its_own_durability() {
-        let _guard = crate::items::ITEMS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!("horizon-durability-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();

@@ -1,0 +1,29 @@
+{
+  "type": "create:crushing",
+  "processing_time": 400,
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:not",
+      "value": {
+        "type": "neoforge:tag_empty",
+        "tag": "c:storage_blocks/raw_silver"
+      }
+    }
+  ],
+  "ingredients": [
+    {
+      "tag": "c:storage_blocks/raw_silver"
+    }
+  ],
+  "results": [
+    {
+      "count": 9,
+      "id": "create:crushed_raw_silver"
+    },
+    {
+      "chance": 0.75,
+      "id": "create:experience_nugget",
+      "count": 9
+    }
+  ]
+}

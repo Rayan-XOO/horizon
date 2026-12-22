@@ -1,0 +1,7 @@
+{
+  "parent": "create:block/water_wheel/wheel",
+  "textures": {
+    "log": "block/warped_stem",
+    "planks": "block/warped_planks"
+  }
+}

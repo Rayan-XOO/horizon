@@ -155,6 +155,7 @@ pub enum H {
     RayTracing,
     /// Opens the shader pack list (`options_ui::Page::ShaderPacks`).
     ShaderPacks,
+    OpaqueSplit,
     GraphicsApi,
     /// Preferred solid-terrain pipeline (`Graphics::terrain_pipeline`): Auto, MDI or Mesh Shaders.
     TerrainPipeline,
@@ -558,11 +559,18 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                 ),
                 (
                     "Power",
-                    vec![h(
-                        H::BatteryMode,
-                        None,
-                        "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
-                    )],
+                    vec![
+                        h(
+                            H::BatteryMode,
+                            None,
+                            "60 FPS cap (30 in menus or unfocused), half the workers: less power.",
+                        ),
+                        h(
+                            H::OpaqueSplit,
+                            None,
+                            "Draws solid blocks before leaves and grass: faster terrain.",
+                        ),
+                    ],
                 ),
             ],
         ),
@@ -1078,6 +1086,7 @@ impl H {
             H::RayTracing => labelled("Ray Tracing", g.ray_tracing.label()),
             // A press across the row, as Calibrate...: the list it opens shows the pick.
             H::ShaderPacks => Text::literal(lang::get("Shader Packs...")),
+            H::OpaqueSplit => labelled("Fast Opaque Pass", on_off(g.opaque_split)),
             H::GraphicsApi => labelled("Graphics API", g.api.label()),
             H::TerrainPipeline => labelled(
                 "Terrain Pipeline",
@@ -1227,6 +1236,7 @@ impl H {
             H::HdrLook => g.hdr_look = step(&HdrLook::ALL, g.hdr_look, back),
             H::BatteryMode => g.battery = !g.battery,
             H::ShadowCache => g.shadow_cache = !g.shadow_cache,
+            H::OpaqueSplit => g.opaque_split = !g.opaque_split,
             H::RayTracing => g.ray_tracing = step(&RayTracingMode::ALL, g.ray_tracing, back),
             H::GraphicsApi => {
                 let next = step(GraphicsApi::choices(), g.api, back);
@@ -1643,6 +1653,7 @@ impl Item {
                         | H::FrameGeneration
                         | H::BatteryMode
                         | H::ShadowCache
+                        | H::OpaqueSplit
                         | H::RayTracing
                         | H::GraphicsApi
                         | H::TerrainPipeline

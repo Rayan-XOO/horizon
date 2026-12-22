@@ -1,8 +1,6 @@
 [workspace]
-exclude = ["crates/horizon-telemetry-server", "launcher", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys", "tools/fixtures/paper-trace-mod"]
+exclude = ["crates/horizon-telemetry-server", "launcher", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys", "third_party/android-activity", "tools/fixtures/paper-trace-mod"]
 members = [
-    # Bedrock players on a Horizon world: RakNet, the Bedrock login and packets (docs/bedrock.md).
-    "crates/horizon-bedrock",
     "crates/horizon-guest-stack",
     "crates/horizon-mod-vocab",
     "crates/horizon-game-discovery",
@@ -17,6 +15,8 @@ members = [
     "crates/horizon-name-tag",
     "crates/horizon-pregen",
     "crates/horizon-pvp-hud",
+    # Bedrock players on a Horizon world: RakNet, the Bedrock login and packets (docs/bedrock.md).
+    "crates/horizon-bedrock",
 
     "crates/horizon-core",
     "crates/horizon-simd",
@@ -131,6 +131,8 @@ naga = { path = "third_party/naga" }
 libmimalloc-sys = { path = "third_party/libmimalloc-sys" }
 # winit with an input filter on Android (gamepad and mouse events; third_party/winit).
 winit = { path = "third_party/winit" }
+# android-activity 0.6.1 whose android_main thread has the stack wasm mods need.
+android-activity = { path = "third_party/android-activity" }
 # time-macros 0.2.32, whose `Self::Target` in `Deref::deref` is ambiguous from
 # rustc 1.100 (a `Deref` receiver now also matches `Receiver`): third_party/time-macros.
 time-macros = { path = "third_party/time-macros" }

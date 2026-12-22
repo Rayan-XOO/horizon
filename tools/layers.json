@@ -22,6 +22,7 @@
   "crates": {
     "horizon-assets": "engine",
     "horizon-game-discovery": "engine",
+    "horizon-bedrock": "platform",
     "horizon-bench": "engine",
     "horizon-client": "engine",
     "horizon-client-core": "engine",

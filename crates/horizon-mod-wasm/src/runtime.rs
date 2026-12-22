@@ -492,8 +492,16 @@ thread_local! {
         ).into()
     };
 }
+/// What a call that isn't a load may run before its group is stopped, in epoch ticks (about 1 ms
+/// each). They pass while the thread waits for a core too, and a phone takes cores away and slows
+/// them down for its battery and heat: what is a hang on a computer is a slow moment there.
+const HOOK_BUDGET: u64 = if cfg!(target_os = "android") {
+    1_000
+} else {
+    100
+};
 /// A test's budget for non-load calls in this process, in epoch ticks (about 1 ms each); 0 keeps
-/// a hook's 100. Process-wide: the calls it covers run on the game's own threads.
+/// [`HOOK_BUDGET`]. Process-wide: the calls it covers run on the game's own threads.
 pub(crate) static CALL_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn note(reason: String) {
     LAST_REFUSAL.with(|last| *last.borrow_mut() = Some(reason));
@@ -1184,10 +1192,13 @@ impl WasmMod {
                     match crate::boundary::import_by_name(name) {
                         Ok(id) => {
                             imported.insert(key.to_owned());
+                            let call = key.to_owned();
                             Some(Extern::Func(Func::wrap(
                                 store,
                                 move |caller: Caller<'_, State>, ptr, len, out, cap| {
+                                    // The log names the call: a guest's backtrace has no names.
                                     host(caller, id, ptr, len, out, cap)
+                                        .map_err(|e| e.context(format!("host call {call}")))
                                 },
                             )))
                         }
@@ -1445,7 +1456,7 @@ impl WasmMod {
                     horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS
                 } else {
                     match CALL_BUDGET.load(Ordering::Relaxed) {
-                        0 => 100,
+                        0 => HOOK_BUDGET,
                         budget => budget,
                     }
                 };

@@ -20,41 +20,34 @@ struct OitCloudBoundsOut {
     @location(0) @interpolate(flat) alpha: f32,
 }
 
-// The clouds' offset and colours: instance attributes from vertex buffer 1, as vs_cloud.
 @vertex fn vs_oit_cloud_bounds(
     @location(0) position: vec3<f32>,
     @location(4) light: vec4<u32>,
-    @location(7) cloud_offset: vec4<f32>, @location(8) cloud_color0: vec4<f32>, @location(9) cloud_color1: vec4<f32>,
-    @location(10) cloud_color2: vec4<f32>, @location(11) cloud_color3: vec4<f32>,
 ) -> OitCloudBoundsOut {
     return OitCloudBoundsOut(
-        globals.view_proj * vec4(position + cloud_offset.xyz, 1.0),
-        cloud_color(light.x, cloud_color0, cloud_color1, cloud_color2, cloud_color3).a,
+        globals.view_proj * vec4(position + cloud.offset.xyz, 1.0),
+        cloud.colors[light.x].a,
     );
 }
 @vertex fn vs_oit_cloud_transmittance(
     @location(0) position: vec3<f32>,
     @location(4) light: vec4<u32>,
-    @location(7) cloud_offset: vec4<f32>, @location(8) cloud_color0: vec4<f32>, @location(9) cloud_color1: vec4<f32>,
-    @location(10) cloud_color2: vec4<f32>, @location(11) cloud_color3: vec4<f32>,
 ) -> OitCloudTransOut {
-    let world = position + cloud_offset.xyz;
+    let world = position + cloud.offset.xyz;
     return OitCloudTransOut(
         globals.view_proj * vec4(world, 1.0),
-        cloud_color(light.x, cloud_color0, cloud_color1, cloud_color2, cloud_color3).a,
+        cloud.colors[light.x].a,
         length(world),
     );
 }
 @vertex fn vs_oit_cloud_accumulate(
     @location(0) position: vec3<f32>,
     @location(4) light: vec4<u32>,
-    @location(7) cloud_offset: vec4<f32>, @location(8) cloud_color0: vec4<f32>, @location(9) cloud_color1: vec4<f32>,
-    @location(10) cloud_color2: vec4<f32>, @location(11) cloud_color3: vec4<f32>,
 ) -> OitCloudAccOut {
-    let world = position + cloud_offset.xyz;
+    let world = position + cloud.offset.xyz;
     return OitCloudAccOut(
         globals.view_proj * vec4(world, 1.0),
-        cloud_color(light.x, cloud_color0, cloud_color1, cloud_color2, cloud_color3),
+        cloud.colors[light.x],
         length(world),
     );
 }

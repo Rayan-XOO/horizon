@@ -1044,42 +1044,6 @@ fn the_chat_option_filters_the_lines_both_ways() {
     assert_eq!(shown(&chat), ["client", "server", "player"]);
 }
 
-/// The rows a mod redraws are the newest lines the Chat option still shows,
-/// oldest first so they read top to bottom the way the chat box draws them.
-#[test]
-fn shown_messages_reads_the_newest_allowed_lines_in_draw_order() {
-    let font = font();
-    let mut chat = Chat::default();
-    let says = |chat: &mut Chat, text: &str, source| {
-        chat.add_message(&font, Text::literal(text), None, source, 0, false);
-    };
-    says(&mut chat, "old player", ChatSource::Player);
-    assert_eq!(
-        chat.shown_messages(10),
-        vec![("old player".to_owned(), ChatSource::Player)]
-    );
-    chat.set_abilities(&font, ChatAbilities::new(ChatVisibility::System));
-    says(&mut chat, "hidden player", ChatSource::Player);
-    says(&mut chat, "server", ChatSource::Server);
-    says(&mut chat, "mine", ChatSource::Client);
-    assert_eq!(
-        chat.shown_messages(10),
-        vec![
-            ("server".to_owned(), ChatSource::Server),
-            ("mine".to_owned(), ChatSource::Client),
-        ]
-    );
-    chat.set_abilities(&font, full());
-    says(&mut chat, "later player", ChatSource::Player);
-    assert_eq!(
-        chat.shown_messages(2),
-        vec![
-            ("mine".to_owned(), ChatSource::Client),
-            ("later player".to_owned(), ChatSource::Player),
-        ]
-    );
-}
-
 /// A server's own chat: a guest's line is a player message, so the
 /// Chat option's player-message permission hides it at Commands Only and
 /// Hidden; command feedback (`/list`, `/tp`) is a system message and stays

@@ -712,7 +712,12 @@ impl Game<'_> {
             Screen::CommandBlock => Some(self.command_block_screen.as_ref()?.cart()),
             _ => return None,
         };
-        self.resize_text_screens(w, h);
+        // The chat's box sits above the soft keyboard (Android), as the draw places its messages.
+        let lift = match cart {
+            None => Self::chat_lift(gui.scale as f32, h),
+            Some(_) => 0.0,
+        };
+        self.resize_text_screens(w, h - lift);
         let built = self.screen_state.build.current.as_ref().filter(|build| {
             build.screen == self.screen
                 && build.identity == identity

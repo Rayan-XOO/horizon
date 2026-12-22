@@ -331,7 +331,7 @@ impl Game<'_> {
     /// inventory, container or chat. An outside tap uses this instead of
     /// throwing the stack. If there is no room, the screen stays open and
     /// the cursor keeps the stack. A remote session lets the close packet
-    /// return the stack, so this does not give locally there.
+    /// return the stack, so this does not `give` locally there.
     pub(super) fn android_put_back_and_close(&mut self) {
         self.inv_clicks.skip_release();
         self.inv_drag = None;
@@ -350,6 +350,10 @@ impl Game<'_> {
         &self,
         batch: &HudBatch,
     ) -> horizon_client::container_screen::Image {
+        // A scaled creative inventory (phones): the window drawn at its scale.
+        if self.screen == Screen::Creative && (self.creative_layout(batch).scale - 1.0).abs() > 1e-6 {
+            return Self::image_of(self.container_image_parts(batch));
+        }
         match self.built_container(batch) {
             Some(layout) => Self::image_of(layout.image),
             None => Self::image_of(self.container_image_parts(batch)),
@@ -361,7 +365,8 @@ impl Game<'_> {
     pub(super) fn container_image_parts(&self, batch: &HudBatch) -> [f32; 4] {
         let (ox, oy) = self.inventory_origin_unbuilt(batch);
         let (shift, width, height) = if self.screen == Screen::Creative {
-            (0.0, Creative::WIDTH, Creative::HEIGHT)
+            let s = self.creative_layout(batch).scale;
+            (0.0, Creative::WIDTH * s, Creative::HEIGHT * s)
         } else {
             let width = match self.station.as_ref().map(|s| s.kind) {
                 Some(stations::Kind::Merchant) => 276.0,
@@ -439,6 +444,11 @@ impl Game<'_> {
         use horizon_client::container_screen::{Release, Target};
         use horizon_client::menu::Input;
         let (slot, outside) = self.inventory_target();
+        // The press that picked the stack up asks to skip this release. On a
+        // phone that same gesture, let go outside the window, throws the stack.
+        if outside && self.android_touch_ui() && self.carried.is_some() {
+            self.inv_clicks.keep_outside_release();
+        }
         // mouseReleased's double click: on the release ending the chain, a
         // Shift still held quick-moves every stack of `lastQuickMoved`'s
         // item in this container (the hotkeyless sequence's second press

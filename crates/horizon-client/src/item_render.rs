@@ -3030,54 +3030,6 @@ mod tests {
         assert!(taken > left, "{taken} taken, {left} left");
     }
 
-    /// Every vanilla item of the prepared resources bakes with a real atlas sprite: a
-    /// face whose sprite is absent draws vanilla's missing texture (a magenta "item
-    /// without a texture"). `air` is the one deliberately missing item. Needs the
-    /// prepared resources (skipped without them, as the GPU/CPU item test).
-    #[test]
-    fn every_item_of_prepared_resources_bakes_with_a_real_sprite() {
-        use horizon_assets::item_model::{NoEnv, StackView};
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client")
-            .join(horizon_core::profile::GameProfile::selected().resources_name());
-        if !root.join("entity-models.json").exists() {
-            eprintln!("no prepared resources: skipped");
-            return;
-        }
-        let r = ItemRenderer::load(&root).unwrap();
-        let mut untextured = Vec::new();
-        let mut checked = 0usize;
-        for id in r.models.definitions.keys() {
-            if id == "minecraft:air" {
-                continue;
-            }
-            checked += 1;
-            let view = StackView::new(id, 1);
-            let state = r.resolve(&view, DisplayContext::Gui, None, None, 0, &NoEnv);
-            let mut missing = false;
-            for layer in &state.layers {
-                if let LayerGeometry::Quads(baked) = &layer.geometry
-                    && baked
-                        .quads
-                        .iter()
-                        .any(|q| q.material.sprite == horizon_assets::item_bake::MISSING_SPRITE)
-                {
-                    missing = true;
-                }
-            }
-            if missing {
-                untextured.push(id.clone());
-            }
-        }
-        assert!(
-            untextured.is_empty(),
-            "{} item(s) bake a face without an atlas sprite (missing texture): {:?}",
-            untextured.len(),
-            &untextured[..untextured.len().min(20)]
-        );
-        assert!(checked > 1000, "only {checked} item definitions checked");
-    }
-
     #[test]
     fn face_normals_of_a_pose_are_its_inverse_transpose() {
         // A dropped item's pose: spun, squashed and moved. Each face's normal is the

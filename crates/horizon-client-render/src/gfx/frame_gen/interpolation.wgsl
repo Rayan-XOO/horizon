@@ -47,9 +47,7 @@ struct Params {
     tan_half_fov: f32,
     // A mip level's size, for the pyramid passes.
     level_size: vec2<i32>,
-    // Input pixels (depth, object motion) a field pixel covers on each axis: the
-    // render-size passes run at the render size over this (`FIELD_SCALE`).
-    input_scale: vec2<i32>,
+    _pad: vec2<u32>,
     // The camera motion through a world warp (gfx/world_warp.rs `WarpedMotion`), when either
     // frame is bent: `reproject` is a flat world's.
     unproject: mat4x4<f32>,
@@ -350,15 +348,11 @@ fn camera_motion_vector(p: vec2<i32>, depth: f32) -> vec2<f32> {
     return previous_uv - uv;
 }
 
-fn input_coord(p: vec2<i32>) -> vec2<i32> {
-    return min(p * params.input_scale, vec2<i32>(textureDimensions(input_depth)) - 1);
-}
-
 fn load_input_depth(p: vec2<i32>) -> f32 {
     if !is_on_screen(p, params.render_size) {
         return 0.0;
     }
-    return textureLoad(input_depth, input_coord(p), 0).r;
+    return textureLoad(input_depth, p, 0).r;
 }
 
 @compute @workgroup_size(8, 8)
@@ -383,7 +377,7 @@ fn prepare_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    let object = textureLoad(object_motion, input_coord(nearest_coord), 0);
+    let object = textureLoad(object_motion, nearest_coord, 0);
     var mv = camera_motion_vector(nearest_coord, load_input_depth(nearest_coord));
     if object.z > 0.5 {
         mv = object.xy;
@@ -435,8 +429,6 @@ fn reconstruct_previous_depth_pass(@builtin(global_invocation_id) gid: vec3<u32>
 }
 
 // ffx_frameinterpolation_game_motion_vector_field.h
-const MAX_SECONDARY_STEPS: u32 = 8u;
-
 fn priority_from_view_depth(view_depth_in: f32) -> u32 {
     let d = pow(view_depth_in, 0.33);
     let factor = u32((1.0 - d * (1.0 / (1.0 + d))) * f32(PRIORITY_HIGH_MAX));
@@ -483,12 +475,7 @@ fn game_motion_vector_field_pass(@builtin(global_invocation_id) gid: vec3<u32>) 
         let step_scale = length(1.0 / size);
         let step_mv = normalize(mv);
         let break_dist = min(length(half_mv), length(vec2(0.5, 0.5)));
-        // AMD walks the whole half vector a pixel at a time; turning the camera, that is
-        // hundreds of steps of atomics for each pixel, 6.6 ms on an Adreno 830. The walk
-        // stops after MAX_SECONDARY_STEPS; the inpainting fills what it leaves.
-        var steps = 0u;
-        for (var s = step_scale; s <= break_dist && write_secondary && steps < MAX_SECONDARY_STEPS; s += step_scale) {
-            steps++;
+        for (var s = step_scale; s <= break_dist && write_secondary; s += step_scale) {
             let secondary_uv = interpolated_uv - step_mv * s;
             let sb = bilinear(secondary_uv, params.render_size);
             let high_secondary = max(1u, PRIORITY_HIGH_MAX - high_primary);
@@ -681,23 +668,24 @@ struct SourceColor {
     weight_sum: f32,
 };
 
-// AMD's 4 loads, weighted and renormalized over the taps on screen, as one filtered
-// sample: clamping to the edge gives the off-screen taps the edge's colour, which is
-// what renormalizing does. `weight_sum` is only ever compared with 0: it is 1 where any
-// tap is on screen (the sample within half a pixel of it), else 0.
 fn sample_bilinear(is_current: bool, uv: vec2<f32>, mv: vec2<f32>) -> SourceColor {
-    let at = uv + mv;
-    let half_texel = 0.5 / vec2<f32>(params.display_size);
-    if any(at <= -half_texel) || any(at >= 1.0 + half_texel) {
-        return SourceColor(vec3(0.0), 0.0);
+    let size = params.display_size;
+    let b = bilinear(uv + mv, size);
+    var color = vec3(0.0);
+    var weight_sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let q = b.base + bilinear_offset(i);
+        if is_on_screen(q, size) {
+            let w = b.weights[i];
+            if is_current {
+                color += textureLoad(current_color, q, 0).rgb * w;
+            } else {
+                color += textureLoad(previous_color, q, 0).rgb * w;
+            }
+            weight_sum += w;
+        }
     }
-    var color: vec3<f32>;
-    if is_current {
-        color = textureSampleLevel(current_color, linear_clamp, at, 0.0).rgb;
-    } else {
-        color = textureSampleLevel(previous_color, linear_clamp, at, 0.0).rgb;
-    }
-    return SourceColor(color, 1.0);
+    return SourceColor(select(vec3(0.0), color / weight_sum, weight_sum != 0.0), weight_sum);
 }
 
 @compute @workgroup_size(8, 8)

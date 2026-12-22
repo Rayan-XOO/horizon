@@ -26,6 +26,10 @@ pub(super) struct WorldOptions {
     cheats: bool,
     difficulty: u8,
     lan: bool,
+    /// A crossplay bridge is offered (horizon_hooks::crossplay): the Bedrock switch shows.
+    bridge: bool,
+    /// Open to Bedrock players too; needs LAN.
+    bedrock: bool,
     port: EditBox,
     /// The free port suggested while the box is empty.
     hint: u16,
@@ -70,6 +74,7 @@ struct Snapshot {
     port: u16,
     guest_commands: bool,
     force: bool,
+    bedrock: bool,
 }
 
 const MODES: [&str; 4] = ["survival", "creative", "adventure", "spectator"];
@@ -105,6 +110,8 @@ enum Button {
     Lan,
     CommandAccess,
     Force,
+    /// Open to Bedrock (horizon_hooks::crossplay), under the guest switches.
+    Bedrock,
     Apply,
     Cancel,
 }
@@ -125,7 +132,11 @@ impl WorldOptions {
     /// game rules and restrictions; game modes, commands and LAN are host-only.
     fn visible_buttons(&self, w: f32) -> Vec<(Button, f32, f32, f32)> {
         if !self.remote {
-            return Self::buttons(w, self.top());
+            let mut rows = Self::buttons(w, self.top());
+            if self.bridge {
+                rows.push((Button::Bedrock, Self::left(w), self.top() + 214.0, 308.0));
+            }
+            return rows;
         }
         let x = Self::left(w);
         let top = self.top();
@@ -137,7 +148,11 @@ impl WorldOptions {
         ]
     }
     fn content_height(&self) -> f32 {
-        if self.remote { 81.0 } else { CONTENT }
+        match (self.remote, self.bridge) {
+            (true, _) => 81.0,
+            (false, true) => CONTENT + 24.0,
+            (false, false) => CONTENT,
+        }
     }
     fn scroll_limit(&self, h: f32) -> f32 {
         (self.content_height() - (h - HEADER - FOOTER)).max(0.0)
@@ -238,6 +253,7 @@ impl WorldOptions {
             },
             guest_commands: self.guest_commands && self.lan && self.cheats,
             force: self.force,
+            bedrock: self.bedrock && self.lan,
         }
     }
     fn changed(&self) -> bool {
@@ -321,6 +337,7 @@ impl WorldOptions {
                 ),
             ),
             Button::Lan => labelled("menu.multiplayerOptions.lan", on_off(self.lan)),
+            Button::Bedrock => labelled("horizon.crossplay.bedrock", on_off(self.bedrock && self.lan)),
             Button::CommandAccess => labelled(
                 "options.worldOptions.guest.command_access",
                 on_off(self.shown_access()),
@@ -517,6 +534,11 @@ impl WorldOptions {
                     labelled(key, on_off(!self.lan)),
                 )
             }
+            Button::Bedrock => {
+                let key = "horizon.crossplay.bedrock";
+                let on = self.bedrock && self.lan;
+                cycle(labelled(key, on_off(on)), labelled(key, on_off(!on)))
+            }
             Button::CommandAccess => {
                 let key = "options.worldOptions.guest.command_access";
                 cycle(
@@ -577,7 +599,7 @@ impl WorldOptions {
             Button::CommandAccess => self.lan && self.cheats,
             Button::Force => self.lan && !(self.guest_commands && self.cheats) && !self.hardcore,
             Button::Apply => self.changed(),
-            Button::Lan | Button::Cancel => true,
+            Button::Lan | Button::Bedrock | Button::Cancel => true,
         }
     }
 }
@@ -830,6 +852,8 @@ impl Game<'_> {
             cheats: state.cheats,
             difficulty: state.difficulty,
             lan: state.port.is_some(),
+            bridge: !self.external_server() && horizon_hooks::crossplay::bridge().is_some(),
+            bedrock: horizon_hooks::crossplay::engine::is_open(),
             port,
             hint,
             port_check: None,
@@ -853,6 +877,7 @@ impl Game<'_> {
                 port: state.port.unwrap_or(0),
                 guest_commands: false,
                 force: false,
+                bedrock: false,
             },
         };
         options.initial = options.snapshot();
@@ -1334,6 +1359,15 @@ impl Game<'_> {
                         }
                         Button::Lan => {
                             o.lan = !o.lan;
+                            o.bedrock &= o.lan;
+                            o.port.focused = false;
+                            self.audio.play_button_click();
+                            return;
+                        }
+                        Button::Bedrock => {
+                            o.bedrock = !o.bedrock;
+                            // Bedrock players join through the LAN port.
+                            o.lan |= o.bedrock;
                             o.port.focused = false;
                             self.audio.play_button_click();
                             return;
@@ -1487,6 +1521,13 @@ impl Game<'_> {
             }
             Some(Button::Lan) => {
                 o.lan = !o.lan;
+                o.bedrock &= o.lan;
+                o.port.focused = false;
+            }
+            Some(Button::Bedrock) => {
+                o.bedrock = !o.bedrock;
+                // Bedrock players join through the LAN port.
+                o.lan |= o.bedrock;
                 o.port.focused = false;
             }
             Some(Button::CommandAccess) => o.guest_commands = !o.guest_commands,
@@ -1800,6 +1841,13 @@ impl Game<'_> {
                         }
                         Button::Lan => {
                             o.lan = !o.lan;
+                            o.bedrock &= o.lan;
+                            o.port.focused = false;
+                        }
+                        Button::Bedrock => {
+                            o.bedrock = !o.bedrock;
+                            // Bedrock players join through the LAN port.
+                            o.lan |= o.bedrock;
                             o.port.focused = false;
                         }
                         Button::CommandAccess => o.guest_commands = !o.guest_commands,
@@ -1911,6 +1959,7 @@ impl Game<'_> {
                 };
                 self.send_publish_message(message);
             }
+            self.apply_bedrock(&b, &w);
             return;
         }
         if wanted.difficulty != before.difficulty {
@@ -1952,6 +2001,49 @@ impl Game<'_> {
         } else if settings_changed {
             self.lan_apply_settings(wanted.guest_commands, wanted.force);
         }
+        // The integrated server's thread applies the rest; the window opens the bridge.
+        if !self.serving() {
+            self.apply_bedrock(before, wanted);
+        }
+    }
+
+    /// Opens or closes the world to Bedrock players (horizon_hooks::crossplay) after LAN was
+    /// applied: the bridge joins the LAN port, so a new port reopens it.
+    fn apply_bedrock(&mut self, before: &Snapshot, wanted: &Snapshot) {
+        use horizon_hooks::crossplay::{self, State};
+        if !wanted.bedrock {
+            if before.bedrock || crossplay::engine::is_open() {
+                crossplay::engine::close();
+                self.send_publish_message(Text::translate("horizon.crossplay.bedrock.stopped", &[]));
+            }
+            return;
+        }
+        if before.bedrock && wanted.port == before.port && crossplay::engine::is_open() {
+            return;
+        }
+        // Open to LAN failed: its own message said so.
+        let Some(java_port) = self.lan_port() else {
+            return;
+        };
+        let name = if self.level.name.trim().is_empty() { "Horizon".to_owned() } else { self.level.name.clone() };
+        let open = crossplay::Open {
+            java_port,
+            name,
+            resources: self.options.resources.clone(),
+            game_dir: Self::game_dir(),
+            language: self.settings.language.clone(),
+        };
+        let message = match crossplay::engine::open(open) {
+            Some(State::Open { address, port, .. }) => Text::translate(
+                "horizon.crossplay.bedrock.started",
+                &[Text::literal(address), Text::literal(port.to_string())],
+            ),
+            Some(State::Failed(why)) => {
+                Text::translate("horizon.crossplay.bedrock.failed", &[Text::literal(why)])
+            }
+            _ => return,
+        };
+        self.send_publish_message(message);
     }
 }
 
@@ -2025,6 +2117,8 @@ mod tests {
             cheats,
             difficulty: 2,
             lan: false,
+            bridge: false,
+            bedrock: false,
             port: EditBox::new(0.0, 0.0, 150.0, 20.0),
             hint: 25565,
             port_check: None,
@@ -2048,6 +2142,7 @@ mod tests {
                 port: 0,
                 guest_commands: false,
                 force: false,
+                bedrock: false,
             },
         };
         // As open_world_options: nothing focused, and not editable (LAN off).

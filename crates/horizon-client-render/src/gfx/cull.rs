@@ -721,6 +721,12 @@ pub struct Cull {
     pub min_sections: usize,
 }
 
+/// `size` in whole 16-byte steps: cull.wgsl's word arrays bind as 16-byte types (ANGLE), and
+/// a smaller buffer does not bind at all.
+fn padded(size: u64) -> u64 {
+    size.max(16).next_multiple_of(16)
+}
+
 fn buffer(
     device: &wgpu::Device,
     label: &str,
@@ -729,8 +735,7 @@ fn buffer(
 ) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        // Whole 16-byte steps: cull.wgsl's word arrays bind as 16-byte types (ANGLE).
-        size: size.max(16).next_multiple_of(16),
+        size: padded(size),
         usage,
         mapped_at_creation: false,
     })
@@ -1410,19 +1415,20 @@ impl Cull {
     /// and grows them again; where there is no room for the smaller buffers, the grown ones
     /// stay, as `reset_world_buffers` leaves the buffers it cannot replace.
     pub fn release(&mut self, device: &wgpu::Device) {
+        let smaller =
+            |label, size, usage| super::frame_targets::buffer(device, label, padded(size), usage);
         self.forget_depth();
         self.group = None;
         if self.phase2_capacity > 1
-            && let Some(phase2) =
-                super::frame_targets::buffer(device, "Section draws, phase 2", WORDS, PHASE2_USAGE)
+            && let Some(phase2) = smaller("Section draws, phase 2", WORDS, PHASE2_USAGE)
         {
             self.phase2 = phase2;
             self.phase2_capacity = 1;
         }
         if self.tests_capacity > 1
             && let (Some(tests), Some(results)) = (
-                super::frame_targets::buffer(device, "Section tests", TEST_BYTES, TESTS_USAGE),
-                super::frame_targets::buffer(device, "Section test results", 4, RESULTS_USAGE),
+                smaller("Section tests", TEST_BYTES, TESTS_USAGE),
+                smaller("Section test results", 4, RESULTS_USAGE),
             )
         {
             self.tests = tests;
@@ -2693,9 +2699,9 @@ struct Rect {
         // The next world's frame grows them again from the start.
         frame(&mut cull, &mut uploads, 2);
         assert_eq!((cull.phase2_capacity, cull.tests_capacity), (2, 2));
-        assert_eq!(cull.phase2.size(), 2 * WORDS);
-        assert_eq!(cull.tests.size(), 2 * TEST_BYTES);
-        assert_eq!(cull.results.size(), 2 * 4);
+        assert_eq!(cull.phase2.size(), padded(2 * WORDS));
+        assert_eq!(cull.tests.size(), padded(2 * TEST_BYTES));
+        assert_eq!(cull.results.size(), padded(2 * 4));
         assert!(cull.group.is_some(), "the next world binds its origins");
     }
 }

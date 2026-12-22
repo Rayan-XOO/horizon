@@ -1,0 +1,42 @@
+{
+  "template": "minecraft:powered_rail",
+  "item": true,
+  "properties": {
+    "hardness": 0.7,
+    "explosion_resistance": 0.7,
+    "requires_tool": false,
+    "sounds": "minecraft:rail",
+    "map_color": 21,
+    "render_shape": "MODEL"
+  },
+  "state_properties": {
+    "backwards": {
+      "type": "boolean"
+    },
+    "power": {
+      "type": "enum",
+      "values": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15"
+      ]
+    }
+  },
+  "default_state": {
+    "backwards": "false",
+    "power": "0"
+  }
+}

@@ -373,6 +373,8 @@ impl Game<'_> {
     pub(super) fn prebuilt_tick(&mut self) {
         let state = self.prebuilt_state();
         self.each_prebuilt(|m| m.tick(&state));
+        // SDK mods (mod ABI 4) tick here too.
+        self.sdk_tick();
     }
     pub(super) fn prebuilt_key(&mut self, key: &str, pressed: bool) {
         self.each_prebuilt(|m| m.key(key, pressed));

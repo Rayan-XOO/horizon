@@ -94,14 +94,6 @@ impl HeldKeys {
     pub fn remove(&mut self, key: &KeyCode) -> bool {
         self.held.remove(key).is_some()
     }
-    /// Let go of `key` unless `source` holds it: a mapping's own state (a
-    /// sneak or sprint latch) must not drop a key an agent pressed to walk.
-    pub fn remove_unless_held_by(&mut self, key: &KeyCode, source: Source) -> bool {
-        if self.held_by(key, source) {
-            return false;
-        }
-        self.remove(key)
-    }
     pub fn clear(&mut self) {
         self.held.clear();
     }
@@ -170,21 +162,6 @@ mod tests {
         assert!(keys.release_source(Source::Pad).is_empty());
         assert_eq!(keys.release_source(Source::Agent), vec![KeyCode::KeyW]);
         assert!(!keys.held(Action::Forward));
-    }
-
-    #[test]
-    fn a_mapping_latch_does_not_release_an_agents_key() {
-        let mut keys = HeldKeys::default();
-        keys.press(KeyCode::ControlLeft, Source::Agent);
-        assert!(
-            !keys.remove_unless_held_by(&KeyCode::ControlLeft, Source::Agent),
-            "a held sprint key stays down while the agent walks"
-        );
-        assert!(keys.held(Action::Sprint));
-        assert!(keys.release(&KeyCode::ControlLeft, Source::Agent));
-        keys.press(KeyCode::ControlLeft, Source::Keyboard);
-        assert!(keys.remove_unless_held_by(&KeyCode::ControlLeft, Source::Agent));
-        assert!(!keys.held(Action::Sprint));
     }
 
     #[test]

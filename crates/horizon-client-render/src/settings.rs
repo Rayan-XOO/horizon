@@ -530,6 +530,10 @@ impl Settings {
         let mut settings = if first_run { settings.fit_phone() } else { settings };
         #[cfg(not(target_os = "android"))]
         let _ = first_run;
+        let fullbright = settings.extras.fullbright_key.clone();
+        settings.keys.set("key.fullbright", &fullbright);
+        // The loaded set is the active one: `keybind` text components show its keys.
+        settings.keys.sync_action_bindings();
         // Phones under LOW_MEMORY_KB (Galaxy S6: 2.7 GB) swapped until Android killed the
         // game, at 1-7 fps on the way. Once per install they get the light settings, then
         // what the player picks stays.
@@ -565,11 +569,6 @@ impl Settings {
                 }
             }
         }
-
-        let fullbright = settings.extras.fullbright_key.clone();
-        settings.keys.set("key.fullbright", &fullbright);
-        // The loaded set is the active one: `keybind` text components show its keys.
-        settings.keys.sync_action_bindings();
         // `Options.load`: `sharePresence` decides what the friends service posts.
         crate::social::set_share_presence(crate::social::SharePresence::of(
             settings.file.int("sharePresence").clamp(0, 2) as u8,

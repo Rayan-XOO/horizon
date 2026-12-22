@@ -167,6 +167,7 @@ pub fn needs() -> RenderNeeds {
     n
 }
 pub fn world_drawn_hooked() -> bool {
+    if crate::sdk_post::active() { return true; }
     SLOTS.get().is_some_and(|s| (s.world_drawn_hooked)())
 }
 pub fn hand_drawn_hooked() -> bool {

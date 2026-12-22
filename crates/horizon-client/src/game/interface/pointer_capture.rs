@@ -299,13 +299,13 @@ impl Game<'_> {
                 None
             };
             self.captured = self.capture_mode.is_some();
-            // Android has no pointer to grab: touch turns the view (game/interface/touch.rs).
+            // Android has no pointer to grab: touch turns the view (game/touch.rs).
             #[cfg(target_os = "android")]
             {
                 self.captured = true;
             }
             // Windows already warped above, inside the clip's own position.
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
             if self.captured && self.focused {
                 warp(window);
             }
@@ -490,8 +490,6 @@ impl Game<'_> {
         }
         // Outside a run, a window whose grab is the system's holds it exactly while the game
         // has it grabbed; only a run leaves the two apart.
-        // Android has no system grab (capture holds the pointer without one): nothing to sync,
-        // and grabbing again every frame would drop each frame's first touch or mouse move.
         if !cfg!(target_os = "android")
             && !self.internal_grab()
             && self.captured != self.capture_mode.is_some()

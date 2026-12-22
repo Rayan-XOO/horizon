@@ -572,142 +572,32 @@ mod installation_tests {
     }
 }
 
-/// The title screen's Mods button, as horizon_mod_host's mods_button registers it on desktop.
-#[cfg(target_os = "android")]
-struct AndroidModsButton;
-
-#[cfg(target_os = "android")]
-impl horizon_hooks::title::Button for AndroidModsButton {
-    fn label(&self) -> &'static str {
-        "horizon.mods.screen.title"
-    }
-
-    fn shown(&self, title: &horizon_hooks::title::Title) -> bool {
-        title.mods > 0
-    }
-
-    fn opens(&self) -> horizon_hooks::title::Opens {
-        horizon_hooks::title::Opens::Mods
-    }
-}
-
-#[cfg(target_os = "android")]
-static ANDROID_MODS_BUTTON: AndroidModsButton = AndroidModsButton;
-
-/// What the desktop executable does before entry::start (horizon_game::main and
-/// horizon_mod_host::main_with): the menu look, the pack formats, native chunk storage, mod
-/// instrumentation, the engine platform socket, mod renderers, the provenance ledger, the chat
-/// filter and the Mods button. Android starts through android_main, not that executable, so
-/// run_android does it here.
-#[cfg(target_os = "android")]
-fn install_android_platform() -> crate::Result<()> {
-    give_android_menu_look();
-    let _ = horizon_hooks::title::register(&ANDROID_MODS_BUTTON);
-    // OptiFine's and Polytone's pack formats, before any pack loads.
-    horizon_pack_formats::install();
-    horizon_chunk_native::install();
-    mod_platform::__private::install_profile_spans(|name| {
-        use horizon_client::spans;
-        spans::observed().then(|| Box::new(spans::guard(name)) as Box<dyn std::any::Any>)
-    });
-    // Platform instrumentation must precede registration and the first mod guard.
-    if let Err(error) = mod_platform::__private::initialize() {
-        return Err(format!(
-            "refusing startup because mod instrumentation is unavailable: {error}"
-        )
-        .into());
-    }
-    horizon_engine_slots::install_platform(horizon_engine_slots::Platform {
-        install_packages: mod_platform::__private::install_packages,
-        install_registration_data: mod_platform::__private::install_registration_data,
-        install_parts: mod_platform::__private::install_parts,
-        profiler_is_enabled: mod_platform::__private::profiler::is_enabled,
-        profiler_start: mod_platform::__private::profiler::start,
-        profiler_stop: mod_platform::__private::profiler::stop,
-        profiler_summary: mod_platform::__private::profiler::summary,
-        profiler_firefox_profile: mod_platform::__private::profiler::firefox_profile,
-        profiler_rotate: mod_platform::__private::profiler::rotate,
-        profiler_trace_set: mod_platform::__private::profiler::trace_set,
-        profiler_trace_take: mod_platform::__private::profiler::trace_take,
-        profiler_set_turn: mod_platform::__private::profiler::set_turn,
-    })?;
-    mod_render::render::install();
-    horizon_antidupe::install();
-    horizon_chat_filter::install();
-    Ok(())
-}
-
-/// The menus' look (horizon_game's look.rs), given before the first window opens.
-#[cfg(target_os = "android")]
-fn give_android_menu_look() {
-    use horizon_client::menu_style::{
-        Fonts, MenuStyle, Motion, OverlayColours, SettingsColours, Sizes, Surfaces,
-    };
-    use horizon_theme as theme;
-    if std::env::var("HORIZON_MENU_STYLE").is_ok_and(|v| v.eq_ignore_ascii_case("vanilla")) {
-        return;
-    }
-    let (blocks, dark) = (theme::BLOCKS_DARK, theme::DARK);
-    horizon_client::menu_style::install(MenuStyle {
-        settings: SettingsColours {
-            page: blocks.page,
-            ink: blocks.ink,
-            ink_soft: blocks.ink_soft,
-            muted: blocks.muted,
-            outline: blocks.outline,
-            accent: blocks.accent,
-            face: blocks.face,
-            face_hover: 0x6a50e6,
-            success: blocks.success,
-            warn: blocks.warn,
-            danger: blocks.danger,
-        },
-        overlay: OverlayColours {
-            page: dark.page,
-            backdrop_muted: theme::BACKDROP_MUTED,
-            ink: dark.ink,
-            ink_soft: dark.ink_soft,
-            rule: dark.rule,
-            accent: dark.accent,
-            on_accent: dark.on_accent,
-            lit: theme::night::NIGHT.accent,
-            lit_edge: theme::night::NIGHT.accent_hi,
-        },
-        sizes: Sizes {
-            caption: theme::CAPTION.px,
-            label: theme::LABEL.px,
-            ui: theme::UI.px,
-            body: theme::BODY.px,
-            title: theme::TITLE.px,
-            display: theme::DISPLAY.px,
-            micro: theme::MICRO.px,
-            radius: theme::RADIUS,
-            radius_plate: theme::RADIUS_PLATE,
-            control_large: theme::CONTROL_LARGE,
-        },
-        fonts: Some(Fonts {
-            regular: theme::fonts::GEIST_REGULAR,
-            medium: theme::fonts::GEIST_MEDIUM,
-            semibold: theme::fonts::GEIST_SEMIBOLD,
-            mono: theme::fonts::GEIST_MONO,
-        }),
-        surfaces: Surfaces::Flat,
-        motion: Motion {
-            ms: theme::MOVE.ms,
-            curve: theme::MOVE.curve,
-        },
-    });
-}
-
 #[cfg(target_os = "android")]
 pub fn run_android() -> crate::Result<()> {
+    run_android_with(
+        horizon_mod_package::runtime::Runtime::default(),
+        |_, _| (horizon_mod_package::selection::StartupPackages::read(&[]), ()),
+        CodeRuntime {
+            initialize: |_| {},
+            refusal: |_| None,
+            startup_refused: |_| false,
+        },
+    )
+}
+
+/// The Android game with its code loaded by `load`, as `start` loads the desktop game's
+/// (`horizon_mod_host::main_android`): the built-in mods and the installed wasm ones.
+#[cfg(target_os = "android")]
+pub fn run_android_with<G>(
+    native: horizon_mod_package::runtime::Runtime,
+    load: impl FnOnce(
+        &horizon_mod_package::runtime::Runtime,
+        &LaunchArguments,
+    ) -> (horizon_mod_package::selection::StartupPackages, G),
+    code: CodeRuntime,
+) -> crate::Result<()> {
     let started = std::time::Instant::now();
-    install_android_platform()?;
-    let _ = CODE_RUNTIME.set(CodeRuntime {
-        initialize: |_| {},
-        refusal: |_| None,
-        startup_refused: |_| false,
-    });
+    let _ = CODE_RUNTIME.set(code);
     horizon_threads::configure_allocator();
     horizon_client::pad_glyph::install();
     game::split::register();
@@ -727,8 +617,6 @@ pub fn run_android() -> crate::Result<()> {
     if let Ok(home) = std::env::var("HORIZON_HOME") {
         logging::set_game_home(std::path::PathBuf::from(home));
     }
-    // The machine's power state, as entry::start does for a desktop client.
-    horizon_system::power::start();
     game::startup_progress::install(false);
     let _ = horizon_world::native_load_hooks::install(
         horizon_world::native_load_hooks::NativeLoadHooks {
@@ -779,11 +667,11 @@ pub fn run_android() -> crate::Result<()> {
     horizon_items::items::install_declared_fluids(mod_api::__private::declared_fluid_ids);
     install_client_hooks();
     raise_open_file_limit();
-    let native = horizon_mod_package::runtime::Runtime::default();
-    let packages = horizon_mod_package::selection::StartupPackages::read(&[]);
     let command = std::process::Command::new("horizon");
     let launch = LaunchArguments::for_command(&command)?;
     runtime_environment::capture(&launch);
+    // Mods register before the options are read, as `start` has them.
+    let (packages, _loaded_code) = load(&native, &launch);
     let Some(options) = game::Options::validate(launch)? else {
         return Ok(());
     };

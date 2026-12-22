@@ -666,17 +666,17 @@ impl Renderer {
             .add(meshes, removed, cutout);
     }
 
-    /// Far tile meshes waiting to go up to the GPU (the Android perf log shows them).
-    pub fn lods_pending(&self) -> usize {
-        self.lod_pending.as_ref().map_or(0, |p| p.meshes.len())
-    }
-
     /// Whether queued tile meshes (and the removals joining them) are still
     /// waiting for `upload_lods`, or removed/replaced tiles or retiring
     /// sections are still fading out before they are dropped: a settled
     /// memory release should wait for them too.
     pub fn lod_batch_pending(&self) -> bool {
         self.lod_pending.is_some() || self.lod_tracker.has_fading() || !self.lod_leaving.is_empty()
+    }
+
+    /// Far tile meshes waiting to go up to the GPU (the Android perf log shows them).
+    pub fn lods_pending(&self) -> usize {
+        self.lod_pending.as_ref().map_or(0, |p| p.meshes.len())
     }
 
     /// Uploads queued tile meshes for about `budget` (at least one), then,

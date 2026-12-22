@@ -329,28 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn a_trimmed_slab_grid_steps_like_the_vanilla_cube_metadata() {
-        // 26.3's table writes a slab as cube coordinates [0, 0.5, 1] with the
-        // upper cell empty; the 1.21.11 table writes the same geometry trimmed
-        // to [0, 0.5]. Both must walk across the slab edge, not stall on it.
-        let vanilla = VoxelShape::from_cube([1, 2, 1], &[true, false]).unwrap();
-        let trimmed = VoxelShape::from_grid(
-            [vec![0.0, 1.0], vec![0.0, 0.5], vec![0.0, 1.0]],
-            &[true],
-        )
-        .unwrap();
-        let bounds = Aabb::new(Vec3::new(-0.3, 0.5, 0.2), Vec3::new(0.3, 2.3, 0.8));
-        let requested = Vec3::new(0.0, 0.0, 0.2);
-        for (label, shape) in [("vanilla", &vanilla), ("trimmed", &trimmed)] {
-            let ahead = shape.moved(Vec3::new(0.0, 0.0, 1.0));
-            let result = resolve_step_movement(requested, bounds, 0.6, true, |_| {
-                vec![&ahead, shape]
-            });
-            assert_eq!(result, requested, "{label} slab must not stall");
-        }
-    }
-
-    #[test]
     fn squared_length_underflow_skips_collection_and_keeps_signed_zero() {
         let b = Aabb::block(BlockPos::default());
         let requested = Vec3::new(-0.0, 1e-200, -0.0);

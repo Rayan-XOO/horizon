@@ -383,18 +383,9 @@ impl<T: 'static> EventLoop<T> {
                 let window_id = window::WindowId(WindowId);
                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
 
-                // `AMOTION_EVENT_FLAG_CANCELED` (Android 13): an up that the system cancelled
-                // (a palm, an accidental touch) is no release of a real tap.
-                const FLAG_CANCELED: u32 = 0x20;
-                let action = motion_event.action();
-                let cancelled_up = matches!(action, MotionAction::Up | MotionAction::PointerUp)
-                    && motion_event.flags().0 & FLAG_CANCELED != 0;
-                let phase = match action {
+                let phase = match motion_event.action() {
                     MotionAction::Down | MotionAction::PointerDown => {
                         Some(event::TouchPhase::Started)
-                    },
-                    MotionAction::Up | MotionAction::PointerUp if cancelled_up => {
-                        Some(event::TouchPhase::Cancelled)
                     },
                     MotionAction::Up | MotionAction::PointerUp => Some(event::TouchPhase::Ended),
                     MotionAction::Move => Some(event::TouchPhase::Moved),
@@ -404,22 +395,16 @@ impl<T: 'static> EventLoop<T> {
                     },
                 };
                 if let Some(phase) = phase {
-                    // Down and up concern the one pointer at the action index (by its id, never
-                    // its index); a move or a whole-gesture cancel concerns every pointer.
-                    let single = matches!(
-                        action,
-                        MotionAction::Down
-                            | MotionAction::PointerDown
-                            | MotionAction::Up
-                            | MotionAction::PointerUp
-                    );
                     let pointers: Box<dyn Iterator<Item = android_activity::input::Pointer<'_>>> =
-                        if single {
-                            Box::new(std::iter::once(
-                                motion_event.pointer_at_index(motion_event.pointer_index()),
-                            ))
-                        } else {
-                            Box::new(motion_event.pointers())
+                        match phase {
+                            event::TouchPhase::Started | event::TouchPhase::Ended => {
+                                Box::new(std::iter::once(
+                                    motion_event.pointer_at_index(motion_event.pointer_index()),
+                                ))
+                            },
+                            event::TouchPhase::Moved | event::TouchPhase::Cancelled => {
+                                Box::new(motion_event.pointers())
+                            },
                         };
 
                     for pointer in pointers {

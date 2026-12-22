@@ -526,8 +526,19 @@ pub fn host_via(import: impl FnOnce(*const u8, u32, *mut u8, u32) -> u32, args: 
     exchange(args, |input, out| transport::call_via(import, input, out))
 }
 
+/// Stops at the argument that could not be written. Sent anyway, the call would reach the game
+/// cut off, and the game could only say that its data ends early.
+#[cold]
+#[inline(never)]
+fn unwritten(error: crate::wire::WireError) -> ! {
+    panic!("a call to the game could not be written: {error}")
+}
+
 #[inline(always)]
 fn exchange(args: Writer, call: impl FnOnce(&[u8], &mut Vec<u8>)) -> Reply {
+    if let Some(error) = args.error() {
+        unwritten(error);
+    }
     let mut out = RUNTIME
         .with(|rt| rt.borrow_mut().spare.pop())
         .unwrap_or_default();

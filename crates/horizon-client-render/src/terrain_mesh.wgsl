@@ -217,9 +217,9 @@ fn ms_terrain(
 
         if q_base >= PACKED_BASE && q_base < FAR_BASE {
             let slot = (q_base - PACKED_BASE) >> 2u;
-            let a = arena_page[slot * 3u];
-            let b = arena_page[slot * 3u + 1u];
-            let c = arena_page[slot * 3u + 2u];
+            let a = arena_page.w[slot * 3u];
+            let b = arena_page.w[slot * 3u + 1u];
+            let c = arena_page.w[slot * 3u + 2u];
             if (c.y & 0x80000000u) == 0u {
                 clips = emit_packed_terrain_quad(
                     vec3<u32>(a.x, a.y, b.x),

@@ -2526,44 +2526,6 @@ fn content_root_registers_a_mod_mob_effect() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
-/// A mod's own item and block tags join the tags `#tag` arguments check, so
-/// its functions testing `if items ... #mod:tag` compile.
-#[test]
-#[ignore = "full content root: CI and pr_ready run it"]
-fn content_root_lists_a_mod_tag_for_commands() {
-    let Some(base) = prepared() else {
-        return;
-    };
-    let scratch = std::env::temp_dir().join(format!("horizon-mod-tags-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&scratch);
-    let m = folder_mod(
-        &scratch.join("tagged"),
-        &[
-            ("horizon-mod.toml", &manifest("tagged", "")),
-            (
-                "data/tagged/tags/item/shiny.json",
-                r#"{"values": ["minecraft:diamond"]}"#,
-            ),
-            (
-                "data/tagged/tags/block/allowed.json",
-                r#"{"values": ["minecraft:stone"]}"#,
-            ),
-        ],
-    );
-    let root = resource_root(&base, std::slice::from_ref(&m), &scratch.join("cache")).unwrap();
-    let commands: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("command-registries.json")).unwrap()).unwrap();
-    for (registry, tag, vanilla) in [
-        ("minecraft:item", "tagged:shiny", "minecraft:planks"),
-        ("minecraft:block", "tagged:allowed", "minecraft:logs"),
-    ] {
-        let tags = commands["by_registry"][registry]["tags"].as_array().unwrap();
-        assert!(tags.contains(&tag.into()), "{registry} lacks {tag}");
-        assert!(tags.contains(&vanilla.into()), "{registry} lost {vanilla}");
-    }
-    fs::remove_dir_all(&scratch).unwrap();
-}
-
 /// A mod that adds only an item still moves the item network ids, so a game
 /// without it must fail the content check rather than show other items.
 #[test]

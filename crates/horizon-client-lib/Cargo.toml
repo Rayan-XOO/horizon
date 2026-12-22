@@ -202,10 +202,6 @@ name = "mod_port_probe"
 path = "../horizon-client/examples/mod_port_probe.rs"
 
 [[example]]
-name = "model_audit"
-path = "../horizon-client/examples/model_audit.rs"
-
-[[example]]
 name = "model_library_bench"
 path = "../horizon-client/examples/model_library_bench.rs"
 

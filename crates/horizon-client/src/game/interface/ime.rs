@@ -51,7 +51,12 @@ impl Game<'_> {
         if want != self.ime_allowed
             && let Some(window) = &self.window
         {
+            // Android's own keyboard call shows it for the window, which takes no text: what is
+            // typed is lost. `touch_ime` shows it for the text sink instead.
+            #[cfg(not(target_os = "android"))]
             window.set_ime_allowed(want);
+            #[cfg(target_os = "android")]
+            let _ = window;
             self.ime_allowed = want;
             // The field lost the focus (or a new one took it): the composition
             // and the candidate window's place belong to the old one.

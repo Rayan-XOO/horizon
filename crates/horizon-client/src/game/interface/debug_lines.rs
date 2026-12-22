@@ -109,6 +109,11 @@ impl Game<'_> {
                 "memory" => {
                     if let Some(lines) = self.memory_meter.borrow_mut().lines() {
                         d.group("memory", lines);
+                        // The renderer's own holds, so a soak watching the frame rate sees
+                        // whether the terrain the GPU keeps is growing (BRIEF FG0).
+                        if let Some(line) = self.debug_renderer_memory_line() {
+                            d.group("renderer_memory", [line]);
+                        }
                     }
                 }
                 "particle_render_stats" => d.line(format!("P: {}", self.particles.len())),
@@ -290,6 +295,29 @@ impl Game<'_> {
         {
             d.line(format!("Biome: {}", biome.name));
         }
+    }
+
+    /// The renderer's own holds for the F3 memory group: resident sections and far tiles, the
+    /// bytes their vertex arenas take, and the GPU's allocated total where the backend reports
+    /// it. A soak watching the frame rate reads whether the terrain the GPU keeps grows
+    /// (BRIEF FG0: FPS dropping over time, GPU-bound on geometry).
+    fn debug_renderer_memory_line(&self) -> Option<String> {
+        let r = self.renderer.as_ref()?;
+        let [arenas, vertices] = r.section_vertex_bytes();
+        let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+        let gpu = r
+            .gpu_memory_by_label()
+            .map_or(String::new(), |m| {
+                format!(" GPU: {:.0}/{:.0}MiB", mib(m.allocated), mib(m.reserved))
+            });
+        Some(format!(
+            "R: {}sec {}lod A: {:.0}MiB V: {:.0}MiB{}",
+            r.resident_sections(),
+            r.lod_quads(),
+            mib(arenas),
+            mib(vertices),
+            gpu
+        ))
     }
 
     /// `LevelExtractor.sectionStatistics`: the sections drawn of the view

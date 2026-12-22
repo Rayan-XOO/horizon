@@ -1992,6 +1992,8 @@ impl Game<'_> {
         self.tick_totem();
         self.update_totem_ready();
         span("tick_command_extras", || self.tick_command_extras());
+        // Prebuilt Android mods (`.hnmod`) and SDK mods tick with the world.
+        span("mods_tick", || self.prebuilt_tick());
         self.regions
             .prof
             .add(super::region_profile::Step::Prelude, began);

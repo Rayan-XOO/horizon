@@ -7,7 +7,9 @@ mod native_libraries;
 pub use native_libraries::{GAME_BUILD_ID, RUSTC_VERSION, main};
 
 mod loading;
-pub use loading::{BuiltinMod, main_with, register_builtin};
+pub use loading::{BuiltinMod, main_with, register_builtin};
+#[cfg(target_os = "android")]
+pub use loading::main_android;
 mod mods_button;
 
 /// Establish main-thread stack capacity before compiler-child handling.

@@ -1688,33 +1688,14 @@ impl Game<'_> {
             screen.release();
         }
     }
-    /// The focused chat's input bar plus the history panel. A tap inside
-    /// this area must not close the screen; a tap on empty space around it
-    /// does, on a phone.
-    fn chat_panel_contains(&self, cursor: (f32, f32), height: f32) -> bool {
-        const PAD: f64 = 8.0;
-        let (x, y) = (f64::from(cursor.0), f64::from(cursor.1));
-        let height = f64::from(height);
-        // ChatScreen.init: the input is at (4, height-12), size (width-4, 12)
-        // and spans almost the full width.
-        if y >= height - 12.0 - PAD && y < height + PAD {
-            return true;
-        }
-        let opts = self.ui.chat.options;
-        let scale = opts.scale.max(0.001);
-        let hist_w = f64::from(opts.width_px()) * scale + PAD;
-        let hist_h = f64::from(opts.height_px(true)) * scale;
-        let bottom = height - 40.0;
-        x >= -PAD && x < hist_w && y >= bottom - hist_h - PAD && y < bottom + PAD
-    }
     pub(super) fn chat_click(&mut self) {
         let cursor = self.cursor.input();
         let height = self.renderer.as_ref().map_or(720.0, |r| {
-            HudBatch::new(
+            let batch = HudBatch::new(
                 [r.config.width, r.config.height],
                 self.settings.gui_scale_inputs(),
-            )
-            .height
+            );
+            batch.height - Self::chat_lift(batch.scale, batch.height)
         });
         let m = Measure(&self.gui.atlas.font);
         let c = Commands {
@@ -1779,9 +1760,6 @@ impl Game<'_> {
             return;
         }
         let Some(style) = style else {
-            if self.android_touch_ui() && !self.chat_panel_contains(cursor, height) {
-                self.close_chat(ChatExit::Intentional);
-            }
             return;
         };
         // ChatScreen.handleComponentClicked: with Shift held only an
@@ -2000,8 +1978,6 @@ impl Game<'_> {
         // The fractional tick makes the smooth chat extra's slide move every
         // frame; vanilla's fade reads it too.
         let now = self.visual_ticks() as f32 + self.clock.fraction() as f32;
-        let lift = if focused { Self::chat_lift(batch) } else { 0.0 };
-        batch.height -= lift;
         // NeoForge's `CustomizeGuiOverlayEvent.Chat`: a mod may move the chat's bottom-left
         // corner, and the chat is drawn shifted by as much (`Gui.renderChat`'s translate).
         let (width, height) = (batch.width as i32, batch.height as i32);
@@ -2012,18 +1988,18 @@ impl Game<'_> {
         self.ui
             .chat
             .draw_at(batch, &self.gui.atlas, now, focused, offset);
-        batch.height += lift;
     }
     /// GUI pixels the chat moves up so the soft keyboard leaves it in view.
-    pub(in crate::game) fn chat_lift(batch: &HudBatch) -> f32 {
+    /// The open chat screen is built, drawn and clicked at the height that is left.
+    pub(in crate::game) fn chat_lift(scale: f32, height: f32) -> f32 {
         #[cfg(target_os = "android")]
         {
             let px = crate::game::android_ime::ime_inset();
-            if px > 0.0 && batch.scale > 0.0 {
-                return (px / batch.scale).min(batch.height * 0.6).floor();
+            if px > 0.0 && scale > 0.0 {
+                return (px / scale).min(height * 0.6).floor();
             }
         }
-        let _ = batch;
+        let _ = (scale, height);
         0.0
     }
     /// `HoverEvent.EntityTooltipInfo.getTooltipLines`: the name when the
@@ -2099,7 +2075,7 @@ impl Game<'_> {
         Some([x as f32, y as f32, w as f32, h as f32])
     }
     pub(super) fn draw_chat_screen(&mut self, batch: &mut HudBatch) {
-        let lift = Self::chat_lift(batch);
+        let lift = Self::chat_lift(batch.scale, batch.height);
         batch.height -= lift;
         self.draw_chat_screen_at(batch);
         batch.height += lift;

@@ -311,39 +311,34 @@ impl Banners {
     }
     /// `LoomMenu.isDyeItem`: the dye colour of a loom dye.
     pub fn loom_dye(&self, items: &Items, stack: &ItemStack) -> Option<Arc<str>> {
-        if let Some(tag) = items.item_tags.get("minecraft:loom_dyes") {
-            // 26.3 keys the dye slot on the `#minecraft:loom_dyes` tag and reads
-            // the `minecraft:dye` component (`LoomMenu.isDyeItem`).
-            if !tag.contains(&*stack.item) {
-                return None;
-            }
-            let data = stack.data();
-            if data.is_some_and(|d| d.other("!minecraft:dye").is_some()) {
-                return None;
-            }
-            if let Some(Tag::String(color)) = data.and_then(|d| d.other("minecraft:dye")) {
-                return Some(Arc::from(
-                    color.to_string_lossy().trim_start_matches("minecraft:"),
-                ));
-            }
-            return self.dyes.get(&stack.item).cloned();
+        if !items
+            .item_tags
+            .get("minecraft:loom_dyes")
+            .is_some_and(|t| t.contains(&*stack.item))
+        {
+            return None;
         }
-        // 1.21.11 has neither the tag nor the `dye` component: `LoomMenu.isDyeItem`
-        // is `getItem() instanceof DyeItem`, so any `minecraft:<color>_dye` dyes.
-        dye_color(&stack.item).map(Arc::from)
+        let data = stack.data();
+        if data.is_some_and(|d| d.other("!minecraft:dye").is_some()) {
+            return None;
+        }
+        if let Some(Tag::String(color)) = data.and_then(|d| d.other("minecraft:dye")) {
+            return Some(Arc::from(
+                color.to_string_lossy().trim_start_matches("minecraft:"),
+            ));
+        }
+        self.dyes.get(&stack.item).cloned()
     }
     /// `LoomMenu.isPatternItem`: the item tag and a present
     /// `provides_banner_patterns` component (the stack's, else the item's).
     pub fn is_pattern_item(&self, items: &Items, stack: &ItemStack) -> bool {
-        if let Some(tag) = items.item_tags.get("minecraft:loom_patterns") {
-            // 26.3: the `#minecraft:loom_patterns` tag, then a present component.
-            if !tag.contains(&*stack.item) {
-                return false;
-            }
+        if !items
+            .item_tags
+            .get("minecraft:loom_patterns")
+            .is_some_and(|t| t.contains(&*stack.item))
+        {
+            return false;
         }
-        // 1.21.11 keeps no `loom_patterns` tag: its pattern slot is
-        // `item.isHolder(item -> item.has(PROVIDES_BANNER_PATTERNS))`, decided
-        // by the component check below.
         let data = stack.data();
         if data.is_some_and(|d| d.other("!minecraft:provides_banner_patterns").is_some()) {
             return false;
@@ -409,12 +404,6 @@ impl Banners {
 /// `BannerItem`: a banner's dye colour from its item id.
 pub fn banner_color(item: &str) -> Option<&'static str> {
     let name = item.strip_prefix("minecraft:")?.strip_suffix("_banner")?;
-    DYES.iter().map(|d| d.0).find(|d| *d == name)
-}
-/// `DyeItem` by item id: the `DyeColor` of a `minecraft:<color>_dye` item, the
-/// 1.21.11 loom's `isDyeItem` (`getItem() instanceof DyeItem`) without a tag.
-pub fn dye_color(item: &str) -> Option<&'static str> {
-    let name = item.strip_prefix("minecraft:")?.strip_suffix("_dye")?;
     DYES.iter().map(|d| d.0).find(|d| *d == name)
 }
 /// `DyeColor.getTextureDiffuseColor` (RGB) by dye name, as the resource
@@ -598,32 +587,6 @@ mod tests {
         banner.data_mut().ominous_banner = false;
         assert_eq!(tooltip_layers(&banner), layers(&banner));
         assert!(!tooltip_layers(&banner).is_empty());
-    }
-
-    /// 1.21.11 keeps neither the `loom_dyes` nor the `loom_patterns` item tag:
-    /// `LoomMenu.isDyeItem` is `instanceof DyeItem` and the pattern slot takes a
-    /// `provides_banner_patterns` component. Without a tag the 26.3 tag gate
-    /// must not drop every dye and pattern, or the loom makes no result.
-    #[test]
-    fn loom_1211_reads_dye_and_pattern_without_their_26_3_tags() {
-        let items = Items::for_tests(HashMap::new());
-        let mut b = Banners {
-            no_item_required: vec![Arc::from("minecraft:stripe_top")],
-            ..Default::default()
-        };
-        b.provided.insert(
-            Arc::from("minecraft:flower_banner_pattern"),
-            vec![Arc::from("minecraft:flower")],
-        );
-        // Any `minecraft:<color>_dye` dyes, its colour from the item id.
-        let dye = ItemStack::new("minecraft:red_dye", 1);
-        assert_eq!(b.loom_dye(&items, &dye).as_deref(), Some("red"));
-        assert!(b.loom_dye(&items, &ItemStack::new("minecraft:red_stone", 1)).is_none());
-        // A pattern item is judged by its `provides_banner_patterns` entry.
-        let pattern = ItemStack::new("minecraft:flower_banner_pattern", 1);
-        assert!(b.is_pattern_item(&items, &pattern));
-        assert!(!b.is_pattern_item(&items, &ItemStack::new("minecraft:stick", 1)));
-        assert_eq!(&*b.selectable(Some(&pattern))[0], "minecraft:flower");
     }
 
     #[test]

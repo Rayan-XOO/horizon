@@ -26,12 +26,18 @@ impl Runtime {
 
     /// Add a built-in mod compiled directly into the game executable (no adjacent folder on disk).
     pub fn push_builtin(&mut self, built: BuiltMod, manifest: Manifest) {
+        self.push_builtin_at(built, manifest, PathBuf::new());
+    }
+
+    /// A built-in mod whose content (assets/, data/) is the folder `path`: on Android, where
+    /// the code is in the app and the content is installed in the game folder.
+    pub fn push_builtin_at(&mut self, built: BuiltMod, manifest: Manifest, path: PathBuf) {
         if self.built.iter().any(|existing| existing.id == built.id) {
             return;
         }
         self.built.push(built);
         self.packages.push(AdjacentManifest {
-            path: PathBuf::new(),
+            path,
             manifest,
             has_icon: false,
         });

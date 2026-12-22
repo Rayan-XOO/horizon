@@ -722,9 +722,8 @@ impl BrewingStand {
         out.brewed = true;
     }
 }
-/// `ItemStack.get(BREWING_FUEL)` on 26.3, else `ItemTags.BREWING_FUEL` on 1.21.11.
-/// A stack patch wins; an item component is next. A tagged item with neither
-/// (blaze powder in 1.21.11) is 20 uses at speed 1, as `serverTick` hardcodes.
+/// `ItemStack.get(BREWING_FUEL)`: the stack's providers (uses, speed_multiplier),
+/// respecting component patches before falling back to the item's defaults.
 pub fn brewing_fuel(items: &Items, stack: &ItemStack) -> Option<(Value, Value)> {
     if let Some(data) = stack.data() {
         if data.other("!minecraft:brewing_fuel").is_some() {
@@ -744,12 +743,7 @@ pub fn brewing_fuel(items: &Items, stack: &ItemStack) -> Option<(Value, Value)> 
             return Some((uses, speed));
         }
     }
-    if let Some(own) = items.get(&stack.item).and_then(|i| i.brewing_fuel.clone()) {
-        return Some(own);
-    }
-    items
-        .item_in_tag("minecraft:brewing_fuel", &stack.item)
-        .then(|| (serde_json::json!(20), serde_json::json!(1.0)))
+    items.get(&stack.item).and_then(|i| i.brewing_fuel.clone())
 }
 
 #[cfg(test)]
@@ -1120,55 +1114,6 @@ mod tests {
             assert_eq!(stand.fuel, 6);
             assert_eq!(stand.items[4].as_ref().unwrap().count, 1);
         }
-    }
-
-    /// 1.21.11 `BrewingStandBlockEntity.serverTick`: blaze powder has no
-    /// `brewing_fuel` component. Membership of `minecraft:brewing_fuel` is 20
-    /// uses and a 400-tick brew. A removal patch still refuses the stack.
-    #[test]
-    fn a_tagged_blaze_powder_fuels_without_a_component() {
-        let mut tags = std::collections::HashMap::new();
-        tags.insert(
-            "minecraft:brewing_fuel".to_owned(),
-            ["minecraft:blaze_powder".to_owned()].into_iter().collect(),
-        );
-        let items = Items::for_tests(tags);
-        let brewing = Brewing {
-            reagents: ["minecraft:nether_wart".to_owned()].into_iter().collect(),
-            inputs: HashSet::new(),
-            recipes: vec![BrewingRecipe {
-                id: "awkward".into(),
-                input: PotionIngredient {
-                    items: ["minecraft:potion".to_owned()].into_iter().collect(),
-                    potions: Some(["minecraft:water".to_owned()].into_iter().collect()),
-                },
-                reagent: PotionIngredient {
-                    items: ["minecraft:nether_wart".to_owned()].into_iter().collect(),
-                    potions: None,
-                },
-                output: ItemStack::new("minecraft:potion", 1).with_potion("minecraft:awkward"),
-            }],
-        };
-        let powder = ItemStack::new("minecraft:blaze_powder", 2);
-        assert!(brewing_fuel(&items, &powder).is_some());
-        assert!(brewing_fuel(&items, &ItemStack::new("minecraft:stone", 1)).is_none());
-        let mut removed = powder.clone();
-        removed.data_mut().set_other(
-            "!minecraft:brewing_fuel",
-            Some(horizon_world::nbt::Tag::Compound(Default::default())),
-        );
-        assert!(brewing_fuel(&items, &removed).is_none());
-        let mut stand = BrewingStand::new();
-        stand.items[0] = Some(ItemStack::new("minecraft:potion", 1).with_potion("minecraft:water"));
-        stand.items[3] = Some(ItemStack::new("minecraft:nether_wart", 1));
-        stand.items[4] = Some(powder);
-        stand.tick(&brewing, &items, &Providers::empty());
-        assert_eq!(
-            (stand.brew_time, stand.fuel, stand.total_fuel),
-            (400, 19, 20)
-        );
-        assert_eq!(stand.items[4].as_ref().unwrap().count, 1);
-        assert!((stand.speed - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

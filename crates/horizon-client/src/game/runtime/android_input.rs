@@ -8,6 +8,7 @@
 //! (`Game::android_input_frame`). Keyboard keys stay with winit, which already
 //! maps them to the physical keys the game handles; they are only noted so the
 //! touch controls can hide.
+#![cfg(target_os = "android")]
 use horizon_client::gamepad::{Button, PadState};
 use std::sync::Mutex;
 use winit::platform::android::activity::input::{Axis, InputEvent, KeyAction, Keycode, MotionAction};

@@ -72,7 +72,7 @@ fn made_for_this_version(resources: &Path) -> bool {
         return false;
     };
     manifest["data_version"].as_i64()
-        == Some(i64::from(horizon_world::DATA_VERSION))
+        == Some(i64::from(horizon_core::version::DATA_VERSION))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -454,7 +454,7 @@ fn run(home: &Path, derived: &str) -> Result<(), String> {
             .map_or_else(|| "none".to_string(), |v| v.to_string());
         return Err(format!(
             "Wrong derived pack: it is for another game version (data version {found}, this build needs {})",
-            horizon_world::DATA_VERSION
+            horizon_core::version::DATA_VERSION
         ));
     }
     fs::remove_file(resources.join(INCOMPLETE)).map_err(|e| e.to_string())?;
@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn resources_for_another_version_are_prepared_again() {
-        let ours = horizon_world::DATA_VERSION;
+        let ours = i64::from(horizon_core::version::DATA_VERSION);
         let current = prepared(ours);
         assert!(ready(&current));
         let old = prepared(ours - 1);

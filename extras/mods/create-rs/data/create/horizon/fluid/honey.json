@@ -1,0 +1,10 @@
+{
+  "sprite": "create:fluid/honey_still",
+  "world": {
+    "tick_delay": 25,
+    "drop_off": 2,
+    "slope_find_distance": 3,
+    "source_conversion": false,
+    "bucket": true
+  }
+}

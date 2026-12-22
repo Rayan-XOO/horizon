@@ -4377,7 +4377,8 @@ impl Game<'_> {
         }
         let mut ran = false;
         self.native_command(command, &mut ran);
-        ran
+        // Prebuilt Android mods (`.hnmod` libraries) and SDK mods answer it too.
+        ran || self.prebuilt_command(command) || self.sdk_command(command)
     }
 
     fn client_command_withheld(&mut self, command: &str) -> bool {

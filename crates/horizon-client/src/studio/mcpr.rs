@@ -1511,15 +1511,6 @@ fn modified_ms(path: &Path) -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// A filesystem without file locks: Android's shared storage (FUSE, /storage/emulated/0)
-/// answers ENOSYS, some network filesystems EOPNOTSUPP or ENOLCK. Nothing to lock there, so
-/// the work goes on unlocked rather than failing.
-fn locks_unsupported(e: &std::io::Error) -> bool {
-    e.kind() == std::io::ErrorKind::Unsupported
-        || (cfg!(any(target_os = "linux", target_os = "android"))
-            && matches!(e.raw_os_error(), Some(37 | 38 | 95)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2191,4 +2182,13 @@ mod tests {
         assert_eq!(sidecar.duration, 2 * FLUSH_INTERVAL_MS);
         assert_eq!(sidecar.generator, "Horizon Studio");
     }
+}
+
+/// A filesystem without file locks: Android's shared storage (FUSE, /storage/emulated/0)
+/// answers ENOSYS, some network filesystems EOPNOTSUPP or ENOLCK. Nothing to lock there, so
+/// the work goes on unlocked rather than failing.
+fn locks_unsupported(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::Unsupported
+        || (cfg!(any(target_os = "linux", target_os = "android"))
+            && matches!(e.raw_os_error(), Some(37 | 38 | 95)))
 }

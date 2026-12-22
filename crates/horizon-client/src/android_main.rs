@@ -27,6 +27,11 @@ fn shared_home(internal: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
+/// The game with the installed mods (wasm packages in horizon-mods/), loaded as on a desktop.
+fn run_game() -> horizon_client::Result<()> {
+    horizon_mod_host::main_android(Vec::new())
+}
+
 /// Called by android-activity on its own thread once the activity starts.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
@@ -126,15 +131,22 @@ fn android_main(app: AndroidApp) {
             clear_launch_marks(&app);
         }
         android_crash::crash_test(&home)?;
-        horizon_client::entry::run_android()
+        run_game()
     })) {
         Ok(Err(error)) => {
             log::error!("Horizon: {error}");
             crash::report_error(&home, "client", &*error);
+            not_a_graphics_failure(&app, &error.to_string());
         }
         Ok(Ok(())) => clear_launch_marks(&app),
-        Err(_) => {
+        Err(payload) => {
             log::error!("Horizon: the game thread panicked");
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            not_a_graphics_failure(&app, &message);
             android_crash::after_panic();
         }
     }
@@ -193,6 +205,24 @@ fn clear_launch_marks(app: &AndroidApp) {
     }
 }
 
+/// A launch that failed for a reason other than the graphics (a mod's files, a world, the
+/// network) is no reason for safe start, which only changes the graphics: it is not counted.
+/// Native crashes (the driver's own) and failures that name the renderer still count.
+fn not_a_graphics_failure(app: &AndroidApp, message: &str) {
+    let message = message.to_ascii_lowercase();
+    let graphics = message.is_empty()
+        || [
+            "wgpu", "vulkan", "opengl", "egl", "gpu", "surface", "adapter", "device lost", "shader",
+            "pipeline", "renderer", "swapchain", "out of memory",
+        ]
+        .iter()
+        .any(|word| message.contains(word));
+    if !graphics {
+        log::info!("Horizon: this failure was not the graphics; it does not count toward safe start");
+        clear_launch_marks(app);
+    }
+}
+
 /// Safe start: a launch that died within its first 25 seconds (with the system driver)
 /// leaves `launch.pending`; after two such launches in a row the next ones start on
 /// OpenGL ES with GPU occlusion culling off. Some drivers (Adreno 740 on certain firmware,
@@ -210,16 +240,13 @@ fn apply_safe_mode(internal: &std::path::Path, home: &std::path::Path) {
         .unwrap_or(0);
     let chosen = chosen_api(home);
     let version = crash::version();
-    let build = option_env!("HORIZON_BUILD_REV").unwrap_or("");
     if let Ok(note) = std::fs::read_to_string(&forced)
-        && (note.lines().find_map(|l| l.strip_prefix("version:")) != Some(version.as_str())
-            || (!build.is_empty()
-                && note.lines().find_map(|l| l.strip_prefix("build:")) != Some(build)))
+        && note.lines().find_map(|l| l.strip_prefix("version:")) != Some(version.as_str())
         && chosen != GraphicsApi::OpenGl
     {
-        // Safe start from another release or build: this one may have fixed what failed.
-        // Tried once; a single failure brings safe start back.
-        log::info!("Horizon: safe start was from another build; trying {} again", chosen.label());
+        // Safe start from another release: this one may have fixed what failed. Tried once; a
+        // single failure brings safe start back.
+        log::info!("Horizon: safe start was from another version; trying {} again", chosen.label());
         let _ = std::fs::remove_file(&forced);
         failures = 1;
     }
@@ -247,10 +274,9 @@ fn apply_safe_mode(internal: &std::path::Path, home: &std::path::Path) {
         let _ = std::fs::write(
             &forced,
             format!(
-                "Vulkan failed to start twice; delete this file to try it again\napi:{}\nversion:{}\nbuild:{}\n",
+                "Vulkan failed to start twice; delete this file to try it again\napi:{}\nversion:{}\n",
                 chosen.name(),
-                version,
-                build
+                version
             ),
         );
     }

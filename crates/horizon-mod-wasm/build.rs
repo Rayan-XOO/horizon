@@ -7,6 +7,12 @@ mod fixture_build;
 
 fn main() {
     println!("cargo:rerun-if-changed=../../packaging/executable_link.rs");
+    // The Android game carries the wasm std member in itself (`android_std`): its path at build time.
+    println!("cargo:rustc-check-cfg=cfg(horizon_wasm_std)");
+    println!("cargo:rerun-if-env-changed=HORIZON_WASM_STD");
+    if std::env::var_os("HORIZON_WASM_STD").is_some_and(|p| std::path::Path::new(&p).is_file()) {
+        println!("cargo:rustc-cfg=horizon_wasm_std");
+    }
     println!("cargo:rerun-if-changed=../horizon-guest-stack/src/guest_stack_constants.rs");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

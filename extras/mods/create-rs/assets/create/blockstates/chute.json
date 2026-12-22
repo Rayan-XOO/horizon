@@ -1,0 +1,76 @@
+{
+  "variants": {
+    "facing=down,shape=encased": {
+      "model": "create:block/chute/block_intersection"
+    },
+    "facing=down,shape=intersection": {
+      "model": "create:block/chute/block_intersection"
+    },
+    "facing=down,shape=normal": {
+      "model": "create:block/chute/block"
+    },
+    "facing=down,shape=window": {
+      "model": "create:block/chute/block_windowed"
+    },
+    "facing=east,shape=encased": {
+      "model": "create:block/chute/block_diagonal_encased",
+      "y": 270
+    },
+    "facing=east,shape=intersection": {
+      "model": "create:block/chute/block_diagonal_intersection",
+      "y": 270
+    },
+    "facing=east,shape=normal": {
+      "model": "create:block/chute/block_diagonal",
+      "y": 270
+    },
+    "facing=east,shape=window": {
+      "model": "create:block/chute/block_diagonal",
+      "y": 270
+    },
+    "facing=north,shape=encased": {
+      "model": "create:block/chute/block_diagonal_encased",
+      "y": 180
+    },
+    "facing=north,shape=intersection": {
+      "model": "create:block/chute/block_diagonal_intersection",
+      "y": 180
+    },
+    "facing=north,shape=normal": {
+      "model": "create:block/chute/block_diagonal",
+      "y": 180
+    },
+    "facing=north,shape=window": {
+      "model": "create:block/chute/block_diagonal",
+      "y": 180
+    },
+    "facing=south,shape=encased": {
+      "model": "create:block/chute/block_diagonal_encased"
+    },
+    "facing=south,shape=intersection": {
+      "model": "create:block/chute/block_diagonal_intersection"
+    },
+    "facing=south,shape=normal": {
+      "model": "create:block/chute/block_diagonal"
+    },
+    "facing=south,shape=window": {
+      "model": "create:block/chute/block_diagonal"
+    },
+    "facing=west,shape=encased": {
+      "model": "create:block/chute/block_diagonal_encased",
+      "y": 90
+    },
+    "facing=west,shape=intersection": {
+      "model": "create:block/chute/block_diagonal_intersection",
+      "y": 90
+    },
+    "facing=west,shape=normal": {
+      "model": "create:block/chute/block_diagonal",
+      "y": 90
+    },
+    "facing=west,shape=window": {
+      "model": "create:block/chute/block_diagonal",
+      "y": 90
+    }
+  }
+}

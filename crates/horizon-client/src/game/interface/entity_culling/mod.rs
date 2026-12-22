@@ -42,7 +42,8 @@ impl Game<'_> {
     /// `settings.horizon.entity_culling` for this frame (`culling_with_views`).
     pub(super) fn entity_culling_mode(&self) -> EntityCullingMode {
         let views = self.view_frustum.is_some_and(|f| f.has_views());
-        culling_with_views(self.settings.horizon.entity_culling, views)
+        let base = self.prebuilt.asked.entity_culling.unwrap_or(self.settings.horizon.entity_culling);
+        culling_with_views(base, views)
     }
 
     pub(super) fn prepare_entity_culling(&mut self, camera: glam::DVec3) {

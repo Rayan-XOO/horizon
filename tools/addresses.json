@@ -6,6 +6,7 @@
   "vanilla": {
     "aka.ms": "vanilla's help links (CommonLinks), opened on a click",
     "bugs.mojang.com": "vanilla's bug tracker links (CommonLinks), opened on a click",
+    "authorization.franchise.minecraft-services.net": "Bedrock's authorization service: the keys its multiplayer tokens are signed with (horizon-bedrock)",
     "api.minecraftservices.com": "Minecraft services: profile, keys, certificates",
     "discovery.minecraftservices.com": "MinecraftServicesEnvironment.PROD's discovery document",
     "textures.minecraft.net": "skins and capes",

@@ -2,6 +2,7 @@
 //! the Java side's invisible text view hands typed text and keys to
 //! `nativeText`/`nativeKey`, which queue them for the game thread; the game
 //! asks for the keyboard with `show`.
+#![cfg(target_os = "android")]
 use std::sync::Mutex;
 
 pub(super) enum ImeInput {

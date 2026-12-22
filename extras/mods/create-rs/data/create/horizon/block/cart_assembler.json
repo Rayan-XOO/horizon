@@ -1,0 +1,36 @@
+{
+  "template": "minecraft:rail",
+  "item": true,
+  "properties": {
+    "hardness": 1.5,
+    "explosion_resistance": 6.0,
+    "requires_tool": true,
+    "sounds": "minecraft:andesite",
+    "map_color": 21,
+    "render_shape": "MODEL",
+    "occludes": false
+  },
+  "state_properties": {
+    "powered": {
+      "type": "boolean"
+    },
+    "backwards": {
+      "type": "boolean"
+    },
+    "rail_type": {
+      "type": "enum",
+      "values": [
+        "regular",
+        "powered_rail",
+        "detector_rail",
+        "activator_rail",
+        "controller_rail"
+      ]
+    }
+  },
+  "default_state": {
+    "powered": "false",
+    "backwards": "false",
+    "rail_type": "powered_rail"
+  }
+}

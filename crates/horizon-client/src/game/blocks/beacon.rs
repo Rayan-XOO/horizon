@@ -120,17 +120,6 @@ fn effect_id(name: &str) -> Option<&'static str> {
     let n = name.strip_prefix("minecraft:").unwrap_or(name);
     EFFECTS.iter().map(|(e, _)| *e).find(|e| *e == n)
 }
-/// `BeaconPowerButton.onPress`: pressing a power button assigns only that
-/// side. A level-4 beacon keeps its secondary power (regeneration or the
-/// primary it duplicates) when the primary changes; `applyEffects` adds both
-/// when they differ, so clearing it would drop an effect vanilla applies.
-fn power_pressed(sel: [Option<usize>; 2], e: usize, primary: bool) -> [Option<usize>; 2] {
-    if primary {
-        [Some(e), sel[1]]
-    } else {
-        [sel[0], Some(e)]
-    }
-}
 /// `ARGB.average`.
 fn average(a: u32, b: u32) -> u32 {
     let ch = |c: u32, s: u32| (c >> s) & 255;
@@ -466,7 +455,14 @@ impl Game<'_> {
                 && (primary || levels >= 4)
             {
                 if let Some(s) = self.station.as_mut() {
-                    s.beacon = power_pressed(s.beacon, e, primary);
+                    if primary {
+                        s.beacon[0] = Some(e);
+                        if s.beacon[1] != Some(e) {
+                            s.beacon[1] = None;
+                        }
+                    } else {
+                        s.beacon[1] = Some(e);
+                    }
                 }
                 self.audio
                     .play("minecraft:ui.button.click", None, 0.25, 1.0);
@@ -796,30 +792,6 @@ fn effect_box_hits(p: [i32; 3], range: f64, height: f64, lo: [f64; 3], hi: [f64;
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// `BeaconPowerButton.onPress` assigns one side only; `applyEffects`
-    /// adds a different secondary alongside the primary at level 4, so a
-    /// primary change must not drop regeneration (or the II duplicate).
-    #[test]
-    fn pressing_a_primary_keeps_the_chosen_secondary_power() {
-        let index = |name: &str| EFFECTS.iter().position(|(n, _)| *n == name).unwrap();
-        let (speed, haste, regen) = (index("speed"), index("haste"), index("regeneration"));
-        assert_eq!(
-            power_pressed([None, Some(regen)], speed, true),
-            [Some(speed), Some(regen)]
-        );
-        assert_eq!(
-            power_pressed([Some(speed), Some(regen)], haste, true),
-            [Some(haste), Some(regen)]
-        );
-        assert_eq!(
-            power_pressed([Some(speed), Some(speed)], haste, true),
-            [Some(haste), Some(speed)]
-        );
-        assert_eq!(
-            power_pressed([Some(speed), None], regen, false),
-            [Some(speed), Some(regen)]
-        );
-    }
     /// `BeaconScreen.extractBackground`: netherite 20, emerald 41, diamond
     /// 41+22, gold 42+44, iron 42+66.
     #[test]

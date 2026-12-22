@@ -231,9 +231,6 @@ mod tests {
     /// The held stack's own tool rules decide the speed and the harvest.
     #[test]
     fn fist_and_pickaxe_on_stone_through_the_item_table() {
-        let _guard = crate::items::ITEMS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = std::env::temp_dir().join(format!("horizon-mining-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(

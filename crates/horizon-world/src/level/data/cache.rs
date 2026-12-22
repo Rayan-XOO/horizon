@@ -153,7 +153,9 @@ struct Item {
 }
 
 fn fingerprint(registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
-    keyed_fingerprint(b"horizon resolved behaviours 2", VERSION, registry, root)
+    // 3: the loader fills in the fluid definitions that older prepared data lacks. The layout
+    // is the same, so `VERSION` stays; a snapshot made with other definitions must miss.
+    keyed_fingerprint(b"horizon resolved behaviours 3", VERSION, registry, root)
 }
 
 /// A snapshot key over `label`, the snapshot format `version`, the block-table

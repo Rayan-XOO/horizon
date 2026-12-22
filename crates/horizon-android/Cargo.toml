@@ -1,6 +1,6 @@
 [package]
 name = "horizon-android"
-version = "0.4.9"
+version = "0.4.7"
 edition.workspace = true
 license.workspace = true
 rust-version = "1.90"
@@ -44,6 +44,8 @@ horizon-bedrock = { path = "../horizon-bedrock", features = ["game"] }
 horizon-mod-package = { path = "../horizon-mod-package", default-features = false, features = ["index"] }
 # Prebuilt native mods (`.hnmod` libraries, docs/android-mods.md): where the game opens them.
 horizon-native-abi = { path = "../horizon-native-abi", features = ["host"] }
+# The desktop's mod loader (built-in and wasm mods), for the built-in ones above.
+horizon-mod-host = { path = "../horizon-mod-host", default-features = false, features = ["audio"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "metal", "wgsl", "naga-ir"] }
 winit = "0.30.13"
 pollster = "0.4"

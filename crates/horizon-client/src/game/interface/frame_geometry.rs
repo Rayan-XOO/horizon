@@ -150,9 +150,15 @@ impl Game<'_> {
             ));
         }
         let sprites = &self.gui.atlas.sprites;
-        let (sprite, rect) = model
-            .and_then(|m| m.skin.as_deref())
+        let (sprite, rect) = self
+            .local_skin
+            .location()
             .and_then(|skin| sprites.get_key_value(skin))
+            .or_else(|| {
+                model
+                    .and_then(|m| m.skin.as_deref())
+                    .and_then(|skin| sprites.get_key_value(skin))
+            })
             .or_else(|| sprites.get_key_value("entity/player/wide/steve"))?;
         Some((sprite.as_str(), *rect, None, slim))
     }

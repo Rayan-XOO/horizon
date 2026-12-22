@@ -100,6 +100,30 @@ pub fn main_with(
     built: &'static [mod_api::__private::native::BuiltMod],
     startup: horizon_client::entry::Startup,
 ) {
+    let _ = run(mods, built, Entry::Desktop(startup));
+}
+
+/// How the game is started once its code is loaded.
+enum Entry {
+    /// The desktop executable: the arguments `horizon_client::entry::prepare` validated.
+    Desktop(horizon_client::entry::Startup),
+    /// The Android activity (`android_main`): its own launch, no executable to read mods from.
+    #[cfg(target_os = "android")]
+    Android,
+}
+
+/// The Android game with the mods built into the app (`register_builtin`) and the installed wasm
+/// mods, as `main_with` starts the desktop game: no native libraries, the phone has no compiler.
+#[cfg(target_os = "android")]
+pub fn main_android(mods: Vec<mod_api::ModEntry>) -> horizon_client::Result<()> {
+    run(mods, &[], Entry::Android)
+}
+
+fn run(
+    mods: Vec<mod_api::ModEntry>,
+    built: &'static [mod_api::__private::native::BuiltMod],
+    entry: Entry,
+) -> horizon_client::Result<()> {
     // OptiFine's and Polytone's pack formats (platform, docs/layers.md), before any pack loads:
     // every client entry point (the game, native mod executables, hot-paths and dimension games)
     // starts through here.
@@ -128,13 +152,19 @@ pub fn main_with(
         eprintln!("Horizon: {error}");
         std::process::exit(1);
     }
-    let exe = std::env::current_exe();
-    let native: Result<_, Box<dyn std::error::Error + Send + Sync>> = exe
-        .as_ref()
-        .map_err(|e| e.to_string().into())
-        .and_then(|exe| {
-            horizon_mod_package::runtime::Runtime::load(exe, built).map_err(Into::into)
-        });
+    let native: Result<_, Box<dyn std::error::Error + Send + Sync>> = match &entry {
+        Entry::Desktop(_) => {
+            let exe = std::env::current_exe();
+            exe.as_ref()
+                .map_err(|e| e.to_string().into())
+                .and_then(|exe| {
+                    horizon_mod_package::runtime::Runtime::load(exe, built).map_err(Into::into)
+                })
+        }
+        // No libraries beside an Android app's process: its mods are all built in.
+        #[cfg(target_os = "android")]
+        Entry::Android => Ok(horizon_mod_package::runtime::Runtime::default()),
+    };
     let mut native = match native {
         Ok(native) => native,
         Err(error) => {
@@ -148,7 +178,16 @@ pub fn main_with(
         match horizon_mod_package::Manifest::parse(builtin.manifest_toml) {
             Ok(manifest) => {
                 if !mods.iter().any(|entry| entry.fields().id == manifest.id) {
-                    native.push_builtin(builtin.built, manifest);
+                    // On Android a built-in mod's content is installed beside the game's other
+                    // mods, in `horizon-native-mods/<id>` (the code is in the app).
+                    #[cfg(target_os = "android")]
+                    let content = std::env::var_os("HORIZON_HOME")
+                        .map(|home| std::path::PathBuf::from(home).join(horizon_mod_package::mod_list::NATIVE_DIR).join(builtin.built.id))
+                        .filter(|dir| dir.is_dir())
+                        .unwrap_or_default();
+                    #[cfg(not(target_os = "android"))]
+                    let content = std::path::PathBuf::new();
+                    native.push_builtin_at(builtin.built, manifest, content);
                     mods.push((builtin.entry)());
                 }
             }
@@ -167,133 +206,131 @@ pub fn main_with(
     // starts the game goes through here, the game binary and the SDK ones alike.
     horizon_chat_filter::install();
     crate::mods_button::register();
-    horizon_client::entry::start(
-        native,
-        |native, launch| {
-            let builtin_manifests: Vec<_> = native
-                .packages()
-                .iter()
-                .map(|p| &p.manifest)
-                .filter(|m| m.builtin)
-                .collect();
-            if let Err(error) = carry_legacy_builtin_opt_ins(
-                &launch.context.game_dir,
-                &horizon_client::logging::player_dir(),
-                &builtin_manifests,
-                &builtins,
-            ) {
-                eprintln!("Horizon: cannot migrate built-in mod preferences: {error}");
-                std::process::exit(1);
-            }
-            let (mut wasm, packages) =
-                horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
-            let mut mods = mods;
-            mods.extend(std::mem::take(&mut wasm.mods));
-            // One installed dispatch order for both targets; ties retain bundle order.
-            let code_manifests: Vec<_> = native
-                .packages()
-                .iter()
-                .map(|p| &p.manifest)
-                .chain(wasm.manifests.iter())
-                .filter(|m| mods.iter().any(|entry| entry.fields().id == m.id))
-                .collect();
-            assert_eq!(
-                code_manifests.len(),
-                mods.len(),
-                "loaded code has checked manifests"
-            );
-            let side = launch.installation_side();
-            let declared: Vec<_> = code_manifests
-                .iter()
-                .map(|m| horizon_mod_package::dependencies::from_manifest(&m.dependencies, side))
-                .collect();
-            let inputs: Vec<_> = code_manifests
-                .iter()
-                .zip(&declared)
-                .map(|(m, dependencies)| horizon_mod_package::dependencies::Mod {
-                    id: &m.id,
-                    version: &m.version,
-                    has_api: true,
-                    code: true,
-                    dependencies,
-                })
-                .collect();
-            let code_ids: std::collections::HashSet<_> =
-                mods.iter().map(|entry| entry.fields().id).collect();
-            let settings = horizon_mod_package::mod_list::ModList::load(&launch.context.game_dir);
-            let content: Vec<_> = horizon_mod_package::selection::content_packages_with_snapshot(
-                &launch.context.game_dir,
-                &settings.enabled,
-                &launch.context.dev_mods,
-                Some(&packages),
+    let load = |native: &horizon_mod_package::runtime::Runtime,
+                launch: &horizon_mod_package::selection::LaunchArguments| {
+        let builtin_manifests: Vec<_> = native
+            .packages()
+            .iter()
+            .map(|p| &p.manifest)
+            .filter(|m| m.builtin)
+            .collect();
+        if let Err(error) = carry_legacy_builtin_opt_ins(
+            &launch.context.game_dir,
+            &horizon_client::logging::player_dir(),
+            &builtin_manifests,
+            &builtins,
+        ) {
+            eprintln!("Horizon: cannot migrate built-in mod preferences: {error}");
+            std::process::exit(1);
+        }
+        let (mut wasm, packages) =
+            horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
+        let mut mods = mods;
+        mods.extend(std::mem::take(&mut wasm.mods));
+        // One installed dispatch order for both targets; ties retain bundle order.
+        let code_manifests: Vec<_> = native
+            .packages()
+            .iter()
+            .map(|p| &p.manifest)
+            .chain(wasm.manifests.iter())
+            .filter(|m| mods.iter().any(|entry| entry.fields().id == m.id))
+            .collect();
+        assert_eq!(
+            code_manifests.len(),
+            mods.len(),
+            "loaded code has checked manifests"
+        );
+        let side = launch.installation_side();
+        let declared: Vec<_> = code_manifests
+            .iter()
+            .map(|m| horizon_mod_package::dependencies::from_manifest(&m.dependencies, side))
+            .collect();
+        let inputs: Vec<_> = code_manifests
+            .iter()
+            .zip(&declared)
+            .map(|(m, dependencies)| horizon_mod_package::dependencies::Mod {
+                id: &m.id,
+                version: &m.version,
+                has_api: true,
+                code: true,
+                dependencies,
+            })
+            .collect();
+        let code_ids: std::collections::HashSet<_> =
+            mods.iter().map(|entry| entry.fields().id).collect();
+        let settings = horizon_mod_package::mod_list::ModList::load(&launch.context.game_dir);
+        let content: Vec<_> = horizon_mod_package::selection::content_packages_with_snapshot(
+            &launch.context.game_dir,
+            &settings.enabled,
+            &launch.context.dev_mods,
+            Some(&packages),
+        )
+        .collect();
+        let manifests: Vec<_> = code_manifests
+            .iter()
+            .copied()
+            .chain(
+                content
+                    .iter()
+                    .filter(|source| {
+                        let manifest = &source.package.manifest;
+                        let code = manifest.native.is_some() || manifest.wasm.is_some();
+                        !code || !code_ids.contains(manifest.id.as_str())
+                    })
+                    .map(|source| &source.package.manifest),
             )
             .collect();
-            let manifests: Vec<_> = code_manifests
-                .iter()
-                .copied()
-                .chain(
-                    content
-                        .iter()
-                        .filter(|source| {
-                            let manifest = &source.package.manifest;
-                            let code = manifest.native.is_some() || manifest.wasm.is_some();
-                            !code || !code_ids.contains(manifest.id.as_str())
-                        })
-                        .map(|source| &source.package.manifest),
-                )
-                .collect();
-            let order = horizon_mod_package::dependencies::Overrides::read(
-                &launch
-                    .context
-                    .game_dir
-                    .join(horizon_mod_package::mod_list::DIR),
-            )
-            .and_then(|overrides| {
-                let resolution = horizon_mod_package::dependencies::resolve_manifests(
-                    &manifests, side, &overrides,
-                )
-                .map_err(|error| error.to_string())?;
-                horizon_mod_package::dependencies::resolve_links(&inputs)
-                    .map_err(|error| format!("code link requirements refused: {error}"))?;
-                Ok(resolution)
-            })
-            .unwrap_or_else(|error| {
-                eprintln!("Horizon: mod load refused: {error}");
-                horizon_client::logging::flush();
-                std::process::exit(1);
-            });
-            for warning in &order.warnings {
-                log::warn!("Horizon: {warning}");
-            }
-            // What every level.dat this game saves records (`fml.LoadingModList`).
-            horizon_client::save::level_mods::set_loaded(Some(
-                order
-                    .order
-                    .iter()
-                    .filter(|&&i| code_ids.contains(manifests[i].id.as_str()))
-                    .map(|&i| horizon_client::save::level_mods::ModRecord {
-                        id: manifests[i].id.clone(),
-                        version: manifests[i].version.clone(),
-                    })
-                    .collect(),
-            ));
-            let mut entries: std::collections::BTreeMap<_, _> = mods
-                .into_iter()
-                .map(|entry| (entry.fields().id, entry))
-                .collect();
-            let mods: Vec<_> = order
+        let order = horizon_mod_package::dependencies::Overrides::read(
+            &launch
+                .context
+                .game_dir
+                .join(horizon_mod_package::mod_list::DIR),
+        )
+        .and_then(|overrides| {
+            let resolution =
+                horizon_mod_package::dependencies::resolve_manifests(&manifests, side, &overrides)
+                    .map_err(|error| error.to_string())?;
+            horizon_mod_package::dependencies::resolve_links(&inputs)
+                .map_err(|error| format!("code link requirements refused: {error}"))?;
+            Ok(resolution)
+        })
+        .unwrap_or_else(|error| {
+            eprintln!("Horizon: mod load refused: {error}");
+            horizon_client::logging::flush();
+            std::process::exit(1);
+        });
+        for warning in &order.warnings {
+            log::warn!("Horizon: {warning}");
+        }
+        // What every level.dat this game saves records (`fml.LoadingModList`).
+        horizon_client::save::level_mods::set_loaded(Some(
+            order
                 .order
-                .into_iter()
-                .filter(|&i| code_ids.contains(manifests[i].id.as_str()))
-                .map(|i| entries.remove(manifests[i].id.as_str()).unwrap())
-                .collect();
-            mod_api::__private::install(mods.into());
-            (packages, wasm)
-        },
-        horizon_client::entry::CodeRuntime {
-            initialize: horizon_mod_wasm::initialize,
-            refusal: |id| {
-                horizon_mod_wasm::refusal(id).map(|reason| {
+                .iter()
+                .filter(|&&i| code_ids.contains(manifests[i].id.as_str()))
+                .map(|&i| horizon_client::save::level_mods::ModRecord {
+                    id: manifests[i].id.clone(),
+                    version: manifests[i].version.clone(),
+                })
+                .collect(),
+        ));
+        let mut entries: std::collections::BTreeMap<_, _> = mods
+            .into_iter()
+            .map(|entry| (entry.fields().id, entry))
+            .collect();
+        let mods: Vec<_> = order
+            .order
+            .into_iter()
+            .filter(|&i| code_ids.contains(manifests[i].id.as_str()))
+            .map(|i| entries.remove(manifests[i].id.as_str()).unwrap())
+            .collect();
+        mod_api::__private::install(mods.into());
+        (packages, wasm)
+    };
+    let code = horizon_client::entry::CodeRuntime {
+        initialize: horizon_mod_wasm::initialize,
+        refusal: |id| {
+            horizon_mod_wasm::refusal(id).map(|reason| {
                 use horizon_client::text::Text;
                 match reason {
                     horizon_mod_wasm::Refusal::CompileTimeout { member, budget } => {
@@ -333,15 +370,21 @@ pub fn main_with(
                     other => other.to_string(),
                 }
             })
-            },
-            startup_refused: |id| {
-                horizon_mod_wasm::refused()
-                    .iter()
-                    .any(|(owner, _)| owner == id)
-            },
         },
-        startup,
-    );
+        startup_refused: |id| {
+            horizon_mod_wasm::refused()
+                .iter()
+                .any(|(owner, _)| owner == id)
+        },
+    };
+    match entry {
+        Entry::Desktop(startup) => {
+            horizon_client::entry::start(native, load, code, startup);
+            Ok(())
+        }
+        #[cfg(target_os = "android")]
+        Entry::Android => horizon_client::entry::run_android_with(native, load, code),
+    }
 }
 
 /// A mod's profiler scope is the game's span, boxed only while something would see it: with

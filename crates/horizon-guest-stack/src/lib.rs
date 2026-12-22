@@ -312,7 +312,12 @@ const REQUIRED: usize = GUEST_STACK_BYTES + HOST_HEADROOM;
 
 /// A refusal naming what was measured. Leaked once per refusing thread: `check_current` keeps it
 /// for the thread's life.
-#[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+))]
 fn refuse(why: String) -> Result<(), &'static str> {
     Err(Box::leak(
         format!("GuestStackUnavailable: {why}").into_boxed_str(),
@@ -320,12 +325,17 @@ fn refuse(why: String) -> Result<(), &'static str> {
 }
 
 /// A refusal where nothing could be measured: the reason, and the requirement.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn unmeasured(why: &str) -> Result<(), &'static str> {
     refuse(format!("{why}; needs {} KiB", REQUIRED / 1024))
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+))]
 fn too_small(size: usize, measured_by: &str) -> Result<(), &'static str> {
     refuse(format!(
         "the calling thread has {} KiB of stack, needs {} KiB ({measured_by})",
@@ -383,6 +393,10 @@ fn inspect_current() -> Result<(), &'static str> {
             }
             Some(false) => {}
         }
+    }
+    // bionic answers for the app's main thread too, and nothing enters a guest there.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
         let mut attr = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
         // SAFETY: pthread_self is live and attr is writable. Destroy only on success.
         unsafe {
@@ -454,9 +468,19 @@ fn inspect_current() -> Result<(), &'static str> {
             return too_small(high - low, "GetCurrentThreadStackLimits");
         }
     }
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    )))]
     return Err("GuestStackUnavailable: stack inspection is unsupported on this platform");
-    #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    ))]
     Ok(())
 }
 
@@ -769,6 +793,14 @@ fn audited_guest_workers_use_the_stack_policy() {
 
 #[cfg(test)]
 mod tests {
+    /// Android's game thread is started by third_party/android-activity, which can't depend on us.
+    #[test]
+    fn android_main_has_the_guest_stack() {
+        let glue = include_str!("../../../third_party/android-activity/src/native_activity/glue.rs");
+        assert!(glue.contains("stack_size((128 + 8) * 1024 * 1024)"));
+        assert_eq!(super::REQUIRED, (128 + 8) * 1024 * 1024);
+    }
+
     #[test]
     fn small_worker_refuses_guest_entry() {
         std::thread::Builder::new()

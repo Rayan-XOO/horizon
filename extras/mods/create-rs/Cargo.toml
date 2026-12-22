@@ -1,0 +1,25 @@
+[package]
+name = "mod-create"
+version = "0.1.7"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The only form the launcher takes (reference/sdk/03-in-a-project.md). `cargo` outside the launcher needs the
+# temporary path swap that tools/check_package.sh does on a copy.
+horizon-mod-api = { path = "../../../crates/horizon-mod-api" }
+# The rotation rules, with no dependency on the game, so `cargo test` runs them in seconds. A local crate has
+# to live under src/: the package takes nothing else.
+create-kinetics = { path = "src/kinetics" }
+# Registry dependencies: pinned in Cargo.lock by `horizon-launcher native-lock mod`.
+# Gzip for the schematic files.
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+
+
+# The game build this mod is made for (cargo horizon-mod): this tree.
+[package.metadata.horizon]
+sdk = "e60c121b26f8896b6f87fb02e0b5716ce8b05881"
+
+# Its own workspace: built by cargo horizon-mod, not by the game.
+[workspace]

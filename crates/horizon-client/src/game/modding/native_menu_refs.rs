@@ -309,7 +309,7 @@ impl Game<'_> {
         if self.creative_screen.tab().inventory {
             return Some(Vec::new());
         }
-        let (ox, oy) = Self::creative_origin(batch);
+        let (ox, oy) = self.creative_origin(batch);
         let window = self.creative_screen.display_window(&self.pack.names);
         Some(
             horizon_client::creative::Creative::display_slots()

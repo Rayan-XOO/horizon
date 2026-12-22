@@ -530,7 +530,7 @@ impl JavaSession {
     }
 
     pub fn swing(&self) {
-        self.send(play::Serverbound::Punch(horizon_protocol::packets::Empty {}).encode());
+        self.send(play::Serverbound::Punch(horizon_protocol::packets::Empty).encode());
     }
 
     fn send(&self, body: Vec<u8>) {

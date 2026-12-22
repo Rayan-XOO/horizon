@@ -528,6 +528,7 @@ impl Game<'_> {
     /// server's levels have `native_level_load`.
     pub(in crate::game) fn native_client_level_load(&mut self, dimension: &str) {
         self.fire_client_level_load(dimension);
+        self.sdk_client_level_load(dimension);
     }
     /// The client dropped its level for `dimension` (`LevelEvent.Unload`
     /// from `Minecraft.setLevel` and `disconnect`): replaced by another
@@ -536,6 +537,7 @@ impl Game<'_> {
     /// Client-side.
     pub(in crate::game) fn native_client_level_unload(&mut self, dimension: &str) {
         self.fire_client_level_unload(dimension);
+        self.sdk_client_level_unload(dimension);
     }
     /// Before an eligible targeted block's selection outline is built.
     /// Cancel skips only the default block highlight, after normal HUD and game-mode gates.
@@ -916,6 +918,7 @@ impl Game<'_> {
     /// (`native_shake_matrix`).
     pub(in crate::game) fn native_camera_shake(&self, partial: f32, shake: &mut Shake) {
         self.fire_camera_shake(partial, shake);
+        self.sdk_camera_shake(partial, shake);
     }
     /// Final scaled third-person camera distance, before visual-shape collision clipping.
     /// `entity` includes its living scale/distance and optional mount scale/distance.
@@ -1272,6 +1275,7 @@ impl Game<'_> {
         screen: &ScreenView<'_>,
     ) {
         self.fire_screen_render_post(draw, screen);
+        self.sdk_screen_render_post(draw, screen);
     }
     /// A mouse button went down over the open screen
     /// (`ScreenEvent.MouseButtonPressed.Pre`, vanilla's
@@ -1300,6 +1304,9 @@ impl Game<'_> {
         canceled: &mut bool,
     ) {
         self.fire_screen_mouse_button_pressed_pre(screen, button, modifiers, canceled);
+        if !*canceled {
+            self.sdk_screen_click(screen, button, canceled);
+        }
     }
     /// A mouse button went up over the open screen
     /// (`ScreenEvent.MouseButtonReleased.Pre`, vanilla's
@@ -1419,6 +1426,9 @@ impl Game<'_> {
         canceled: &mut bool,
     ) {
         self.fire_screen_key_pressed_pre(screen, key, repeat, modifiers, canceled);
+        if !*canceled {
+            self.sdk_screen_key(screen, key, canceled);
+        }
     }
     /// Before an open screen handles a named key's release (same screen gate as key presses).
     /// Cancel bypasses screen handling; physical keys and mapped keyboard hold/toggle state release.
@@ -1475,6 +1485,9 @@ impl Game<'_> {
         canceled: &mut bool,
     ) {
         self.fire_screen_char_typed_pre(screen, c, modifiers, field, canceled);
+        if !*canceled {
+            self.sdk_screen_char(screen, c, canceled);
+        }
     }
     /// A left or right (`right`) press at `at` (GUI pixels from the screen's
     /// top left, so outside it too) on block `block`'s screen, a mod's, over

@@ -11,23 +11,6 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 const HISTORY: usize = 160;
-/// Lines in the numbers box (fps, frame time, cpu/gpu/wait).
-const NUMBER_LINES: usize = 3;
-const LINE_PX: f32 = 10.0;
-const BOX_PAD: f32 = 4.0;
-const GRAPH_PX: f32 = 42.0;
-/// Top-left / top-right margin of the box.
-pub const BOX_MARGIN: f32 = 2.0;
-
-/// Inclusive GUI-pixel bottom of the performance overlay, plus a small gap,
-/// so F3 can start below it. 0 when the overlay is off.
-pub fn box_bottom(mode: Overlay) -> f32 {
-    if mode == Overlay::Off {
-        return 0.0;
-    }
-    let graph = if mode == Overlay::Graph { GRAPH_PX } else { 0.0 };
-    BOX_MARGIN + BOX_PAD + NUMBER_LINES as f32 * LINE_PX + graph + 2.0
-}
 const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 thread_local! {
@@ -116,6 +99,24 @@ impl PresentedClock {
             None => Some(elapsed),
         }
     }
+}
+
+/// Lines in the numbers box (fps, frame time, cpu/gpu).
+const NUMBER_LINES: usize = 3;
+const LINE_PX: f32 = 10.0;
+const BOX_PAD: f32 = 4.0;
+const GRAPH_PX: f32 = 42.0;
+/// Top-left / top-right margin of the box.
+pub const BOX_MARGIN: f32 = 2.0;
+
+/// Inclusive GUI-pixel bottom of the performance overlay, plus a small gap,
+/// so F3 can start below it. `0` when the overlay is off.
+pub fn box_bottom(mode: Overlay) -> f32 {
+    if mode == Overlay::Off {
+        return 0.0;
+    }
+    let graph = if mode == Overlay::Graph { GRAPH_PX } else { 0.0 };
+    BOX_MARGIN + BOX_PAD + NUMBER_LINES as f32 * LINE_PX + graph + 2.0
 }
 
 #[derive(Default)]
@@ -209,17 +210,19 @@ impl FrameGraph {
                 .fold(times_width, f32::max)
                 + 6.0,
         );
+        // On Android the top-right is the Chat / More / Pause row; keep this box clear of it.
         #[cfg(target_os = "android")]
         let x = 2.0;
         #[cfg(not(target_os = "android"))]
         let x = batch.width - width - 2.0;
-        let graph = if mode == Overlay::Graph { 42.0 } else { 0.0 };
+        let y = 2.0;
+        let graph = if mode == Overlay::Graph { GRAPH_PX } else { 0.0 };
         batch.fill(
             atlas,
             x,
-            2.0,
+            y,
             width,
-            4.0 + rows as f32 * 10.0 + graph,
+            BOX_PAD + rows as f32 * LINE_PX + graph,
             rgba(0, 0, 0, 144),
         );
         OVERLAY_GLYPH_SCRATCH.with(|cell| {

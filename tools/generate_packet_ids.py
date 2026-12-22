@@ -18,9 +18,6 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ["handshake", "status", "login", "configuration", "play"]
 DIRECTIONS = ["clientbound", "serverbound"]
-INTERNAL = {
-    ("play", "serverbound"): [("SWING_HAND", 69)],
-}
 
 
 def const_name(name):
@@ -57,8 +54,6 @@ def main():
             lines.append(f"    pub mod {direction} {{")
             for name, entry in ordered:
                 lines.append(f"        pub const {const_name(name)}: i32 = {entry['protocol_id']};")
-            for name, id in INTERNAL.get((state, direction), []):
-                lines.append(f"        pub const {name}: i32 = {id};")
             lines.append("        /// Packet names indexed by id.")
             names = ", ".join(f'"{name.split(":", 1)[1]}"' for name, _ in ordered)
             lines.append(f"        pub const NAMES: &[&str] = &[{names}];")

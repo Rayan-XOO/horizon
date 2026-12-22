@@ -60,10 +60,6 @@ impl ParticleEngine {
                 };
                 polytone::modify(registry, &id, options.source.as_deref(), &mut particle);
             }
-            // A prebuilt SDK mod may hide this id for the frame.
-            if crate::sdk_particle_filter::hidden_options(options) {
-                return;
-            }
             // The provider has drawn, so rejecting here keeps vanilla's RNG order.
             // shortcut: counts live plus queued particles by scanning instead of
             // vanilla's counted map; use a counter if spore spawning shows in profiles.

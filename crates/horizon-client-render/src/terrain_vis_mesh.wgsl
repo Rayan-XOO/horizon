@@ -62,8 +62,8 @@ fn ms_vis_opaque(
         if q_base >= PACKED_BASE && q_base < FAR_BASE {
             let slot = (q_base - PACKED_BASE) >> 2u;
             vis_id = vis_mesh_id_raw(page, slot, true);
-            let a = arena_page[slot * 3u];
-            let c = arena_page[slot * 3u + 2u];
+            let a = arena_page.w[slot * 3u];
+            let c = arena_page.w[slot * 3u + 2u];
             if (c.y & 0x80000000u) == 0u {
                 // Fast path: packed opaque visbuffer only needs corner positions (cube or RECT).
                 let rect = (c.y & 0x40000000u) != 0u;
@@ -188,9 +188,9 @@ fn ms_vis_cutout(
         if q_base >= PACKED_BASE && q_base < FAR_BASE {
             let slot = (q_base - PACKED_BASE) >> 2u;
             let vis_id = vis_mesh_id_raw(page, slot, true);
-            let a = arena_page[slot * 3u];
-            let b = arena_page[slot * 3u + 1u];
-            let c = arena_page[slot * 3u + 2u];
+            let a = arena_page.w[slot * 3u];
+            let b = arena_page.w[slot * 3u + 1u];
+            let c = arena_page.w[slot * 3u + 2u];
             if (c.y & 0x80000000u) == 0u {
                 let rect = (c.y & 0x40000000u) != 0u;
                 let orient = (c.y >> 12u) & 0x3ffffu;

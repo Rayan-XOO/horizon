@@ -1968,8 +1968,8 @@ impl Game<'_> {
     /// `entity-models.json` gives it (`minecraft:zombie#main`,
     /// `minecraft:player#main`). The tree is the caller's own copy: bake it
     /// once, as a renderer does, and set its parts' poses each frame. None
-    /// for a layer neither has. A vanilla layer no mob has (a player's, a
-    /// chest's) is read from the resources each call, so slow. API
+    /// for a layer neither has. The first vanilla layer asked for that no mob
+    /// has (a player's, a chest's, a baby's own) is slow: it reads the resources. API
     /// @API:model_layers@.
     pub(super) fn bake_layer(&self, layer: &str) -> Option<ModelPart> {
         if let Some(definition) = model_layers::registered(layer) {
@@ -1979,9 +1979,7 @@ impl Game<'_> {
         if let Some(part) = self.res.mob_types().values().find_map(|t| t.layer(key)) {
             return Some(model_layers::from_part(part));
         }
-        let models = horizon_client::mobs::EntityModelDocument::load(&self.vanilla_root()).ok()?;
-        models
-            .model(layer)
+        horizon_client::mobs::load_single_model(&self.vanilla_root(), layer)
             .map(|part| model_layers::from_part(&part))
     }
 

@@ -1,0 +1,7 @@
+{
+  "parent": "create:block/water_wheel/wheel",
+  "textures": {
+    "log": "block/pale_oak_log",
+    "planks": "block/pale_oak_planks"
+  }
+}

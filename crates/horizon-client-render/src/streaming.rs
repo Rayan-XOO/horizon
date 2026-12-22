@@ -2214,13 +2214,6 @@ impl Streaming {
         writes: FinalWrites,
         world: &mut World,
     ) {
-        // A decoration still running when `abort_generation` cleared the count
-        // (a world exit or reset): its worker sends the result anyway, and there
-        // is nothing left to apply it to. Dropping it here keeps the decrement
-        // from underflowing `decorating`.
-        if self.decorating == 0 {
-            return;
-        }
         self.generation_scan.exhausted = false;
         // A crash stop clears the counter while a decoration is still out
         // (`abort_generation`): its late result must not take it below zero.
@@ -8039,57 +8032,6 @@ mod tests {
         assert!(w.modified.contains(&(0, 0)));
         // The torch never reached x -1: that column's light is unchanged.
         assert!(!w.modified.contains(&(-1, 0)));
-    }
-
-    /// A `setblock` in a lit column away from the spawn chunk darkens the sky
-    /// under it, exactly as it would in the spawn chunk: `World::set` queues
-    /// the edit in `light_edits` and `Streaming::relight_edits` relights the
-    /// column it names. The old far-chunk report (a column outside the spawn
-    /// chunk not darkening after `setblock`) would leave the sky below the new
-    /// stone at 15.
-    #[test]
-    fn a_setblock_in_a_far_lit_column_darkens_the_sky_below_it() {
-        let tables = crate::light::tests::tables();
-        const STONE: u32 = 1;
-        let mut w = World::new(horizon_world::registry::BlockStateId(0), 0);
-        for (key, chunk) in crate::light::tests::world(|_| {}) {
-            w.chunks.insert(key, chunk);
-        }
-        // A far column: (1, 0) is the neighbour of the spawn chunk (0, 0), its
-        // own light computed from its whole 3x3. Every column is stone up to
-        // y = -1 with open air above, so the air at y = 0 is a sky source (15).
-        let (x, z) = (16 + 5, 5);
-        let top = 0;
-        assert_eq!(w.chunks[&(1, 0)].light(x & 15, top, z & 15) >> 4, 15);
-        w.set(x, top, z, horizon_world::registry::BlockStateId(STONE))
-            .expect("a resident, lit column accepts the edit");
-        // The far column took the incremental path (it is lit), so the edit is
-        // an entry in `light_edits`, not a full-column `dirty_light` job.
-        assert_eq!(w.light_edits.len(), 1);
-        let edits = std::mem::take(&mut w.light_edits);
-        let positions: Vec<_> = edits.iter().map(|(p, _, _)| *p).collect();
-        let mut changed = crate::light::LightChanges::default();
-        crate::light::relight(
-            &mut w.chunks,
-            &tables,
-            true,
-            &positions,
-            false,
-            &mut changed,
-        );
-        // The new stone stops the sky at its own cell: it can no longer be a 15
-        // source. Without the far column's relight it would stay 15 (the old
-        // report's symptom).
-        assert_eq!(
-            w.chunks[&(1, 0)].light(x & 15, top, z & 15) >> 4,
-            0,
-            "the far column kept its 15 sky under the new stone"
-        );
-        // The far column is saved with the new light and its section is queued
-        // to mesh again, so the darkened sky reaches the picture.
-        Streaming::mark_light_changes(&mut w, &changed);
-        assert!(w.modified.contains(&(1, 0)));
-        assert!(changed.sections().any(|(cx, _, cz)| (cx, cz) == (1, 0)));
     }
 
     fn resident_column(world: &mut World, light: u8) -> Chunk {

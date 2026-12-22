@@ -380,14 +380,13 @@ mod sampled {
             *by.entry(if entity == 0 { "" } else { text(&c, entity) })
                 .or_default() += w.count[i];
         }
-        // Both units are sampled, and `a` (three ticks) outweighs `b` (one)
-        // clearly. The exact 3:1 needs a quiet machine: the CPU sampler runs
-        // off-thread at 250 Hz and misses samples at the `set_entity`
-        // transitions, which shifts the split under a loaded parallel run.
-        assert!(by["test:a"] > 0 && by["test:b"] > 0, "{by:?}");
         let total = (by["test:a"] + by["test:b"]) as f64;
         let share_a = by["test:a"] as f64 / total;
-        assert!(share_a > 0.5, "{by:?}");
+        let share_b = by["test:b"] as f64 / total;
+        assert!(
+            (share_a - 0.75).abs() < 0.1 && (share_b - 0.25).abs() < 0.1,
+            "{by:?}"
+        );
 
         let f = profile.functions.as_ref().unwrap();
         let mut seen = std::collections::HashSet::new();

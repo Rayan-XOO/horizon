@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "A A",
+    "ASA",
+    "AEA"
+  ],
+  "key": {
+    "A": "#c:ingots/gold",
+    "S": "#c:rods/wooden",
+    "E": "create:electron_tube"
+  },
+  "result": {
+    "id": "create:controller_rail",
+    "count": 6
+  }
+}

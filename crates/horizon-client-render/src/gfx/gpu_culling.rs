@@ -946,8 +946,8 @@ const EARLY_FS_BOX: &str = "
 @early_depth_test(force)
 fn fs_box(in: BoxOut) -> @location(0) vec4<f32> {
     let at = in.id * RUN_WORDS + SEEN_WORD;
-    if box_runs[at] != params.occl.x {
-        box_runs[at] = params.occl.x;
+    if box_runs.w[at] != params.occl.x {
+        box_runs.w[at] = params.occl.x;
     }
     return vec4(0.0);
 }

@@ -429,10 +429,6 @@ impl TabList {
         }
         false
     }
-    /// Whether the list is showing now (`visible`), as the last `set_visible` set it.
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
     /// `reset`.
     pub fn reset(&mut self) {
         self.header = None;
@@ -883,14 +879,10 @@ mod tests {
         let players = [TabPlayer::new(1, "bob"), alice];
         assert_eq!(listed_names(&players, &board).plain(), "bob, Alice");
         let mut list = TabList::default();
-        assert!(!list.is_visible(), "hidden before it first comes up");
         assert!(list.set_visible(true));
-        assert!(list.is_visible());
         assert!(!list.set_visible(true), "only as it comes up");
         assert!(!list.set_visible(false));
-        assert!(!list.is_visible());
         assert!(list.set_visible(true));
-        assert!(list.is_visible());
     }
 
     #[test]

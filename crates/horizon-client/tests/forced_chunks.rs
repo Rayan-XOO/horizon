@@ -21,20 +21,16 @@ use horizon_client::{
 use horizon_world::registry::BlockStateId;
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
 fn resources() -> Option<std::path::PathBuf> {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client");
-    // The playing profile's prepared resources when they are here, else the
-    // pinned version's; either decodes the same way.
-    let selected = base.join(horizon_core::profile::GameProfile::selected().resources_name());
-    let pinned = base.join(horizon_core::VANILLA_VERSION);
-    [selected, pinned]
-        .into_iter()
-        .find(|root| root.join("items.json").exists())
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client")
+        .join(horizon_core::VANILLA_VERSION);
+    root.join("items.json").exists().then_some(root)
 }
 
 /// A column under generation, and whether it has its features.
@@ -310,119 +306,4 @@ fn a_forced_load_ends_when_an_ordering_predecessor_failed() {
         world.chunks.contains_key(&(46, -40)),
         "a complete decoration stayed blocked by an impossible predecessor"
     );
-}
-
-/// A generator whose decoration blocks inside the worker until released, so a
-/// decoration is provably still in flight when the test aborts.
-struct GatedDecoration {
-    started: Mutex<bool>,
-    started_cv: Condvar,
-    release: Mutex<bool>,
-    release_cv: Condvar,
-}
-
-impl GatedDecoration {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            started: Mutex::new(false),
-            started_cv: Condvar::new(),
-            release: Mutex::new(false),
-            release_cv: Condvar::new(),
-        })
-    }
-    fn started(&self) -> bool {
-        *self.started.lock().unwrap()
-    }
-    fn release(&self) {
-        *self.release.lock().unwrap() = true;
-        self.release_cv.notify_all();
-    }
-}
-
-impl ChunkGenerator for GatedDecoration {
-    type Worker = ();
-    fn worker(&self) {}
-    fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
-        Box::new(Column {
-            x,
-            z,
-            decorated: false,
-        })
-    }
-    fn decorates(&self) -> bool {
-        true
-    }
-    fn decorate(&self, _: &mut (), region: &mut [Proto; 9]) {
-        *self.started.lock().unwrap() = true;
-        self.started_cv.notify_all();
-        let mut release = self.release.lock().unwrap();
-        while !*release {
-            release = self.release_cv.wait(release).unwrap();
-        }
-        region[4].downcast_mut::<Column>().unwrap().decorated = true;
-    }
-    fn is_decorated(&self, proto: &Proto) -> bool {
-        proto.downcast_ref::<Column>().is_some_and(|c| c.decorated)
-    }
-    fn finish(&self, proto: Proto) -> Chunk {
-        let column = *proto.downcast::<Column>().unwrap();
-        Chunk::empty(column.x, column.z)
-    }
-    fn light_view(&self, proto: &Proto) -> Option<Chunk> {
-        let column = proto.downcast_ref::<Column>()?;
-        Some(Chunk::empty(column.x, column.z))
-    }
-    fn non_air_sections(&self, proto: &Proto) -> Option<SectionMask> {
-        proto.downcast_ref::<Column>()?;
-        Some(SectionMask::single(4))
-    }
-}
-
-
-
-/// A decoration still running when the world is saved after `abort_generation`
-/// delivers its result to a streamer whose count was reset: it must be dropped,
-/// not applied, and must not underflow `decorating` (which panicked on exit).
-#[test]
-fn a_decoration_finishing_after_abort_is_dropped() {
-    let Some(root) = resources() else {
-        return;
-    };
-    let generator = GatedDecoration::new();
-    let mut streaming = Streaming::new(generator.clone(), context(&root), 2);
-    streaming.center = (0, 0);
-    streaming.radius = 1;
-    let mut world = World::new(BlockStateId(0), 0);
-    // Let the streamer queue its generations and decorations; the first one
-    // blocks inside the worker.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !generator.started() {
-        if Instant::now() >= deadline {
-            // The prepared resources here couldn't schedule a decoration; the
-            // guard is still exercised wherever they can.
-            return;
-        }
-        let _ = streaming.update(&mut world);
-        thread::sleep(Duration::from_millis(2));
-    }
-    // Abort while the decoration is provably in flight, then let it return.
-    streaming.abort_generation();
-    // No area any more, so the drain below cannot re-queue fresh generation and
-    // hide a count the late decoration corrupted.
-    streaming.radius = -1;
-    generator.release();
-    // The exit path keeps draining results; the late decoration arrives here.
-    // Without the guard, receiving it panicked with "attempt to subtract with
-    // overflow" as the world was saved.
-    let drain_until = Instant::now() + Duration::from_secs(30);
-    loop {
-        let _ = streaming.poll_save(&mut world);
-        let _ = streaming.update(&mut world);
-        if !streaming.busy() || Instant::now() >= drain_until {
-            break;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    streaming.save(&mut world, true);
-    assert!(!streaming.busy(), "the aborted decoration is still counted");
 }

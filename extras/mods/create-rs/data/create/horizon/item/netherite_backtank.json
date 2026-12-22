@@ -1,0 +1,9 @@
+{
+  "template": "minecraft:netherite_chestplate",
+  "max_stack_size": 1,
+  "components": {
+    "!minecraft:max_damage": {},
+    "!minecraft:repairable": {}
+  },
+  "block": "create:netherite_backtank"
+}

@@ -1,5 +1,5 @@
 //! Fluid definitions exported from the pinned game's registry, validated at load.
-use crate::fluid::FluidState;
+use crate::fluid::{FluidKind, FluidState};
 use std::{
     collections::{BTreeMap, HashMap},
     fmt, io,
@@ -8,7 +8,8 @@ use std::{
 /// Why prepared fluid definitions cannot be loaded.
 #[derive(Debug)]
 pub enum FluidDefinitionLoadError {
-    /// The preparation predates this export.
+    /// The preparation predates this export, and its registry is not the pinned game's, so
+    /// [`BUILT_IN`] does not describe it.
     Missing,
     /// An entry, property, value or default is malformed.
     Invalid,
@@ -32,7 +33,21 @@ pub struct FluidDefinition {
     pub default: FluidState,
 }
 
-/// Decode the full export against the same registry; never publish a partial table.
+/// The pinned game's own definitions, exactly as `VanillaBlockBehaviourExporter` writes them.
+///
+/// Data prepared before that export existed has none. Android installs keep such data across
+/// updates (and the pack they download may be older than the game), so without these every
+/// world refused to open with "re-run horizon-prepare", which a phone cannot do.
+const BUILT_IN: &str = r#"{
+"minecraft:empty":{"properties":{},"default":{"id":"minecraft:empty"}},
+"minecraft:flowing_water":{"properties":{"falling":["true","false"],"level":["1","2","3","4","5","6","7","8"]},"default":{"properties":{"level":"1","falling":"true"},"id":"minecraft:flowing_water"}},
+"minecraft:water":{"properties":{"falling":["true","false"]},"default":{"properties":{"falling":"true"},"id":"minecraft:water"}},
+"minecraft:flowing_lava":{"properties":{"falling":["true","false"],"level":["1","2","3","4","5","6","7","8"]},"default":{"properties":{"level":"1","falling":"true"},"id":"minecraft:flowing_lava"}},
+"minecraft:lava":{"properties":{"falling":["true","false"]},"default":{"properties":{"falling":"true"},"id":"minecraft:lava"}}
+}"#;
+
+/// Decode the full export against the same registry; never publish a partial table. Data
+/// without the export gets [`BUILT_IN`] when its registry is the pinned game's.
 pub fn load(
     value: &serde_json::Value,
     fluids: &[&str],
@@ -49,27 +64,26 @@ pub fn load(
             FluidDefinitionLoadError::Invalid,
         )
     };
-    // Resources prepared before the export existed (Android 0.4.9.2 resources, output
-    // version 4) have no `fluid_state_definitions`. The phone cannot run the Java
-    // exporters again, so the vanilla table, which never changes between preparations
-    // of the same game, is filled in here instead of refusing to start.
-    let vanilla;
-    let value = if value.get("fluid_state_definitions").is_none() && is_vanilla_registry(fluids) {
-        vanilla = vanilla_definitions(value);
-        &vanilla
-    } else {
-        value
-    };
-    let entries = value
-        .get("fluid_state_definitions")
-        .ok_or_else(|| {
-            io::Error::new(
+    let built_in: serde_json::Value;
+    let entries = match value.get("fluid_state_definitions") {
+        Some(entries) => entries,
+        None if fluids
+            .iter()
+            .copied()
+            .eq(FluidKind::ALL.iter().map(|kind| kind.name())) =>
+        {
+            built_in = serde_json::from_str(BUILT_IN).map_err(|_| invalid())?;
+            &built_in
+        }
+        None => {
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 FluidDefinitionLoadError::Missing,
-            )
-        })?
-        .as_object()
-        .ok_or_else(invalid)?;
+            ));
+        }
+    }
+    .as_object()
+    .ok_or_else(invalid)?;
     if entries.len() != fluids.len() {
         return Err(invalid());
     }
@@ -118,51 +132,6 @@ pub fn load(
             ))
         })
         .collect()
-}
-
-fn is_vanilla_registry(fluids: &[&str]) -> bool {
-    fluids
-        .iter()
-        .copied()
-        .eq(crate::fluid::FluidKind::ALL.iter().map(|k| k.name()))
-}
-
-/// `behaviour` with the vanilla `fluid_state_definitions` the exporter writes: the empty
-/// fluid has no properties, every other fluid has `falling` (false by default), and the
-/// flowing fluids also have `level` 1..=8 (1 by default).
-fn vanilla_definitions(behaviour: &serde_json::Value) -> serde_json::Value {
-    use crate::fluid::{FluidKind, FluidState};
-    let mut definitions = serde_json::Map::new();
-    for kind in FluidKind::ALL {
-        let flowing = matches!(kind, FluidKind::FlowingWater | FluidKind::FlowingLava);
-        let default = FluidState::new(kind, if flowing { 1 } else { 8 }, false)
-            .to_json()
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .unwrap_or(serde_json::Value::Null);
-        let mut properties = serde_json::Map::new();
-        if default.get("properties").is_some() {
-            properties.insert("falling".into(), serde_json::json!(["false", "true"]));
-            if flowing {
-                properties.insert(
-                    "level".into(),
-                    serde_json::json!((1..=8).map(|i| i.to_string()).collect::<Vec<_>>()),
-                );
-            }
-        }
-        definitions.insert(
-            kind.name().into(),
-            serde_json::json!({ "properties": properties, "default": default }),
-        );
-    }
-    let mut out = behaviour.clone();
-    if let Some(object) = out.as_object_mut() {
-        object.insert(
-            "fluid_state_definitions".into(),
-            serde_json::Value::Object(definitions),
-        );
-    }
-    out
 }
 
 // The engine codec is lenient; preparation metadata must roundtrip exactly.
@@ -224,21 +193,41 @@ mod tests {
         ));
     }
 
+    /// Data made before the export existed opens with the definitions the game itself has.
     #[test]
-    fn old_preparations_without_the_export_get_the_vanilla_table() {
-        let fluids: Vec<&str> = crate::fluid::FluidKind::ALL.iter().map(|k| k.name()).collect();
-        let definitions = load(&serde_json::json!({"fluids": fluids}), &fluids).unwrap();
-        assert_eq!(definitions.len(), 5);
+    fn data_without_the_export_gets_the_pinned_games_definitions() {
+        let fluids = FluidKind::ALL.map(|kind| kind.name());
+        let definitions = load(&serde_json::json!({ "fluids": fluids }), &fluids).unwrap();
+        assert_eq!(definitions.len(), fluids.len());
+        let falling = || {
+            let values = ["true", "false"].map(str::to_owned).to_vec();
+            ("falling".to_owned(), values)
+        };
+        let level = || {
+            let values = (1..=8).map(|level: u8| level.to_string()).collect();
+            ("level".to_owned(), values)
+        };
         assert!(definitions["minecraft:empty"].properties.is_empty());
-        assert_eq!(
-            definitions["minecraft:water"].properties,
-            vec![("falling".to_string(), vec!["false".to_string(), "true".to_string()])]
-        );
-        assert_eq!(
-            definitions["minecraft:flowing_lava"].properties[1],
-            ("level".to_string(), (1..=8).map(|i| i.to_string()).collect::<Vec<_>>())
-        );
-        assert!(definitions["minecraft:lava"].default.is_source());
-        assert!(!definitions["minecraft:lava"].default.falling());
+        for (id, flowing) in [("minecraft:water", false), ("minecraft:lava", false)]
+            .into_iter()
+            .chain([
+                ("minecraft:flowing_water", true),
+                ("minecraft:flowing_lava", true),
+            ])
+        {
+            let definition = &definitions[id];
+            let expected = if flowing {
+                vec![falling(), level()]
+            } else {
+                vec![falling()]
+            };
+            assert_eq!(definition.properties, expected, "{id}");
+            assert_eq!(definition.default.kind().name(), id);
+            assert_eq!(definition.default.is_source(), !flowing, "{id}");
+            assert!(definition.default.falling(), "{id}");
+        }
+        // An export that is there is still checked, never replaced.
+        let broken = serde_json::json!({ "fluid_state_definitions": {} });
+        assert!(load(&broken, &fluids).is_err());
     }
 }

@@ -199,8 +199,6 @@ dependencies = [
 [[package]]
 name = "android-activity"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f2a1bb052857d5dd49572219344a7332b31b76405648eabac5bc68978251bcd"
 dependencies = [
  "android-properties",
  "bitflags 2.13.2",
@@ -1455,9 +1453,9 @@ dependencies = [
 
 [[package]]
 name = "crypto-bigint"
-version = "0.7.12"
+version = "0.7.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
+checksum = "914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82"
 dependencies = [
  "cpubits",
  "ctutils",
@@ -1763,7 +1761,7 @@ dependencies = [
  "chacha20 0.10.2",
  "chacha20poly1305 0.11.0",
  "der 0.8.3",
- "ecdsa 0.17.1",
+ "ecdsa 0.17.0",
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "log",
@@ -1862,9 +1860,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.1"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
+checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
 dependencies = [
  "der 0.8.3",
  "digest 0.11.3",
@@ -1909,7 +1907,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
 dependencies = [
  "base16ct 1.0.0",
- "crypto-bigint 0.7.12",
+ "crypto-bigint 0.7.11",
  "crypto-common 0.2.2",
  "digest 0.11.3",
  "ff 0.14.0",
@@ -2725,7 +2723,7 @@ version = "0.1.0"
 
 [[package]]
 name = "horizon-android"
-version = "0.4.9"
+version = "0.4.7"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -2746,6 +2744,7 @@ dependencies = [
  "horizon-friends",
  "horizon-hdr",
  "horizon-items",
+ "horizon-mod-host",
  "horizon-mod-package",
  "horizon-native-abi",
  "horizon-prepare",
@@ -2920,7 +2919,6 @@ dependencies = [
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
- "horizon-chunk-native",
  "horizon-client-core",
  "horizon-client-gameplay",
  "horizon-client-input",
@@ -2942,7 +2940,6 @@ dependencies = [
  "horizon-mod-api-gen",
  "horizon-mod-api-macros",
  "horizon-mod-package",
- "horizon-mod-render",
  "horizon-mod-runtime",
  "horizon-mod-sdk",
  "horizon-mod-vocab",
@@ -2950,7 +2947,6 @@ dependencies = [
  "horizon-narrator",
  "horizon-native-abi",
  "horizon-optifine",
- "horizon-pack-formats",
  "horizon-perf",
  "horizon-perf-format",
  "horizon-protocol",
@@ -2959,7 +2955,6 @@ dependencies = [
  "horizon-shaders",
  "horizon-system",
  "horizon-telemetry",
- "horizon-theme",
  "horizon-threads",
  "horizon-world",
  "jni 0.21.1",
@@ -3269,7 +3264,6 @@ dependencies = [
 name = "horizon-game"
 version = "0.1.0"
 dependencies = [
- "horizon-bedrock",
  "horizon-client",
  "horizon-core",
  "horizon-gamecontroller",
@@ -5836,7 +5830,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
- "ecdsa 0.17.1",
+ "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
  "primefield",
  "primeorder 0.14.0",
@@ -5861,7 +5855,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
 dependencies = [
- "ecdsa 0.17.1",
+ "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
  "fiat-crypto 0.3.0",
  "primefield",
@@ -6350,7 +6344,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
 dependencies = [
- "crypto-bigint 0.7.12",
+ "crypto-bigint 0.7.11",
  "crypto-common 0.2.2",
  "ff 0.14.0",
  "rand_core 0.10.1",
@@ -6881,7 +6875,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
 dependencies = [
- "crypto-bigint 0.7.12",
+ "crypto-bigint 0.7.11",
  "hmac 0.13.0",
 ]
 

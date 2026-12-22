@@ -374,6 +374,9 @@ pub mod world {
             });
         }
     }
+    /// The most a carry moves the player in one tick on each axis (blocks): 1000 blocks a second, for a vehicle. A
+    /// server other than the player's own single-player world still checks the move as it checks any other.
+    pub const CARRY_MAX: f32 = 50.0;
     /// The fork's `world.carry-player`: the local player moved by `x`, `y`, `z` this tick in place of their own
     /// motion, their view turned by `turn` degrees; whether the carry held them (the glue's `carry_step`).
     pub fn carry_player(x: f32, y: f32, z: f32, turn: f32) -> bool {
@@ -383,8 +386,12 @@ pub mod world {
         with(|s| {
             s.out.retain(|o| !matches!(o, super::__host::Output::Carry { .. }));
             s.out.push(super::__host::Output::Carry {
-                delta: [x.clamp(-4.0, 4.0), y.clamp(-4.0, 4.0), z.clamp(-4.0, 4.0)],
-                turn: if turn.is_finite() { turn.clamp(-6.0, 6.0) } else { 0.0 },
+                delta: [x.clamp(-CARRY_MAX, CARRY_MAX), y.clamp(-CARRY_MAX, CARRY_MAX), z.clamp(-CARRY_MAX, CARRY_MAX)],
+                turn: if turn.is_finite() {
+                    turn.clamp(-6.0, 6.0)
+                } else {
+                    0.0
+                },
             });
             s.snapshot.carried
         })

@@ -1,0 +1,1 @@
+A block or block entity capability provider's read-only half: whether it offers a handler at a position, asked of the registering mod without building the handler.

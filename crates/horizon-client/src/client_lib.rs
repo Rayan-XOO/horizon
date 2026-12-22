@@ -145,8 +145,6 @@ pub mod modgen;
 pub mod motion;
 /// Prebuilt SDK mods' `world.carry-player` (mod ABI 4).
 pub mod sdk_carry;
-/// Prebuilt SDK mods' render-only entity scale (mod ABI 4).
-pub mod sdk_visuals;
 pub mod multiplayer;
 pub mod music;
 pub mod native_client_hooks;

@@ -1960,6 +1960,14 @@ impl Hub {
             g.sender.send_many([body.clone()]);
         }
     }
+    /// Crossplay diagnostics: why a bridged player's action did nothing, in the log (no longer
+    /// in that player's chat, now that Bedrock digging works).
+    pub fn bridged_note(&self, conn: u32, line: &str) {
+        let Some(g) = self.guest(conn).filter(|g| g.bridged()) else {
+            return;
+        };
+        log::warn!("crossplay {}: {line}", g.name);
+    }
     /// PlayerList.broadcastSystemMessage.
     pub fn system_message(&self, content: Tag) {
         self.system_message_to(content, |_| true);
@@ -3868,6 +3876,18 @@ impl Hub {
         // blocks settle on the server's states.
         for g in self.guests.iter().filter(|g| self.here(g)) {
             let sequence = g.ack_up_to.replace(-1);
+            // A bridge's player: the server's states of the blocks its client changed in the
+            // actions acknowledged now, and of those it walked into.
+            g.resync.borrow_mut().retain(|&(pos @ [x, y, z], s)| {
+                if s != i32::MIN && s > sequence {
+                    return true;
+                }
+                g.send(&C::BlockUpdate(play::BlockUpdate {
+                    pos,
+                    state: ctx.world.block(x, y, z).0 as i32,
+                }));
+                false
+            });
             if sequence >= 0 {
                 g.send(&C::BlockChangedAck(play::BlockChangedAck { sequence }));
             }
@@ -6219,12 +6239,38 @@ impl Hub {
                         .update(i, |guest| guest.last_action_tick = value);
                 }
             }
+            // A Bedrock player's client breaks and places blocks ahead of the server. Geyser puts
+            // them back to the server's states when the server acknowledges the action
+            // (WorldCache.endPredictionsUpTo); the bridge keeps no world, so the host sends the
+            // states with the acknowledgement: no hole stays where the server kept the block.
+            if matches!(packet, S::PlayerAction(_) | S::UseItemOn(_)) && self.guests[i].bridged() {
+                let mut pending = self.guests[i].resync.borrow_mut();
+                match &packet {
+                    S::PlayerAction(p) if p.action == 3 => pending.push((p.pos, p.sequence)),
+                    S::UseItemOn(p) => {
+                        let o = match p.face {
+                            0 => [0, -1, 0],
+                            1 => [0, 1, 0],
+                            2 => [0, 0, -1],
+                            3 => [0, 0, 1],
+                            4 => [-1, 0, 0],
+                            _ => [1, 0, 0],
+                        };
+                        pending.push((p.pos, p.sequence));
+                        pending.push(([p.pos[0] + o[0], p.pos[1] + o[1], p.pos[2] + o[2]], p.sequence));
+                    }
+                    _ => {}
+                }
+            }
             match packet {
                 // hasClientLoaded: these handlers ignore the player's actions until
                 // the client says the level around it is loaded (or 60 ticks pass),
                 // and while it is dead.
-                S::PlayerAction(_)
-                | S::UseItemOn(_)
+                S::PlayerAction(p) if !self.guests[i].client_loaded() => {
+                    let why = if self.guests[i].dead { "dead on the server" } else { "level not loaded yet" };
+                    self.bridged_note(conn, &format!("action {} at {:?} ignored: {why}", p.action, p.pos));
+                }
+                S::UseItemOn(_)
                 | S::UseItem(_)
                 | S::Attack(_)
                 | S::Interact(_)
@@ -6912,7 +6958,26 @@ impl Hub {
             refusal,
             stands,
             vertical_collision,
+            corrected,
+            inside_block,
         } = self.collide_move(i, to, ctx);
+        // A Bedrock player a little inside a block: put back against it, as Geyser does.
+        let to = corrected.unwrap_or(to);
+        if let Some(pos) = inside_block {
+            // Its client may not have this block (a break it predicted that the server kept):
+            // it is sent with the next tick, and the player back from it.
+            let g = &self.guests[i];
+            let mut pending = g.resync.borrow_mut();
+            if !pending.iter().any(|&(p, _)| p == pos) {
+                pending.push((pos, i32::MIN));
+            }
+            drop(pending);
+            if self.ticks.saturating_sub(g.teleport_tick) > 20 {
+                let block = ctx.world.block(pos[0], pos[1], pos[2]).0;
+                let line = format!("sent back: inside block {} {} {} (state {block})", pos[0], pos[1], pos[2]);
+                self.bridged_note(g.conn, &line);
+            }
+        }
         // Walking and a displacement may not commute at a wall. An old-frame
         // report that cannot be rebased legally must not move the server body,
         // but a teleport for it would discard the client's newer prediction.
@@ -9628,3 +9693,4 @@ mod guest_lookup_and_sync_hidden_tests {
         );
     }
 }
+

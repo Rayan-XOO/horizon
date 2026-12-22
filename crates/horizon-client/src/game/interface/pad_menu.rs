@@ -528,25 +528,28 @@ impl Game<'_> {
                 targets.extend(self.recipe_book_targets());
             }
             Screen::Creative => {
-                let (ox, oy) = Self::creative_origin(&batch);
+                let layout = self.creative_layout(&batch);
+                let s = layout.scale;
+                let (ox, oy) = (layout.ox, layout.oy);
+                let cslot = |x: f32, y: f32| Target {
+                    rect: [ox + x * s, oy + y * s, 16.0 * s, 16.0 * s],
+                    kind: Kind::Slot,
+                };
                 if self.creative_inventory_open() {
                     targets.extend(self.slots().into_iter().map(|i| {
                         let (x, y) = self.slot_position(i);
-                        slot(ox + x, oy + y)
+                        cslot(x, y)
                     }));
                     // Destroy Item is no slot of the menu, and is clicked like one.
                     targets.extend(self.pad_destroy_slot());
                 } else {
                     for r in 0..5 {
                         for c in 0..9 {
-                            targets.push(slot(
-                                ox + 9.0 + c as f32 * 18.0,
-                                oy + 18.0 + r as f32 * 18.0,
-                            ));
+                            targets.push(cslot(9.0 + c as f32 * 18.0, 18.0 + r as f32 * 18.0));
                         }
                     }
                     for c in 0..9 {
-                        targets.push(slot(ox + 9.0 + c as f32 * 18.0, oy + 112.0));
+                        targets.push(cslot(9.0 + c as f32 * 18.0, 112.0));
                     }
                 }
                 for (i, t) in self.creative_screen.tabs.iter().enumerate() {
@@ -556,7 +559,7 @@ impl Game<'_> {
                     }
                     let (x, y) = Creative::tab_position(t);
                     targets.push(Target {
-                        rect: [ox + x, oy + y, 26.0, 32.0],
+                        rect: [ox + x * s, oy + y * s, 26.0 * s, 32.0 * s],
                         kind: Kind::Tab(i == self.creative_screen.selected),
                     });
                 }
@@ -572,7 +575,7 @@ impl Game<'_> {
         let batch = self
             .gui_batch()
             .filter(|_| self.creative_inventory_open())?;
-        let (ox, oy) = Self::creative_origin(&batch);
+        let (ox, oy) = self.creative_origin(&batch);
         let (x, y) = Creative::TRASH_POSITION;
         Some(Target {
             rect: [ox + x, oy + y, SLOT_SIZE, SLOT_SIZE],
@@ -636,8 +639,9 @@ impl Game<'_> {
                     }
                 }
                 Screen::Creative if !self.creative_inventory_open() => {
-                    let (ox, oy) = Self::creative_origin(&batch);
-                    if let Some(t) = at(ox + 9.0 + self.selected as f32 * 18.0, oy + 112.0) {
+                    let layout = self.creative_layout(&batch);
+                    let (x, y) = layout.map(9.0 + self.selected as f32 * 18.0, 112.0);
+                    if let Some(t) = at(x, y) {
                         return Some(t);
                     }
                 }

@@ -133,15 +133,6 @@ winit = { version = "0.30.13", features = ["android-native-activity"] }
 # The soft keyboard bridge and the activity calls (HorizonActivity.java, game/android_ime.rs).
 jni = "0.21"
 libc = "0.2"
-# What the desktop executable's startup (horizon-game -> horizon_mod_host::main_with) installs
-# before entry::start; entry::run_android does the same on Android.
-horizon-pack-formats = { path = "../horizon-pack-formats" }
-horizon-chunk-native = { path = "../horizon-chunk-native" }
-horizon-mod-render = { path = "../horizon-mod-render" }
-horizon-antidupe = { path = "../horizon-antidupe" }
-horizon-chat-filter = { path = "../horizon-chat-filter" }
-mod_platform = { package = "horizon-mod-api", path = "../horizon-mod-api" }
-horizon-theme = { path = "../horizon-theme" }
 
 [features]
 # Source retention only: not compiled/tested on the fork; incompatible with typed residency.

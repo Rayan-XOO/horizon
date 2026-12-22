@@ -16,6 +16,25 @@ pub(super) struct SoundCache {
 }
 
 pub(super) const CACHE_BYTES: usize = 64 << 20;
+/// A phone with 3.5 GB or less keeps a quarter of `CACHE_BYTES`: its 64 MiB of samples were
+/// swapped out with the rest of the game (Galaxy S6).
+fn cache_bytes() -> usize {
+    static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let total_kb = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|t| {
+                let line = t.lines().find(|l| l.starts_with("MemTotal:"))?.to_owned();
+                line[9..].split_whitespace().next()?.parse::<u64>().ok()
+            })
+            .unwrap_or(0);
+        if cfg!(target_os = "android") && total_kb != 0 && total_kb < 3584 * 1024 {
+            CACHE_BYTES / 4
+        } else {
+            CACHE_BYTES
+        }
+    })
+}
 
 impl SoundCache {
     pub(super) fn get(&mut self, key: &str) -> Option<Samples> {
@@ -30,7 +49,7 @@ impl SoundCache {
         if let Some((old, _)) = self.entries.insert(key, (samples, self.clock)) {
             self.bytes -= Self::size(&old);
         }
-        while self.bytes > CACHE_BYTES && self.entries.len() > 1 {
+        while self.bytes > cache_bytes() && self.entries.len() > 1 {
             let Some(oldest) = self
                 .entries
                 .iter()

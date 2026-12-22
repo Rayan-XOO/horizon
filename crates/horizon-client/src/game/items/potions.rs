@@ -3038,10 +3038,13 @@ impl Game<'_> {
             {
                 (self.inventory_origin(batch).0, 176)
             }
-            Screen::Creative => (
-                Self::creative_origin(batch).0,
-                horizon_client::creative::Creative::WIDTH as i32,
-            ),
+            Screen::Creative => {
+                let layout = self.creative_layout(batch);
+                (
+                    layout.ox,
+                    (horizon_client::creative::Creative::WIDTH * layout.scale) as i32,
+                )
+            }
             _ => return false,
         };
         batch.width as i32 - (ox as i32 + image_width + 2) >= 32

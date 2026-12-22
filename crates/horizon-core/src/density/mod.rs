@@ -24,9 +24,7 @@ pub use world_fields::{
 mod end_islands;
 pub use end_islands::EndIslandSampler;
 pub mod graph;
-mod rarity;
 pub use cache::CachingDensitySampler;
-pub use rarity::{RarityMapper, RarityNoiseSampler};
 mod arithmetic;
 mod interpolation;
 mod program;

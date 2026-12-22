@@ -78,7 +78,7 @@ public final class HorizonBridge {
         try {
             return a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "0.4.9.5";
+            return "0.4.9.2";
         }
     }
 
@@ -448,6 +448,28 @@ public final class HorizonBridge {
             toast(Ui.t("Сначала загрузите файлы игры.", "Download the game files first."));
             return;
         }
+        final List<String[]> jars = missingJars();
+        if (jars.isEmpty()) {
+            startGame();
+            return;
+        }
+        if (!fetchingJars.compareAndSet(false, true)) {
+            toast(Ui.t("Файлы мода ещё скачиваются…", "The mod's files are still downloading…"));
+            return;
+        }
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    for (String[] jar : jars) fetchJarOrSwitchOff(jar);
+                } finally {
+                    fetchingJars.set(false);
+                }
+                startGame();
+            }
+        }, "horizon-mod-jars").start();
+    }
+
+    private void startGame() {
         a.runOnUiThread(new Runnable() {
             public void run() {
                 if (restartIfStyleChanged()) {
@@ -572,6 +594,138 @@ public final class HorizonBridge {
             if (game.equals(p.processName)) return p.pid;
         }
         return 0;
+    }
+
+    // ---- a mod's original jar --------------------------------------------------------------
+
+    private final java.util.concurrent.atomic.AtomicBoolean fetchingJars = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * What a mod may not carry itself (Create's pictures and models) its manifest names as the original Java jar, by
+     * SHA-512, in a [[jar]] table. The game reads it from jars/&lt;sha512&gt;.jar, and the launcher puts it there before the
+     * start, as the desktop's does. Those not there yet, of the mods that are on: {mod id, mod name, sha512, url or ""}.
+     */
+    private List<String[]> missingJars() {
+        List<String[]> out = new ArrayList<>();
+        Map<String, String> on = modList();
+        File[] files = new File(home(), "horizon-mods").listFiles();
+        if (files == null) return out;
+        for (File f : files) {
+            if (!f.isFile() || !f.getName().toLowerCase(Locale.ROOT).endsWith(".hmod")) continue;
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(f)) {
+                ZipEntry manifest = zip.getEntry("horizon-mod.toml");
+                if (manifest == null) continue;
+                String id = "";
+                String name = "";
+                String table = "";
+                List<String[]> jars = new ArrayList<>();
+                for (String line : readEntry(zip, manifest).split("\n")) {
+                    String t = line.trim();
+                    if (t.startsWith("[")) {
+                        table = t;
+                        if (t.startsWith("[[jar]]")) jars.add(new String[] {"", "", "", ""});
+                    } else if (table.isEmpty() && t.matches("id\\s*=.*")) {
+                        id = tomlValue(t);
+                    } else if (table.isEmpty() && t.matches("name\\s*=.*")) {
+                        name = tomlValue(t);
+                    } else if (table.startsWith("[[jar]]") && t.matches("sha512\\s*=.*")) {
+                        jars.get(jars.size() - 1)[2] = tomlValue(t).toLowerCase(Locale.ROOT);
+                    } else if (table.startsWith("[[jar]]") && t.matches("url\\s*=.*")) {
+                        jars.get(jars.size() - 1)[3] = tomlValue(t);
+                    }
+                }
+                if (!"true".equals(on.get(id))) continue;
+                for (String[] jar : jars) {
+                    if (!jar[2].matches("[0-9a-f]{128}") || jarFile(jar[2]).isFile()) continue;
+                    out.add(new String[] {id, name.isEmpty() ? id : name, jar[2], jar[3]});
+                }
+            } catch (Exception ignored) {
+                // A file the game can't read either: it says why itself.
+            }
+        }
+        return out;
+    }
+
+    private File jarFile(String sha512) {
+        return new File(new File(home(), "jars"), sha512 + ".jar");
+    }
+
+    /** The jar is fetched, or its mod switched off and the player told: with the mod on and no jar the game can't start. */
+    private void fetchJarOrSwitchOff(String[] jar) {
+        if (jarFile(jar[2]).isFile()) return;
+        toast(Ui.t("Скачиваю файлы мода «" + jar[1] + "». Это один раз, потом игра запустится сама.",
+                "Downloading the files of \"" + jar[1] + "\". This happens once; the game starts by itself after it."));
+        try {
+            fetchJar(jar[2], jar[3]);
+        } catch (Exception e) {
+            android.util.Log.w("Horizon", "jar of " + jar[0] + ": " + e);
+            setMod(jar[0], false);
+            toast(Ui.t("Не удалось скачать файлы мода «" + jar[1] + "». Игра запустится без него; включите мод снова, когда будет интернет.",
+                    "Could not download the files of \"" + jar[1] + "\". The game starts without it; switch the mod on again once you are online."));
+        }
+    }
+
+    /** From `url`, else Modrinth's file of that SHA-512; kept only when the bytes have it. */
+    private void fetchJar(String sha512, String url) throws Exception {
+        if (url.isEmpty()) {
+            JSONArray files;
+            java.net.HttpURLConnection c = open("https://api.modrinth.com/v2/version_file/" + sha512 + "?algorithm=sha512");
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream text = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0 && text.size() < (1 << 20)) text.write(buf, 0, n);
+                files = new JSONObject(new String(text.toByteArray(), StandardCharsets.UTF_8)).getJSONArray("files");
+            } finally {
+                c.disconnect();
+            }
+            for (int i = 0; i < files.length(); i++) {
+                JSONObject file = files.getJSONObject(i);
+                if (sha512.equalsIgnoreCase(file.getJSONObject("hashes").optString("sha512"))) url = file.getString("url");
+            }
+            if (url.isEmpty()) throw new java.io.IOException("no file of this hash");
+        }
+        File to = jarFile(sha512);
+        File part = new File(to.getParentFile(), sha512 + ".part");
+        if (!to.getParentFile().isDirectory() && !to.getParentFile().mkdirs()) throw new java.io.IOException("no jars folder");
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-512");
+        java.net.HttpURLConnection c = open(url);
+        try (InputStream in = c.getInputStream(); java.io.OutputStream file = new java.io.FileOutputStream(part)) {
+            byte[] buf = new byte[1 << 16];
+            long size = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                size += n;
+                if (size > (512L << 20)) throw new java.io.IOException("too big");
+                md.update(buf, 0, n);
+                file.write(buf, 0, n);
+            }
+        } catch (Exception e) {
+            part.delete();
+            throw e;
+        } finally {
+            c.disconnect();
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte x : md.digest()) hex.append(String.format(Locale.ROOT, "%02x", x));
+        if (!sha512.contentEquals(hex) || !part.renameTo(to)) {
+            part.delete();
+            throw new java.io.IOException("not the file asked for");
+        }
+    }
+
+    /** A server that stops answering ends the wait: the player is looking at the launcher. */
+    private static java.net.HttpURLConnection open(String url) throws java.io.IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(20000);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("User-Agent", "Horizon (Android)");
+        if (c.getResponseCode() != 200) {
+            c.disconnect();
+            throw new java.io.IOException("HTTP " + c.getResponseCode());
+        }
+        return c;
     }
 
     private void download() {
@@ -882,6 +1036,8 @@ public final class HorizonBridge {
             if (contentManifest != null) {
                 for (String line : readEntry(zip, contentManifest).split("\n")) {
                     String t = line.trim();
+                    // The mod's own id and name come before the first table: a [[jar]] has an id too.
+                    if (t.startsWith("[")) break;
                     if (t.startsWith("id")) out.put("id", tomlValue(t));
                     else if (t.startsWith("name")) out.put("name", tomlValue(t));
                 }

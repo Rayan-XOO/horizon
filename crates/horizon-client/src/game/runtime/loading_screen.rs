@@ -547,24 +547,24 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         match self {
             App::Loading(loading) => loading.resumed(event_loop),
-            App::Ready(game) => game.resumed(event_loop),
+            App::Ready(game) => crate::game::autosave::guard_panics(game, |g| g.resumed(event_loop)),
         }
     }
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         match self {
             App::Loading(loading) => loading.suspended(event_loop),
-            App::Ready(game) => game.suspended(event_loop),
+            App::Ready(game) => crate::game::autosave::guard_panics(game, |g| g.suspended(event_loop)),
         }
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match self {
             App::Loading(loading) => loading.window_event(event_loop, id, event),
-            App::Ready(game) => game.window_event(event_loop, id, event),
+            App::Ready(game) => crate::game::autosave::guard_panics(game, |g| g.window_event(event_loop, id, event)),
         }
     }
     fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
         if let App::Ready(game) = self {
-            game.device_event(event_loop, id, event);
+            crate::game::autosave::guard_panics(game, |g| g.device_event(event_loop, id, event));
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -576,7 +576,7 @@ impl ApplicationHandler for App {
         }
         let step = match self {
             App::Ready(game) => {
-                game.about_to_wait(event_loop);
+                crate::game::autosave::guard_panics(game, |g| g.about_to_wait(event_loop));
                 return;
             }
             App::Loading(loading) => {

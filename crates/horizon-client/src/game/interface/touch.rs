@@ -878,6 +878,11 @@ pub(super) struct Touches {
     ime_armed: bool,
     /// The last menu tap went down inside a text field's box.
     ime_tap_field: bool,
+    /// Whether the creative inventory showed its search tab last frame, `None` while closed.
+    creative_search: Option<bool>,
+    /// Window pixels the title's screen is drawn higher by, for the soft keyboard: a finger's
+    /// place is moved back by as much, so what is under it is what gets pressed.
+    pub(super) title_lift: f32,
     /// A controller, keyboard or mouse plays: the controls are hidden until a touch.
     pub(super) hardware: bool,
     /// A mouse has been used: the pointer is captured while playing.
@@ -913,6 +918,8 @@ impl Default for Touches {
             ime_retap: false,
             ime_armed: false,
             ime_tap_field: false,
+            creative_search: None,
+            title_lift: 0.0,
             hardware: false,
             mouse: false,
             pointer_captured: None,
@@ -1011,7 +1018,7 @@ impl Gui {
     /// The close (back) button over menus and containers, top right: the creative screen's X,
     /// the same size.
     fn close(&self) -> ([f32; 2], f32) {
-        let r = 26.0_f32 / 2.0;
+        let r = horizon_client::creative::CLOSE_SIZE / 2.0;
         ([self.w - 34.0, 24.0], r)
     }
     fn close_hit(&self, p: [f32; 2]) -> bool {
@@ -1524,8 +1531,7 @@ impl Game<'_> {
             && self.player.is_some()
             && self.title.is_none()
             && self.pad_in_menu()
-            // The creative screen's own close X was dropped in the upstream merge:
-            // the shared X closes it too.
+            && self.screen != super::Screen::Creative
             && !self.touch_text_focused()
     }
 
@@ -1552,7 +1558,7 @@ impl Game<'_> {
         matches!(self.screen, Screen::Chat | Screen::CommandBlock)
             || self.sign_edit.is_some()
             || self.book.is_some()
-            || (self.screen == Screen::Creative && self.creative_screen.tab().search)
+            || (self.screen == Screen::Creative && self.creative_screen.tab().search && !self.creative_screen.osk_closed)
             || self.recipe_search_focused()
             || self.station_typing()
             || self.pad_typing()
@@ -1889,6 +1895,15 @@ impl Game<'_> {
         } else if tap == Some(true) {
             self.touch.ime_armed = true;
         }
+        // Switching to the creative search tab is opening the search: typing goes there at once.
+        let search = (self.screen == super::Screen::Creative)
+            .then(|| self.creative_screen.tab().search);
+        if std::mem::replace(&mut self.touch.creative_search, search) == Some(false)
+            && search == Some(true)
+            && focused
+        {
+            self.touch.ime_armed = true;
+        }
         let capture = self.touch.capture_key;
         let want = (focused && (chat || self.touch.ime_armed)) || capture;
         if want != self.touch.ime_shown || (want && tap == Some(true)) {
@@ -2193,7 +2208,7 @@ impl Game<'_> {
         // Joystick, camera drag, buttons, and menu taps all count as activity
         // so the AFK frame-rate cap does not kick in while the player is touching.
         self.last_input = Instant::now();
-        let pos = [touch.location.x, touch.location.y];
+        let pos = [touch.location.x, touch.location.y + f64::from(self.touch.title_lift)];
         let p = [(pos[0] / f64::from(scale)) as f32, (pos[1] / f64::from(scale)) as f32];
         let id = touch.id;
         let device_id = touch.device_id;
@@ -2453,9 +2468,11 @@ impl Game<'_> {
                     self.physical_keys.remove(&key);
                 }
                 let _ = self.mapped_key(key, pressed, false, key, Source::Keyboard);
+                self.native_panel_key_event(key, pressed, false);
             }
         } else if let Some(button) = b.mouse() {
             let _ = self.mouse_mapping(button, pressed, Source::Keyboard);
+            self.prebuilt_key(&keybinds::mouse_name(button), pressed);
         } else if let Some(key) = b.key() {
             if pressed {
                 self.physical_keys.insert(key);
@@ -2463,6 +2480,7 @@ impl Game<'_> {
                 self.physical_keys.remove(&key);
             }
             let _ = self.mapped_key_event(key, pressed, false);
+            self.native_panel_key_event(key, pressed, false);
         } else if pressed && b.bind.starts_with('/') {
             self.handle_chat_input(&b.bind);
         }

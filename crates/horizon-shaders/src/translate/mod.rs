@@ -533,17 +533,6 @@ fn translate(
                 .iter()
                 .any(|pp| uses_name(&pp.code, item));
     }
-    // OpenGL ES allows only 16 sampled textures per shader stage. Packs that include a shared
-    // sampler header can declare more than 16 samplers even when a pass reads only a subset, so
-    // drop samplers never referenced outside removed declarations when the total exceeds 16.
-    if samplers.len() > 16 {
-        let used = |stage: &Stage<'_>, name: &str| {
-            stage.tokens.iter().enumerate().any(|(i, &tok)| {
-                tok == name && !stage.removed.iter().any(|r| r.contains(&i))
-            })
-        };
-        samplers.retain(|name, _| used(&v, name) || used(&f, name));
-    }
     let samplers: Vec<Sampler> = samplers
         .into_iter()
         .enumerate()
@@ -4295,22 +4284,6 @@ in VertexData {{ {member} }} vIn;
             Target::Window,
         );
         assert!(result.is_ok(), "{:?}", result.err());
-    }
-    #[test]
-    fn unused_samplers_are_pruned_above_sixteen() {
-        let mut fragment = String::from("#version 120\n");
-        for i in 0..16 {
-            fragment.push_str(&format!("uniform sampler2D colortex{i};\n"));
-        }
-        fragment.push_str("uniform sampler2D depthtex0;\nuniform sampler2D depthtex1;\nuniform sampler2D noisetex;\n");
-        fragment.push_str("void main(){gl_FragColor=texture2D(colortex0,vec2(0.5))+texture2D(depthtex0,vec2(0.5));}");
-        let p = program(
-            &[("composite.vsh", VSH_120), ("composite.fsh", &fragment)],
-            Target::Window,
-        )
-        .unwrap_or_else(|e| panic!("{e:?}"));
-        let names: Vec<&str> = p.interface.samplers.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["colortex0", "depthtex0"]);
     }
 }
 

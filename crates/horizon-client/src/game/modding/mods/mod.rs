@@ -805,6 +805,76 @@ pub(super) struct ContentOverlay {
     pub(super) content_mods: Vec<horizon_client::save::level_mods::ModRecord>,
 }
 
+/// Downloads the original jars a mod layers that aren't in `store` yet: from the jar's `url`, else
+/// Modrinth's file for its SHA-512, kept only when the bytes have that hash. What fails stays
+/// missing and is refused as before, naming the jar.
+#[cfg(target_os = "android")]
+fn fetch_missing_jars(store: &std::path::Path, requirements: &[horizon_mod_package::manifest::JarRequirement]) {
+    use sha2::Digest;
+    use std::io::Read;
+    let Ok(missing) = missing_jars(store, requirements) else { return };
+    // The loading screen waits for this: a server that stops answering must not hold it for good.
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(20))
+        .user_agent("Horizon (Android)")
+        .build();
+    for missing in missing {
+        let jar = &missing.jar;
+        let url = match jar.url() {
+            Some(url) => url.to_owned(),
+            None => {
+                let api = format!("https://api.modrinth.com/v2/version_file/{}?algorithm=sha512", jar.sha512());
+                let found = agent
+                    .get(&api)
+                    .call()
+                    .ok()
+                    .and_then(|r| r.into_string().ok())
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| {
+                        v["files"].as_array()?.iter().find_map(|f| {
+                            (f["hashes"]["sha512"].as_str() == Some(jar.sha512()))
+                                .then(|| f["url"].as_str().map(str::to_owned))
+                                .flatten()
+                        })
+                    });
+                match found {
+                    Some(url) => url,
+                    None => {
+                        log::warn!("Mods: no download found for {} {} (for {})", jar.id(), jar.version(), missing.owners.join(", "));
+                        continue;
+                    }
+                }
+            }
+        };
+        log::info!("Mods: downloading {} {} for {}", jar.id(), jar.version(), missing.owners.join(", "));
+        let mut bytes = Vec::new();
+        let read = agent
+            .get(&url)
+            .call()
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.into_reader().take(512 << 20).read_to_end(&mut bytes).map_err(|e| e.to_string()));
+        if let Err(e) = read {
+            log::warn!("Mods: could not download {}: {e}", jar.id());
+            continue;
+        }
+        let digest = format!("{:x}", sha2::Sha512::digest(&bytes));
+        if !digest.eq_ignore_ascii_case(jar.sha512()) {
+            log::warn!("Mods: {} downloaded with another hash; not kept", jar.id());
+            continue;
+        }
+        let part = missing.path.with_extension("part");
+        let written = std::fs::create_dir_all(store)
+            .and_then(|()| std::fs::write(&part, &bytes))
+            .and_then(|()| std::fs::rename(&part, &missing.path));
+        match written {
+            Ok(()) => log::info!("Mods: {} saved as {}", jar.id(), missing.path.display()),
+            Err(e) => log::warn!("Mods: could not save {}: {e}", missing.path.display()),
+        }
+    }
+}
+
+
 /// Builds the content overlay: every enabled or dev content mod's files
 /// merged over `root`. Registration of what the mods declare is
 /// [`content_root`]'s step.
@@ -827,6 +897,9 @@ pub(super) fn content_overlay(
             .chain(sources.selected.iter().map(|p| &p.package.manifest))
             .map(|m| (m.id.as_str(), m.jar.as_slice())),
     )?;
+    // No launcher fetches a mod's original jars on Android: the game does, once, by their hash.
+    #[cfg(target_os = "android")]
+    fetch_missing_jars(jar_store, &requirements);
     let refused = missing_jars(jar_store, &requirements)?;
     *sources.refused.lock().unwrap() = refused.clone();
     if let Some(missing) = refused.iter().find(|missing| {
@@ -1044,6 +1117,14 @@ pub(super) fn content_overlay(
         &overrides,
     )
     .map_err(|error| error.to_string())?;
+    // On Android the game folder is shared storage, which refuses the symlinks the content
+    // overlay is made of: its roots go in the app's internal storage (HORIZON_CACHE), as the
+    // resource pack overlay's do (`packs::cache_dir`).
+    #[cfg(target_os = "android")]
+    let cache = std::env::var_os("HORIZON_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| here.join(".horizon-cache"));
+    #[cfg(not(target_os = "android"))]
     let cache = here.join(".horizon-cache");
     // Content admission and the live code-dispatch boundary jointly determine
     // what loaded. Namespaces and raw startup metadata cannot answer this.
@@ -1936,8 +2017,13 @@ impl Game<'_> {
         }
 
         let native_dir = Self::game_dir().join(mod_list::NATIVE_DIR);
-        let unbuilt = not_built(&native_dir, built, &self.settings.mods.installed);
-        self.settings.mods.installed.extend(unbuilt);
+        if super::prebuilt_mods::ON {
+            // Android: no compiler, so the bundles' prebuilt libraries are listed and opened.
+            self.start_prebuilt_mods();
+        } else {
+            let unbuilt = not_built(&native_dir, built, &self.settings.mods.installed);
+            self.settings.mods.installed.extend(unbuilt);
+        }
         self.mods.report_refusals(&mut self.settings.mods.installed);
         self.settings
             .mods

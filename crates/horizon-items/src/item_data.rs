@@ -4919,9 +4919,6 @@ mod tests {
     fn check_max_stack_saved_prototype(decoded: bool) {
         use crate::items::Items;
         use horizon_world::loot::PackOverlay;
-        let _guard = crate::items::ITEMS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root =
             std::env::temp_dir().join(format!("h088-prototypes-{}-{decoded}", std::process::id()));
         std::fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();

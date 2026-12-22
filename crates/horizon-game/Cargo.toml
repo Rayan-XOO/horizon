@@ -16,8 +16,6 @@ horizon-mod-host = { path = "../horizon-mod-host", default-features = false }
 
 # The GameController fallback backend, registered in main() on macOS (docs/layers.md).
 horizon-gamecontroller = { path = "../horizon-gamecontroller", optional = true }
-# "Open to Bedrock" in the in-world options, as on Android (docs/bedrock.md).
-horizon-bedrock = { path = "../horizon-bedrock", features = ["game"] }
 
 [lints]
 workspace = true

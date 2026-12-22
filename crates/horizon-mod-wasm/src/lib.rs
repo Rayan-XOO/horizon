@@ -508,7 +508,13 @@ pub fn load_installed(
     let game_dir = &launch.context.game_dir;
     let dev = &launch.context.dev_mods;
     let budget = compile_budget::CompileBudget::read(launch, player_dir);
-    let mut cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
+    let cache_dir = game_dir.join(module_cache::CACHE_DIR);
+    // The game folder on Android is shared storage, which can't hold private files (the cache is
+    // native code, so it refuses such a folder): the app's internal cache can.
+    #[cfg(target_os = "android")]
+    let cache_dir = std::env::var_os("HORIZON_CACHE")
+        .map_or(cache_dir, |cache| Path::new(&cache).join("wasm"));
+    let mut cache = module_cache::ModuleCache::new(cache_dir);
     if let Ok(budget) = budget.as_ref() {
         cache.budget = *budget;
     }
@@ -593,7 +599,8 @@ pub fn load_installed(
         Ok(_) => {
             let std = std::env::current_exe()
                 .ok()
-                .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());
+                .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok())
+                .or_else(android_std);
             load_available_std(
                 std.as_deref(),
                 packages,
@@ -1492,4 +1499,16 @@ pub fn fixture_export_id(owner: &str, method: &str) -> Option<u32> {
 pub fn compile_child_key(bytes: &[u8]) -> Result<String, String> {
     let engine = runtime::engine().map_err(|error| error.to_string())?;
     Ok(module_cache::ModuleCache::key(&engine, bytes))
+}
+
+/// The wasm standard library member on Android, where there is no executable to put it beside:
+/// the one built into the game (`HORIZON_WASM_STD` at build time), else a copy in the game folder.
+fn android_std() -> Option<Vec<u8>> {
+    #[cfg(all(target_os = "android", horizon_wasm_std))]
+    return Some(include_bytes!(env!("HORIZON_WASM_STD")).to_vec());
+    #[cfg(not(all(target_os = "android", horizon_wasm_std)))]
+    {
+        let home = std::env::var_os("HORIZON_HOME")?;
+        std::fs::read(std::path::Path::new(&home).join("horizon-wasm-std.wasm")).ok()
+    }
 }

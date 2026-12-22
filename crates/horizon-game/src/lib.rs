@@ -52,8 +52,6 @@ pub fn give_menu_look() {
 /// (`horizon_platform::hooks::register`) before calling it. The menus get the platform's look
 /// first ([`give_menu_look`]); the engine alone draws vanilla's neutral one.
 pub fn main() {
-    // Before the game reads its hooks: the in-world options offer "Open to Bedrock".
-    horizon_bedrock::game::register();
     give_menu_look();
     #[cfg(feature = "controllers")]
     horizon_gamecontroller::register();

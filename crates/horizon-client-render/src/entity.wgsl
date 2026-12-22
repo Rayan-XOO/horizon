@@ -104,8 +104,8 @@ fn overlay_texel(overlay: u32) -> vec4<f32> {
         let hit = globals.colored_count.y;
         return select(HURT_OVERLAY, unpack4x8unorm(hit), hit != 0u);
     }
-    if overlay == 5u { return vec4(1.0, 1.0, 1.0, WHITE_OVERLAY_ALPHA[15]); }
-    if overlay >= 16u && overlay < 32u { return vec4(1.0, 1.0, 1.0, WHITE_OVERLAY_ALPHA[overlay - 16u]); }
+    if overlay == 5u { return vec4(1.0, 1.0, 1.0, white_overlay_alpha(15u)); }
+    if overlay >= 16u && overlay < 32u { return vec4(1.0, 1.0, 1.0, white_overlay_alpha(overlay - 16u)); }
     return vec4(1.0);
 }
 // Horizon Extras' dynamic lights (dynamic_light.rs): the block light, in the vertex's units
@@ -205,23 +205,14 @@ fn world_vertex(bent: bool, position: vec3<f32>, uv: vec2<f32>,
     out.tier = (overlay >> 16u) & 0xffu;
     return out;
 }
-// The clouds' offset and four face colours come from the clouds' uniform buffer bound
-// as instance vertex buffer 1 (attributes 7..11), not from a uniform block: the Clouds
-// program is the only one of the entity module with a second uniform block in the vertex
-// stage, and on Adreno 830 under OpenGL ES 3.2 linking it failed with an empty driver log,
-// also after the colours became plain members read through selects. Shader packs'
-// gbuffers_clouds still read the same buffer as a uniform.
-fn cloud_color(i: u32, c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32>, c3: vec4<f32>) -> vec4<f32> {
-    let c = select(c0, c1, i == 1u);
-    let d = select(c, c2, i == 2u);
-    return select(d, c3, i >= 3u);
+struct CloudInfo {
+    offset: vec4<f32>,
+    colors: array<vec4<f32>, 4>,
 }
+@group(1) @binding(0) var<uniform> cloud: CloudInfo;
 @vertex fn vs_cloud(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
-    @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>, @location(5) normal: vec4<f32>,
-    @location(7) cloud_offset: vec4<f32>, @location(8) cloud_color0: vec4<f32>, @location(9) cloud_color1: vec4<f32>,
-    @location(10) cloud_color2: vec4<f32>, @location(11) cloud_color3: vec4<f32>) -> Out {
-    let shade = cloud_color(light.x, cloud_color0, cloud_color1, cloud_color2, cloud_color3);
-    return entity_vertex(position + cloud_offset.xyz, uv, overlay, shade, light, normal);
+    @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>, @location(5) normal: vec4<f32>) -> Out {
+    return entity_vertex(position + cloud.offset.xyz, uv, overlay, cloud.colors[light.x], light, normal);
 }
 // rendertype_end_portal.fsh: the layer colours.
 // Switch instead of a dynamically indexed constant array: older OpenGL drivers

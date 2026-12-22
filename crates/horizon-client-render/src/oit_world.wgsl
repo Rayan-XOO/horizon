@@ -44,7 +44,7 @@ fn oit_alpha_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32,
     @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
     @location(2) layer: u32, @location(4) light: vec2<u32>
 ) -> OitAlphaWire {
-    let origin = slot_origins[block_slots[vertex >> 6u]];
+    let origin = slot_origins[block_slots.w[vertex >> 6u]];
     return oit_alpha_vertex(position, terrain_uv(uv, origin.w), layer, light, origin.xyz, origin.w);
 }
 // Alpha-only path for stages 1 and 2, which never read RGB.

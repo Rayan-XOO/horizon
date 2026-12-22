@@ -1,0 +1,162 @@
+{
+  "template": "minecraft:glass",
+  "item": true,
+  "properties": {
+    "hardness": 1.5,
+    "explosion_resistance": 1.5,
+    "requires_tool": false,
+    "sounds": "minecraft:scaffolding",
+    "map_color": 10,
+    "render_shape": "MODEL"
+  },
+  "state_properties": {
+    "facing": {
+      "type": "enum",
+      "values": [
+        "north",
+        "south",
+        "east",
+        "west",
+        "up",
+        "down"
+      ]
+    }
+  },
+  "default_state": {
+    "facing": "up"
+  },
+  "shapes": {
+    "properties": [
+      "facing"
+    ],
+    "values": {
+      "north": [
+        [
+          0.375,
+          0.375,
+          0,
+          0.625,
+          0.625,
+          1
+        ]
+      ],
+      "south": [
+        [
+          0.375,
+          0.375,
+          0,
+          0.625,
+          0.625,
+          1
+        ]
+      ],
+      "east": [
+        [
+          0,
+          0.375,
+          0.375,
+          1,
+          0.625,
+          0.625
+        ]
+      ],
+      "west": [
+        [
+          0,
+          0.375,
+          0.375,
+          1,
+          0.625,
+          0.625
+        ]
+      ],
+      "up": [
+        [
+          0.375,
+          0,
+          0.375,
+          0.625,
+          1,
+          0.625
+        ]
+      ],
+      "down": [
+        [
+          0.375,
+          0,
+          0.375,
+          0.625,
+          1,
+          0.625
+        ]
+      ]
+    }
+  },
+  "collision_shapes": {
+    "properties": [
+      "facing"
+    ],
+    "values": {
+      "north": [
+        [
+          0.375,
+          0.375,
+          0,
+          0.625,
+          0.625,
+          1
+        ]
+      ],
+      "south": [
+        [
+          0.375,
+          0.375,
+          0,
+          0.625,
+          0.625,
+          1
+        ]
+      ],
+      "east": [
+        [
+          0,
+          0.375,
+          0.375,
+          1,
+          0.625,
+          0.625
+        ]
+      ],
+      "west": [
+        [
+          0,
+          0.375,
+          0.375,
+          1,
+          0.625,
+          0.625
+        ]
+      ],
+      "up": [
+        [
+          0.375,
+          0,
+          0.375,
+          0.625,
+          1,
+          0.625
+        ]
+      ],
+      "down": [
+        [
+          0.375,
+          0,
+          0.375,
+          0.625,
+          1,
+          0.625
+        ]
+      ]
+    }
+  }
+}

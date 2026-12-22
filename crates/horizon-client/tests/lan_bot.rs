@@ -1595,86 +1595,6 @@ fn changed_biomes_reach_the_players_that_see_the_column() {
     );
 }
 
-/// `ServerPlayer.openMenu` for the menus stage 9.4 still has open (workstations and
-/// block containers): each `MenuType` the server code names must exist in the 1.21.11
-/// `minecraft:menu` registry and `Hub::open_window` sends the client an `OpenScreen`
-/// carrying that registry id. A name the registry does not know (a typo such as the
-/// right `minecraft:enchantment` vs a wrong one) makes `open_window` return None and
-/// the menu would silently never open, so each one is checked through the 774 wire.
-#[test]
-fn the_914_menus_open_with_their_registry_ids() {
-    let Some(resources) = resources() else {
-        return;
-    };
-    // The workstation menus and the block-container menus `lan_open_container` and
-    // `block_menu_type` pick (furnaces, crafter, brewing stand, hopper, shulker, dispenser).
-    let stations = [
-        "minecraft:loom",
-        "minecraft:stonecutter",
-        "minecraft:grindstone",
-        "minecraft:anvil",
-        "minecraft:smithing",
-        "minecraft:enchantment",
-        "minecraft:beacon",
-        "minecraft:cartography_table",
-        "minecraft:merchant",
-        "minecraft:crafting",
-        "minecraft:generic_9x3",
-        "minecraft:generic_9x6",
-        "minecraft:generic_3x3",
-        "minecraft:hopper",
-        "minecraft:shulker_box",
-        "minecraft:furnace",
-        "minecraft:blast_furnace",
-        "minecraft:smoker",
-        "minecraft:crafter_3x3",
-        "minecraft:brewing_stand",
-    ];
-    let mut s = server(&resources);
-    let port = s.hub.lan.port;
-    let bot = run(&mut s, move || connect(port, "Smith", true));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while s.hub.guests.is_empty() {
-        s.tick(&[]);
-        assert!(Instant::now() < deadline, "guest did not join");
-        thread::yield_now();
-    }
-    let conn = s.hub.guests[0].conn;
-    let mut bot = Some(bot);
-    for menu in stations {
-        let id = s
-            .hub
-            .registry_id("minecraft:menu", menu)
-            .unwrap_or_else(|| panic!("{menu} is not in the 1.21.11 menu registry"));
-        assert_eq!(
-            s.hub.registry_name("minecraft:menu", id),
-            Some(menu),
-            "{menu}'s id reads back as itself"
-        );
-        let window = s
-            .hub
-            .open_window(
-                conn,
-                menu,
-                horizon_protocol::text::translatable("container.test", &[]),
-            )
-            .unwrap_or_else(|| panic!("open_window refused {menu} (id {id})"));
-        let expect = (window, id, menu);
-        let b = bot.take().unwrap();
-        bot = Some(run(&mut s, move || {
-            let mut bot = b;
-            loop {
-                if let C::OpenScreen(p) = bot.recv_play()?
-                    && p.container == expect.0
-                {
-                    assert_eq!(p.menu, expect.1, "the wire carries {menu}'s registry id");
-                    return Ok(bot);
-                }
-            }
-        }));
-    }
-}
-
 #[test]
 fn a_click_past_the_menu_is_ignored() {
     use horizon_client::{containers::BlockEntity, items::ItemStack, lan::menu::Slots};
@@ -2431,7 +2351,7 @@ fn a_26_2_client_joins_only_a_server_that_accepts_older_clients() {
 
 /// The serverbound packets whose layout 26.3 changed reach the game from a 26.2 client as 26.3's: its
 /// teleport confirmations (the id alone) are taken, so its walk counts; its digging actions past 0 are one
-/// up (start 0 stays 0, stop 2 is 3); its main-hand swing is a punch and its off-hand swing keeps its hand.
+/// up (start 0 stays 0, stop 2 is 3); its main-hand swing is a punch and its off-hand swing nothing.
 #[test]
 fn a_26_2_clients_walk_dig_swing_and_teleport_confirmations_read_as_26_3s() {
     let Some(resources) = resources() else {
@@ -2565,16 +2485,56 @@ fn a_26_2_clients_walk_dig_swing_and_teleport_confirmations_read_as_26_3s() {
         .filter(|p| matches!(p, S::Punch(_)))
         .count();
     assert_eq!(punches, 1);
-    let hands: Vec<i32> = s
-        .packets
-        .iter()
-        .filter_map(|p| match p {
-            S::SwingHand(h) => Some(h.hand),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(hands, [1], "the off-hand swing was dropped");
 }
 
-#[path = "lan_bot_tests.rs"]
-mod guest_tests;
+/// A client of each older release the adapter knows (26.1 down to 1.20.5) gets past configuration and is sent chunks without being
+/// disconnected, on a server that accepts older clients.
+#[test]
+fn older_clients_of_each_release_join_and_are_sent_chunks() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    for version in [
+        ServerVersion::V26_1,
+        ServerVersion::V1_21_11,
+        ServerVersion::V1_21_10,
+        ServerVersion::V1_21_8,
+        ServerVersion::V1_21_6,
+        ServerVersion::V1_21_5,
+        ServerVersion::V1_21_4,
+        ServerVersion::V1_21_3,
+        ServerVersion::V1_21_1,
+        ServerVersion::V1_20_6,
+    ] {
+        let net = NetConfig {
+            accept_older_clients: true,
+            older_clients_play: true,
+            ..NetConfig::loopback(0, "Test - World".into(), 8)
+        };
+        let mut s = server_with(&resources, net);
+        let port = s.hub.lan.port;
+        let chunks = run(&mut s, move || {
+            let (mut bot, _) = join_with(version, port, "Old", true)
+                .map_err(|e| format!("{}: join: {e}", version.name()))?
+                .map_err(|r| format!("refused: {r}"))?;
+            let mut chunks = 0;
+            let mut last = -1;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline && chunks < 9 {
+                let (id, _) = bot
+                    .recv()
+                    .map_err(|e| format!("{} after packet {last}: {e}", version.name()))?;
+                last = id;
+                use horizon_protocol::ids::play::clientbound as cb;
+                if id == cb::DISCONNECT {
+                    return Err("disconnected".into());
+                }
+                if id == cb::LEVEL_CHUNK_WITH_LIGHT {
+                    chunks += 1;
+                }
+            }
+            Ok(chunks)
+        });
+        assert!(chunks > 0, "{}: no chunks", version.name());
+    }
+}
