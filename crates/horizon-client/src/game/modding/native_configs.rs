@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn a_world_overrides_a_server_config_and_the_folder_serves_the_rest() {
         let root = Folder::new("world");
-        let (config, world) = (root.0.join("config"), root.0.join("saves/W"));
+        let (config, world) = (root.0.join("config"), horizon_core::user_dirs::folder(root.0, "saves").join("W"));
         fs::create_dir_all(world.join("serverconfig/gt")).unwrap();
         fs::write(world.join("serverconfig/gt/ores.toml"), "veins = 9\n").unwrap();
         let mut configs = NativeConfigs::default();
@@ -475,7 +475,7 @@ mod tests {
     fn a_worlds_serverconfig_link_is_not_followed_and_a_file_in_its_path_falls_back() {
         let root = Folder::new("world-link");
         let config = root.0.join("config");
-        let (linked, blocked) = (root.0.join("saves/L"), root.0.join("saves/B"));
+        let (linked, blocked) = (horizon_core::user_dirs::folder(root.0, "saves").join("L"), horizon_core::user_dirs::folder(root.0, "saves").join("B"));
         // L's `serverconfig/` is a link to a folder elsewhere holding the file.
         fs::create_dir_all(root.0.join("elsewhere/gt")).unwrap();
         fs::write(root.0.join("elsewhere/gt/ores.toml"), "veins = 9\n").unwrap();

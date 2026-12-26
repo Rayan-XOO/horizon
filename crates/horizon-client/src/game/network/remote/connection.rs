@@ -148,7 +148,7 @@ impl Game<'_> {
                 }
                 None => {
                     let mut title = self
-                        .new_title(std::env::current_dir()?.join("saves"))
+                        .new_title(horizon_core::user_dirs::folder(std::env::current_dir()?, "saves"))
                         .with_user(|| self.options.player_name());
                     title.skip_multiplayer_warning = skip;
                     title.failed(error);
@@ -1011,7 +1011,7 @@ impl Game<'_> {
         // the next connection follows at once and would only commit them again.)
         // The peak's pages, the worldgen bundle and the loot tables go here (#19332).
         self.give_back_memory_after_world_close();
-        let saves = std::env::current_dir()?.join("saves");
+        let saves = horizon_core::user_dirs::folder(std::env::current_dir()?, "saves");
         let mut title = self
             .new_title(saves.clone())
             .with_user(|| self.options.player_name());

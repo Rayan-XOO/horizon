@@ -2234,7 +2234,7 @@ mod tests {
     fn first_world_open_admits_block_function() {
         crate::game::native_entity_refs::tests::with_game(|game| {
             let folder = "first-open-block-function";
-            let world = std::env::current_dir().unwrap().join("saves").join(folder);
+            let world = horizon_core::user_dirs::folder(std::env::current_dir().unwrap(), "saves").join(folder);
             let pack = world.join("datapacks/first_open");
             let functions = pack.join("data/first_open/function");
             std::fs::create_dir_all(&functions).unwrap();

@@ -5489,7 +5489,7 @@ mod tests {
             if !closed_stdout {
                 assert_log_lines(std::str::from_utf8(&output.stdout).unwrap());
             }
-            assert_log_lines(&fs::read_to_string(home.join("logs/latest.log")).unwrap());
+            assert_log_lines(&fs::read_to_string(horizon_core::user_dirs::folder(home, "logs").join("latest.log")).unwrap());
             fs::remove_dir_all(home).unwrap();
         }
     }

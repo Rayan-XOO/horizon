@@ -33,9 +33,7 @@ pub fn cache_dir() -> PathBuf {
         .join("resourcepacks")
 }
 pub fn packs_dir() -> PathBuf {
-    std::env::current_dir()
-        .unwrap_or_default()
-        .join("resourcepacks")
+    horizon_core::user_dirs::folder(std::env::current_dir().unwrap_or_default(), "resourcepacks")
 }
 /// `Blaze3D.openPath`: the desktop's handler on the folder (the default file manager).
 pub fn open_folder(dir: &Path) {

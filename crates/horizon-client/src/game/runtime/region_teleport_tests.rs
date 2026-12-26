@@ -504,7 +504,7 @@ fn open_flat_with<'a>(
         rules,
     )
     .unwrap();
-    request.save_root = home.join("saves/regions");
+    request.save_root = horizon_core::user_dirs::folder(home, "saves").join("regions");
     game.load_world(request).unwrap();
     game
 }

@@ -159,7 +159,7 @@ pub(in crate::game) mod tests {
         )
         .unwrap();
         game.build_registries();
-        let folder = home.join("saves/viewed").to_string_lossy().into_owned();
+        let folder = horizon_core::user_dirs::folder(home, "saves").join("viewed").to_string_lossy().into_owned();
         game.load_world(
             crate::game::world_loading::WorldRequest::new(
                 &folder,

@@ -254,6 +254,33 @@ impl Game<'_> {
         )
     }
 
+    /// The Android close X of the creative screen for a GUI of w x h, for the touch
+    /// input, which has no batch at hand.
+    pub(super) fn creative_close_rect_sized(&self, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        let android = cfg!(target_os = "android");
+        let (overlay_right, overlay_bottom) = if android {
+            let mode = self.settings.horizon.overlay;
+            let bottom = crate::perf_overlay::box_bottom(mode);
+            let right = if bottom > 0.0 {
+                crate::perf_overlay::BOX_MARGIN + 140.0
+            } else {
+                0.0
+            };
+            (right, bottom)
+        } else {
+            (0.0, 0.0)
+        };
+        let layout = horizon_client::creative::layout_on_screen(
+            w,
+            h,
+            overlay_right,
+            overlay_bottom,
+            self.creative_screen.pages() > 1,
+            android,
+        );
+        horizon_client::creative::close_rect(layout, w, h, overlay_right, overlay_bottom)
+    }
+
     pub(super) fn creative_origin(&self, batch: &HudBatch) -> (f32, f32) {
         let l = self.creative_layout(batch);
         (l.ox, l.oy)

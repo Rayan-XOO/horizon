@@ -269,7 +269,7 @@ fn copy_resource_pack(pack: &Path, world: &Path, expected: &str) -> Result<(), D
         log::error!("Realms: the resource pack's hash is {actual}, not {expected}");
         return Err(DownloadError::failed("the resource pack's hash"));
     }
-    let target = world.join("resourcepacks/resources.zip");
+    let target = horizon_core::user_dirs::folder(world, "resourcepacks").join("resources.zip");
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(DownloadError::failed)?;
     }
@@ -902,7 +902,7 @@ mod tests {
     fn an_archive_unpacks_into_a_named_world() {
         let dir = scratch("unpack");
         let archive = packed_world(&dir, "Old name");
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         let progress = DownloadProgress::default();
         let world = extract_archive(&archive, "Friends", &saves, &progress).unwrap();
         assert_eq!(world.file_name().unwrap(), "Friends");
@@ -927,7 +927,7 @@ mod tests {
     #[test]
     fn a_world_name_is_made_into_a_free_folder() {
         let dir = scratch("names");
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         fs::create_dir_all(&saves).unwrap();
         fs::create_dir_all(saves.join("Friends-3")).unwrap();
         fs::write(saves.join("Friends-3/level.dat"), b"nbt").unwrap();
@@ -975,7 +975,7 @@ mod tests {
         let dir = scratch("cancel-extracting");
         let archive = dir.join("world.tar.gz");
         one_entry_archive(&archive, "world/marker", b"complete");
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         let progress = DownloadProgress::default();
         let world = extract_archive_inner(&archive, "Friends", &saves, || progress.cancel())
             .expect("cancellation after extraction starts must not interrupt it");
@@ -990,7 +990,7 @@ mod tests {
         let dir = scratch("cancel-before-extracting");
         let archive = dir.join("world.tar.gz");
         one_entry_archive(&archive, "world/marker", b"complete");
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         let progress = DownloadProgress::default();
         progress.cancel();
 
@@ -1028,7 +1028,7 @@ mod tests {
         let dir = scratch("outside");
         let archive = dir.join("evil.tar.gz");
         one_entry_archive(&archive, "../evil.txt", b"bad");
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         let world =
             extract_archive(&archive, "Friends", &saves, &DownloadProgress::default()).unwrap();
         assert!(!saves.join("evil.txt").exists());
@@ -1063,7 +1063,7 @@ mod tests {
         write_test_data(&mut gz, b"nbt");
         gz.write_all(&[0u8; 1024]).unwrap();
         gz.finish().unwrap();
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         let world =
             extract_archive(&archive, "Friends", &saves, &DownloadProgress::default()).unwrap();
         assert_eq!(fs::read(world.join("a".repeat(120))).unwrap(), b"nbt");
@@ -1081,7 +1081,7 @@ mod tests {
             fs::metadata(&archive).unwrap().len() < 1024,
             "the synthetic bomb must stay small compressed"
         );
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         assert_eq!(
             extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
             Err(DownloadError::TooLarge)
@@ -1104,7 +1104,7 @@ mod tests {
         }
         gz.write_all(&[0u8; 1024]).unwrap();
         gz.finish().unwrap();
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         assert_eq!(
             extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
             Err(DownloadError::TooLarge)
@@ -1125,7 +1125,7 @@ mod tests {
         write_test_data(&mut gz, &vec![0u8; 2048]);
         gz.write_all(&[0u8; 1024]).unwrap();
         gz.finish().unwrap();
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         assert_eq!(
             extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
             Err(DownloadError::TooLarge)
@@ -1140,7 +1140,7 @@ mod tests {
         let dir = scratch("extract-cap-skipped-entry");
         let archive = dir.join("skipped-entry.tar.gz");
         one_entry_archive(&archive, "../skipped.bin", &vec![0u8; 2048]);
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         assert_eq!(
             extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
             Err(DownloadError::TooLarge)
@@ -1161,7 +1161,7 @@ mod tests {
         write_test_data(&mut gz, &vec![0u8; 2048]);
         gz.write_all(&[0u8; 1024]).unwrap();
         gz.finish().unwrap();
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         assert_eq!(
             extract_archive_capped(&archive, "Friends", &saves, 1024, || {}),
             Err(DownloadError::TooLarge)

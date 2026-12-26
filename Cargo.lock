@@ -3499,6 +3499,7 @@ dependencies = [
  "horizon-chat-filter",
  "horizon-chunk-native",
  "horizon-client",
+ "horizon-core",
  "horizon-engine-slots",
  "horizon-guest-stack",
  "horizon-hooks",

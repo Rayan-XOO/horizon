@@ -3058,8 +3058,7 @@ impl Game<'_> {
         Self::mod_data_root().join(mod_id)
     }
     pub(super) fn mod_data_root() -> PathBuf {
-        Self::game_dir()
-            .join(mod_list::DIR)
+        horizon_core::user_dirs::folder(Self::game_dir(), mod_list::DIR)
             .join(".horizon-mod-data")
     }
     /// The game's `config/` folder beside `options.txt`, shared by every mod

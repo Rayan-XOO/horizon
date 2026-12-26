@@ -5924,6 +5924,11 @@ impl Renderer {
     }
 
     /// Classifies this renderer's active GPU adapter + system RAM for first-launch presets.
+    /// The active GPU adapter's name (`AdapterInfo::name`), for Android hardware tiering.
+    pub fn adapter_name(&self) -> String {
+        self.adapter.get_info().name
+    }
+
     pub fn hardware_tier(&self) -> crate::graphics::HardwareTier {
         crate::graphics::detect_hardware_tier(&self.adapter.get_info(), horizon_system::ram_bytes())
     }

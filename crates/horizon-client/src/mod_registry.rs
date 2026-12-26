@@ -173,7 +173,7 @@ pub fn install(
     let v = installable(index, p)
         .ok_or_else(|| format!("{} has no version this game can install", p.name))?;
     let relative = format!("{}/{id}.hmod", crate::mod_list::DIR);
-    let target = home.join(&relative);
+    let target = horizon_core::user_dirs::folder(home, crate::mod_list::DIR).join(format!("{id}.hmod"));
     // Share the entire read/modify/write transaction with the launcher's installers.
     let _lock = horizon_mod_package::install_lock::lock_home(home)
         .map_err(|e| format!("cannot lock mod browser in {}: {e}", home.display()))?;
@@ -182,8 +182,7 @@ pub fn install(
     let old_file = ours.and_then(|i| list.entries[i]["file"].as_str().map(str::to_owned));
     // A missing file does not relinquish the launcher's native pin or change its kind.
     if (ours.is_some() && old_file.as_deref() != Some(relative.as_str()))
-        || home
-            .join(crate::mod_list::NATIVE_DIR)
+        || horizon_core::user_dirs::folder(home, crate::mod_list::NATIVE_DIR)
             .join(format!("{id}.hmod"))
             .exists()
     {
@@ -207,7 +206,7 @@ pub fn install(
     }
     // Never over a mod the player put there themselves.
     let theirs = target.exists() && old_file.as_deref() != Some(relative.as_str());
-    if theirs || home.join(crate::mod_list::DIR).join(id).is_dir() {
+    if theirs || horizon_core::user_dirs::folder(home, crate::mod_list::DIR).join(id).is_dir() {
         return Err(format!(
             "a mod with the id {id} is already in {}: move it away first",
             crate::mod_list::DIR
@@ -355,7 +354,7 @@ impl Installed {
         {
             return Some(version.to_owned());
         }
-        let path: PathBuf = home.join(crate::mod_list::DIR).join(format!("{id}.hmod"));
+        let path: PathBuf = horizon_core::user_dirs::folder(home, crate::mod_list::DIR).join(format!("{id}.hmod"));
         horizon_mod_package::Package::read(&path)
             .ok()
             .filter(|p| p.manifest.id == id)

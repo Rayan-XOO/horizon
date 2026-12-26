@@ -111,11 +111,73 @@ fn overlay_texel(overlay: u32) -> vec4<f32> {
 // Horizon Extras' dynamic lights (dynamic_light.rs): the block light, in the vertex's units
 // (16 per level), a vertex at camera-relative `pos` gets from the frame's light sources, one
 // level less per block. time.z of them are set: none when the extra is off, so no loop runs.
+// Adreno OpenGL ES fails to link a program that reads a uniform array at a
+// variable index, with an empty driver log (as the Clouds program did before
+// its colours were picked by a switch). Constant indices only.
+fn dynamic_light_at(i: u32) -> vec4<f32> {
+    switch i {
+        case 0u: { return globals.dynamic_lights[0]; }
+        case 1u: { return globals.dynamic_lights[1]; }
+        case 2u: { return globals.dynamic_lights[2]; }
+        case 3u: { return globals.dynamic_lights[3]; }
+        case 4u: { return globals.dynamic_lights[4]; }
+        case 5u: { return globals.dynamic_lights[5]; }
+        case 6u: { return globals.dynamic_lights[6]; }
+        case 7u: { return globals.dynamic_lights[7]; }
+        case 8u: { return globals.dynamic_lights[8]; }
+        case 9u: { return globals.dynamic_lights[9]; }
+        case 10u: { return globals.dynamic_lights[10]; }
+        case 11u: { return globals.dynamic_lights[11]; }
+        case 12u: { return globals.dynamic_lights[12]; }
+        case 13u: { return globals.dynamic_lights[13]; }
+        case 14u: { return globals.dynamic_lights[14]; }
+        default: { return globals.dynamic_lights[15]; }
+    }
+}
+// Adreno OpenGL ES fails to link a program that reads a uniform array at a
+// variable index, with an empty driver log (as the Clouds program did before
+// its colours were picked by a switch). Constant indices only.
+fn colored_light_at(i: u32) -> vec4<f32> {
+    switch i {
+        case 0u: { return globals.colored_lights[0]; }
+        case 1u: { return globals.colored_lights[1]; }
+        case 2u: { return globals.colored_lights[2]; }
+        case 3u: { return globals.colored_lights[3]; }
+        case 4u: { return globals.colored_lights[4]; }
+        case 5u: { return globals.colored_lights[5]; }
+        case 6u: { return globals.colored_lights[6]; }
+        case 7u: { return globals.colored_lights[7]; }
+        case 8u: { return globals.colored_lights[8]; }
+        case 9u: { return globals.colored_lights[9]; }
+        case 10u: { return globals.colored_lights[10]; }
+        case 11u: { return globals.colored_lights[11]; }
+        case 12u: { return globals.colored_lights[12]; }
+        case 13u: { return globals.colored_lights[13]; }
+        case 14u: { return globals.colored_lights[14]; }
+        case 15u: { return globals.colored_lights[15]; }
+        case 16u: { return globals.colored_lights[16]; }
+        case 17u: { return globals.colored_lights[17]; }
+        case 18u: { return globals.colored_lights[18]; }
+        case 19u: { return globals.colored_lights[19]; }
+        case 20u: { return globals.colored_lights[20]; }
+        case 21u: { return globals.colored_lights[21]; }
+        case 22u: { return globals.colored_lights[22]; }
+        case 23u: { return globals.colored_lights[23]; }
+        case 24u: { return globals.colored_lights[24]; }
+        case 25u: { return globals.colored_lights[25]; }
+        case 26u: { return globals.colored_lights[26]; }
+        case 27u: { return globals.colored_lights[27]; }
+        case 28u: { return globals.colored_lights[28]; }
+        case 29u: { return globals.colored_lights[29]; }
+        case 30u: { return globals.colored_lights[30]; }
+        default: { return globals.colored_lights[31]; }
+    }
+}
 fn dynamic_block_light(pos: vec3<f32>) -> f32 {
     let count = min(u32(globals.time.z), 16u);
     var level = 0.0;
     for (var i = 0u; i < count; i++) {
-        let l = globals.dynamic_lights[i];
+        let l = dynamic_light_at(i);
         level = max(level, l.w - distance(pos, l.xyz));
     }
     return level * 16.0;
@@ -123,8 +185,8 @@ fn dynamic_block_light(pos: vec3<f32>) -> f32 {
 fn native_colored_light(pos: vec3<f32>) -> vec3<f32> {
     var rgb = vec3(0.0);
     for (var i = 0u; i < min(globals.colored_count.x, 16u); i++) {
-        let at = globals.colored_lights[i * 2u];
-        let color = globals.colored_lights[i * 2u + 1u];
+        let at = colored_light_at(i * 2u);
+        let color = colored_light_at(i * 2u + 1u);
         rgb += color.rgb * max(0.0, 1.0 - distance(pos, at.xyz) / at.w) * color.a;
     }
     return min(rgb, vec3(1.0));

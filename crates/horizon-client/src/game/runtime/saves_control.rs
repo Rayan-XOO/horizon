@@ -15,7 +15,7 @@ pub(super) const HELP: &[&str] = &[
 ];
 
 fn saves() -> Result<PathBuf> {
-    Ok(std::env::current_dir()?.join("saves"))
+    Ok(horizon_core::user_dirs::folder(std::env::current_dir()?, "saves"))
 }
 
 impl Game<'_> {

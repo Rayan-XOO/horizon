@@ -17,9 +17,9 @@ impl Fixture {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(root.join("saves")).unwrap();
+        fs::create_dir_all(horizon_core::user_dirs::folder(root, "saves")).unwrap();
         Self {
-            title: Title::new(root.join("saves"), &root, ""),
+            title: Title::new(horizon_core::user_dirs::folder(root, "saves"), &root, ""),
             root,
         }
     }

@@ -236,7 +236,7 @@ fn disabled_notifications_still_log_single_line_anomalies() {
     };
     view(&*sink, 1, Pass::Load, 1, &[item]);
     assert!(drain(&*sink).is_empty());
-    let log = fs::read_to_string(scratch.0.join("logs/antidupe.log")).unwrap();
+    let log = fs::read_to_string(horizon_core::user_dirs::folder(scratch.0, "logs").join("antidupe.log")).unwrap();
     assert_eq!(log.lines().count(), 1);
     assert!(log.contains("CountInflation"));
 }

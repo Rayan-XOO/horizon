@@ -200,8 +200,8 @@ fn bundles_dir() -> PathBuf {
 }
 fn saves_dir() -> PathBuf {
     std::env::current_dir()
-        .map(|dir| dir.join("saves"))
-        .unwrap_or_else(|_| PathBuf::from("saves"))
+        .map(|dir| horizon_core::user_dirs::folder(dir, "saves"))
+        .unwrap_or_else(|_| horizon_core::user_dirs::relative("saves"))
 }
 fn stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()

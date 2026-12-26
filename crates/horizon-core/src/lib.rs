@@ -43,6 +43,7 @@ pub mod random;
 pub mod release;
 pub mod run;
 pub mod storage;
+pub mod user_dirs;
 pub mod text;
 pub mod ticker_seq;
 pub mod ticks;

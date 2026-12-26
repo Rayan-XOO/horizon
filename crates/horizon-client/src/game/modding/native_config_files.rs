@@ -1160,7 +1160,7 @@ mod tests {
         let mut root = Root::new("bulk");
         root.0.bulk = true;
         let root = &root.0;
-        let settings = root.path.join("horizon-mods/.horizon-mod-data");
+        let settings = horizon_core::user_dirs::folder(root.path, "horizon-mods").join(".horizon-mod-data");
         fs::create_dir_all(settings.join("fd")).unwrap();
         fs::write(settings.join("fd/enabled"), b"true").unwrap();
         as_mod("fd", || {
@@ -1329,7 +1329,7 @@ mod tests {
         log::set_logger(&SettingsLog).unwrap();
         log::set_max_level(log::LevelFilter::Warn);
         let scratch = Root::new("world-lifecycle");
-        let saves = scratch.0.path.join("saves");
+        let saves = horizon_core::user_dirs::folder(scratch.0.path, "saves");
         let world = saves.join("Bulk World");
         let request = |create: bool| {
             let rules = std::sync::Arc::new(horizon_client::gamerules::RuleRegistry::vanilla());

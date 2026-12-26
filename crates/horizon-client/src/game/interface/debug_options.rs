@@ -673,7 +673,7 @@ mod tests {
             None,
         )
         .unwrap();
-        game.title = Some(game.new_title(std::path::PathBuf::from("saves")));
+        game.title = Some(game.new_title(horizon_core::user_dirs::relative("saves")));
         game
     }
 

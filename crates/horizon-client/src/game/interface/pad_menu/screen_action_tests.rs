@@ -168,7 +168,7 @@ fn controller_and_keyboard_act_on_the_same_mod_widgets_without_moving_hidden_con
             game.settings.controller.enabled = true;
             game.settings.controller.scroll_speed = 40.0;
             let root = tempfile::tempdir().unwrap();
-            game.title = Some(Title::new(root.path().join("saves"), root.path(), ""));
+            game.title = Some(Title::new(horizon_core::user_dirs::folder(root.path(), "saves"), root.path(), ""));
             game.screen = Screen::Playing;
             draw(game);
 

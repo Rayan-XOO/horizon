@@ -2374,7 +2374,7 @@ mod tests {
         crate::game::native_entity_refs::tests::with_game(|game| {
             use horizon_client::title::{Mode, Title, list_worlds};
             let scratch = tempfile::tempdir().unwrap();
-            let saves = scratch.path().join("saves");
+            let saves = horizon_core::user_dirs::folder(scratch.path(), "saves");
             horizon_client::save::Level {
                 name: "Moor".into(),
                 ..Default::default()

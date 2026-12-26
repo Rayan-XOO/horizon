@@ -6,7 +6,7 @@ authors = ["Horizon"]
 api = "0.2"
 side = "client"
 builtin = true
-default_enabled = false
+default_enabled = true
 capabilities = ["registries"]
 legacy_enabled_from = [
     { file = "horizon-extras.txt", key = "mouseTweaks" },

@@ -164,7 +164,7 @@ fn invalid_startup_settings_publish_and_report_refusals_on_both_sides() {
             let dir = tempfile::tempdir().unwrap();
             let game = dir.path().join("game");
             let player = dir.path().join("player");
-            let package = game.join("horizon-mods/example");
+            let package = horizon_core::user_dirs::folder(game, "horizon-mods").join("example");
             fs::create_dir_all(&package).unwrap();
             fs::create_dir_all(&player).unwrap();
             let module = wat::parse_str(

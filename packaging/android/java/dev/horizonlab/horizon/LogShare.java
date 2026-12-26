@@ -44,8 +44,8 @@ final class LogShare {
         String stamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.ROOT).format(new Date());
         File zip = new File(dir, "horizon-logs-" + stamp + ".zip");
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
-            add(out, new File(home, "logs/latest.log"), "logs/latest.log");
-            for (File f : newest(new File(home, "logs"), 5, "latest.log")) add(out, f, "logs/" + f.getName());
+            add(out, Storage.userFile(a, "logs/latest.log"), "logs/latest.log");
+            for (File f : newest(Storage.userFile(a, "logs"), 5, "latest.log")) add(out, f, "logs/" + f.getName());
             for (File f : newest(new File(home, "crash-reports"), 5, null)) add(out, f, "crash-reports/" + f.getName());
             add(out, new File(home, "horizon-graphics.txt"), "horizon-graphics.txt");
             add(out, new File(a.getFilesDir(), "safe-mode.txt"), "safe-mode.txt");

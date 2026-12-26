@@ -49,17 +49,47 @@ public class HorizonDocumentsProvider extends DocumentsProvider {
         return p.equals(b) || p.startsWith(b.endsWith("/") ? b : b + "/");
     }
 
+    /**
+     * The public /sdcard/Horizon folder when the user folders live there directly, else null.
+     */
+    private File publicDir() {
+        try {
+            if (!Storage.publicUserDirs(getContext())) return null;
+            return Storage.sharedDir().getCanonicalFile();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String firstName(String rel) {
+        int slash = rel.indexOf('/');
+        return slash < 0 ? rel : rel.substring(0, slash);
+    }
+
+    /** Inside the game folder, or inside the public Horizon folder its user folders link to. */
+    private boolean allowed(File base, File f) {
+        if (inside(base, f)) return true;
+        File pub = publicDir();
+        return pub != null && inside(pub, f);
+    }
+
     private File fileFor(String docId) throws FileNotFoundException {
         if (docId == null || !docId.startsWith(PREFIX)) throw new FileNotFoundException("bad id: " + docId);
         String rel = docId.substring(PREFIX.length());
         File base = baseDir();
-        File f = rel.isEmpty() ? base : new File(base, rel);
+        File f;
+        File pub = publicDir();
+        if (!rel.isEmpty() && pub != null && Storage.isPublicName(firstName(rel))) {
+            f = new File(pub, rel);
+        } else {
+            f = rel.isEmpty() ? base : new File(base, rel);
+        }
         try {
             f = f.getCanonicalFile();
         } catch (IOException e) {
             throw new FileNotFoundException("bad path: " + docId);
         }
-        if (!inside(base, f)) throw new FileNotFoundException("outside root: " + docId);
+        if (!allowed(base, f)) throw new FileNotFoundException("outside root: " + docId);
         return f;
     }
 
@@ -72,7 +102,16 @@ public class HorizonDocumentsProvider extends DocumentsProvider {
         } catch (IOException ignored) {
         }
         if (p.equals(b)) return PREFIX;
-        if (!inside(base, new File(p))) throw new FileNotFoundException("outside root");
+        if (!inside(base, new File(p))) {
+            // A user folder linked to /sdcard/Horizon: name it by its path in the game folder
+            // (saves/..., logs/...), so the id maps back through the link.
+            File pub = publicDir();
+            if (pub != null && inside(pub, new File(p)) && !p.equals(pub.getPath())) {
+                String pb = pub.getPath();
+                return PREFIX + p.substring(pb.endsWith("/") ? pb.length() : pb.length() + 1);
+            }
+            throw new FileNotFoundException("outside root");
+        }
         return PREFIX + p.substring(b.endsWith("/") ? b.length() : b.length() + 1);
     }
 
@@ -134,17 +173,30 @@ public class HorizonDocumentsProvider extends DocumentsProvider {
         MatrixCursor c = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
         File dir = fileFor(parentDocumentId);
         File[] kids = dir.listFiles();
+        File pub = publicDir();
+        boolean listingRoot = dir.equals(baseDir());
         if (kids != null) {
             File base = baseDir();
             for (File k : kids) {
+                if (listingRoot && pub != null && Storage.isPublicName(k.getName())) continue;
                 File ck;
                 try {
                     ck = k.getCanonicalFile();
                 } catch (IOException e) {
                     continue;
                 }
-                if (!inside(base, ck)) continue;
+                if (!allowed(base, ck)) continue;
                 addRow(c, idFor(ck), ck);
+            }
+        }
+        if (listingRoot && pub != null) {
+            for (String name : Storage.PUBLIC_DIRS) {
+                File k = new File(pub, name);
+                if (!k.isDirectory()) continue;
+                try {
+                    addRow(c, idFor(k.getCanonicalFile()), k);
+                } catch (Exception ignored) {
+                }
             }
         }
         return c;
@@ -216,7 +268,7 @@ public class HorizonDocumentsProvider extends DocumentsProvider {
     @Override
     public boolean isChildDocument(String parentDocumentId, String documentId) {
         try {
-            return inside(fileFor(parentDocumentId), fileFor(documentId));
+            return allowed(fileFor(parentDocumentId), fileFor(documentId));
         } catch (FileNotFoundException e) {
             return false;
         }

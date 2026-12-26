@@ -601,7 +601,7 @@ impl Game<'_> {
         // The window plays against the world's own biome table (its chunks
         // carry the packs' ids past the built-in list, `set_registries`
         // names them through it), as the server thread's copy does.
-        let world = std::env::current_dir()?.join("saves").join(folder);
+        let world = horizon_core::user_dirs::folder(std::env::current_dir()?, "saves").join(folder);
         let enabled_features = horizon_client::save::Level::read(&world)
             .map(|l| l.enabled_features)
             .unwrap_or_default();
@@ -754,8 +754,7 @@ impl Game<'_> {
         // IntegratedServer.getWorldScreenshotFile: the client grabs the frame
         // the Select World list shows, and needs the save folder for it.
         self.world_icon = Some(WorldIcon {
-            path: std::env::current_dir()?
-                .join("saves")
+            path: horizon_core::user_dirs::folder(std::env::current_dir()?, "saves")
                 .join(&folder)
                 .join("icon.png"),
             last_attempt: None,
@@ -1035,7 +1034,7 @@ impl Game<'_> {
     ) -> Result<()> {
         // The mods' server configs, read before the server starts.
         if let Ok(dir) = std::env::current_dir() {
-            self.native_configs_server_start(&dir.join("saves").join(&launch.folder), false);
+            self.native_configs_server_start(&horizon_core::user_dirs::folder(&dir, "saves").join(&launch.folder), false);
             // Services.create(gameDirectory): the integrated server's and
             // its LAN guests' nameToIdCache, which their joins fill.
             super::dedicated::load_integrated_user_cache(&dir);

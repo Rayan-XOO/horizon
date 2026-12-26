@@ -688,6 +688,7 @@ function applyLang() {
     if (el) el.textContent = tr3(text[0], text[1]);
   }
   if (N.version) document.title = 'Horizon ' + N.version;
+  localizeLayoutTemplates();
 }
 const DYNAMIC = {};
 function setText(id, ru, en) { DYNAMIC[id] = [ru, en]; const el = $(id); if (el) el.textContent = tr3(ru, en); }
@@ -2174,8 +2175,42 @@ function options(el, list, value) {
   }
   el.value = value || '';
 }
+
+/** Built-in layout names are stored in the language of the install. Show them in the current language. */
+const BUILTIN_LAYOUT_NAMES = [
+  { names: ['Horizon (обычная)', 'Horizon (classic)', 'Horizon (default)', 'Horizon (звичайна)'], ru: 'Horizon (обычная)', en: 'Horizon (classic)' },
+  { names: ['Простая', 'Simple', 'Проста'], ru: 'Простая', en: 'Simple' },
+  { names: ['ПК (клавиши)', 'PC (keys)', 'ПК (клавіші)'], ru: 'ПК (клавиши)', en: 'PC (keys)' },
+  { names: ['ПК (кнопки со словами)', 'PC (worded keys)', 'ПК (кнопки зі словами)'], ru: 'ПК (кнопки со словами)', en: 'PC (worded keys)' },
+  { names: ['ПК (серые)', 'ПК (серые, как на картинке)', 'PC (grey)', 'PC (gray)', 'PC (grey, as in the picture)', 'ПК (сірі)'], ru: 'ПК (серые)', en: 'PC (grey)' },
+  { names: ['Пустая', 'Empty', 'Порожня'], ru: 'Пустая', en: 'Empty' },
+  { names: ['Modern'], ru: 'Modern', en: 'Modern' },
+  { names: ['Classic'], ru: 'Classic', en: 'Classic' },
+  { names: ['PvP'], ru: 'PvP', en: 'PvP' },
+  { names: ['Bedrock'], ru: 'Bedrock', en: 'Bedrock' }
+];
+function displayLayoutName(name) {
+  for (const row of BUILTIN_LAYOUT_NAMES) {
+    if (row.names.includes(name)) return t(row.ru, row.en);
+  }
+  return name;
+}
+function localizeLayoutTemplates() {
+  const sel = $('layoutTemplate');
+  if (!sel) return;
+  const labels = {
+    horizon: t('Horizon (обычная)', 'Horizon (classic)'),
+    simple: t('Простая', 'Simple'),
+    bedrock: 'Bedrock',
+    pc: t('ПК (клавиши)', 'PC (keys)'),
+    empty: t('Пустая', 'Empty')
+  };
+  for (const op of sel.options) {
+    if (labels[op.value]) op.textContent = labels[op.value];
+  }
+}
 function syncProfiles() {
-  const list = profiles.map(p => [p.id, p.name]);
+  const list = profiles.map(p => [p.id, displayLayoutName(p.name)]);
   options($('touchProfile'), list, activeProfile.id);
   options($('quickLayout'), list, activeProfile.id);
   options($('layout'), list, activeProfile.id);
@@ -2183,7 +2218,7 @@ function syncProfiles() {
   if ($('layoutDelete')) $('layoutDelete').disabled = profiles.length === 1;
 }
 function syncLayoutSelect() {
-  const list = profiles.map(p => [p.id, p.name]);
+  const list = profiles.map(p => [p.id, displayLayoutName(p.name)]);
   options($('layout'), list, activeProfile.id);
 }
 function selectProfile(id) {

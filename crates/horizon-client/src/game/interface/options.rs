@@ -265,7 +265,7 @@ impl Game<'_> {
     }
     /// `shaderpacks/` in the game folder.
     pub(super) fn shader_packs_dir() -> std::path::PathBuf {
-        Self::game_dir().join(horizon_client::shader_pack_list::DIR)
+        horizon_core::user_dirs::folder(Self::game_dir(), horizon_client::shader_pack_list::DIR)
     }
     pub(super) fn gui_size(&self) -> (f32, f32) {
         let size = self
@@ -671,7 +671,7 @@ impl Game<'_> {
                     super::packs::open_folder(&dir);
                 }
                 Event::OpenModFolder => {
-                    let dir = Self::game_dir().join(horizon_client::mod_list::DIR);
+                    let dir = horizon_core::user_dirs::folder(Self::game_dir(), horizon_client::mod_list::DIR);
                     let _ = std::fs::create_dir_all(&dir);
                     super::packs::open_folder(&dir);
                 }

@@ -2962,7 +2962,7 @@ mod tests {
     fn a_joined_servers_icon_replaces_only_its_entrys_icon() {
         let dir =
             std::env::temp_dir().join(format!("horizon-mp-server-data-{}", std::process::id()));
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let file = servers_file(&saves);
         let shown = vec![
@@ -3046,7 +3046,7 @@ mod tests {
     #[ignore = "daily"]
     fn arrow_keys_select_servers_and_shift_moves_them() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-keys-{}", std::process::id()));
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let file = servers_file(&saves);
         let list: Vec<ServerEntry> = ["a", "b", "c"]
@@ -3096,7 +3096,7 @@ mod tests {
     #[ignore = "daily"]
     fn enter_joins_the_selected_server() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-enter-{}", std::process::id()));
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let file = servers_file(&saves);
         let list = vec![
@@ -3132,7 +3132,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_server_dragged_by_its_row_moves_and_is_saved_on_release() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-drag-{}", std::process::id()));
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let file = servers_file(&saves);
         let list: Vec<ServerEntry> = ["a", "b", "c", "d"]
@@ -3197,7 +3197,7 @@ mod tests {
     #[ignore = "daily"]
     fn icon_arrows_join_and_move_servers() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-arrows-{}", std::process::id()));
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let file = servers_file(&saves);
         let names = ["a", "b", "c"];
@@ -3271,7 +3271,7 @@ mod tests {
     #[ignore = "daily"]
     fn delete_asks_before_removing_the_server() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-delete-{}", std::process::id()));
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let file = servers_file(&saves);
         let list = vec![
@@ -3341,7 +3341,7 @@ mod tests {
     #[ignore = "daily"]
     fn edit_cycles_and_saves_the_server_resource_pack_setting() {
         let dir = std::env::temp_dir().join(format!("horizon-mp-packs-{}", std::process::id()));
-        let saves = dir.join("saves");
+        let saves = horizon_core::user_dirs::folder(dir, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let file = servers_file(&saves);
         let mut entry = ServerEntry::new("Packs", "127.0.0.1:4");

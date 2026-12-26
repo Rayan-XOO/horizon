@@ -150,7 +150,7 @@ impl StartupMenu {
         self.root = root;
         if self.title.is_none() {
             let mut title = Title::new(
-                std::env::current_dir().unwrap_or_default().join("saves"),
+                horizon_core::user_dirs::folder(std::env::current_dir().unwrap_or_default(), "saves"),
                 &self.root,
                 splashes,
             );
@@ -727,7 +727,7 @@ impl Loading {
                     packs::open_folder(&dir);
                 }
                 Event::OpenModFolder => {
-                    let dir = Game::game_dir().join(horizon_client::mod_list::DIR);
+                    let dir = horizon_core::user_dirs::folder(Game::game_dir(), horizon_client::mod_list::DIR);
                     let _ = std::fs::create_dir_all(&dir);
                     packs::open_folder(&dir);
                 }
@@ -1670,7 +1670,7 @@ mod tests {
         crate::game::native_entity_refs::tests::run_on_guest_stack(|| {
             let scratch = tempfile::tempdir().unwrap();
             let title = Title::new(
-                scratch.path().join("saves"),
+                horizon_core::user_dirs::folder(scratch.path(), "saves"),
                 scratch.path(),
                 "Selected splash!",
             );
@@ -1806,7 +1806,7 @@ mod tests {
     #[test]
     fn a_server_joined_at_start_is_kept_in_the_server_list() {
         let root = std::env::temp_dir().join(format!("horizon-quick-play-{}", std::process::id()));
-        let saves = root.join("saves");
+        let saves = horizon_core::user_dirs::folder(root, "saves");
         std::fs::create_dir_all(&saves).unwrap();
         let entry = quick_play_server(&saves, "play.example.org:25570", "Player".into());
         assert!(
@@ -2111,7 +2111,7 @@ mod tests {
         assert!(loading.settings.resource_packs.is_empty());
 
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            game.title = Some(game.new_title(PathBuf::from("saves")));
+            game.title = Some(game.new_title(horizon_core::user_dirs::relative("saves")));
             game.open_options_at(true, Page::Packs);
             // `MouseHandler.onDrop` logs the input with the framerate tracker,
             // so the drop stamps last_input like any other input.
@@ -2314,7 +2314,7 @@ mod quirk_tests {
             "horizon-editbox-quirk-{}",
             std::process::id()
         ));
-        let saves = root.join("saves");
+        let saves = horizon_core::user_dirs::folder(root, "saves");
         std::fs::create_dir_all(saves.join("World")).unwrap();
         crate::save::write_dat(
             &saves.join("World").join("level.dat"),

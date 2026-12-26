@@ -1051,7 +1051,7 @@ mod tests {
         let mods = vec![ModEntry::new("quit", Box::new(QuitMod(log.clone())))].into();
         mod_platform::testing::with_mods(mods, || {
             crate::game::native_entity_refs::tests::with_client_game(|game| {
-                game.title = Some(game.new_title(game.save.root.join("saves")));
+                game.title = Some(game.new_title(horizon_core::user_dirs::folder(game.save.root, "saves")));
                 let batch = HudBatch::scratch([854, 480]);
                 let screen = game.title_screen_view(&batch).unwrap();
                 let event_loop = TestLoop::default();

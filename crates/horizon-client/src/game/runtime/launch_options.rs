@@ -166,7 +166,7 @@ impl Options {
         // Vanilla's quick play (Main, QuickPlay.joinSingleplayerWorld): only a
         // world that exists opens; else the title screen. --world also creates one.
         if let Some(world) = o.quick_play.take() {
-            let path = std::env::current_dir()?.join("saves").join(&world);
+            let path = horizon_core::user_dirs::folder(std::env::current_dir()?, "saves").join(&world);
             if horizon_client::save::level_dat_path(&path).is_file() {
                 o.world = Some(world);
             } else {
@@ -252,7 +252,7 @@ impl Options {
             mods: mods::ModsState {
                 installation_side,
                 jar_side,
-                overrides_dir: context.game_dir.join(horizon_mod_package::mod_list::DIR),
+                overrides_dir: horizon_core::user_dirs::folder(&context.game_dir, horizon_mod_package::mod_list::DIR),
                 dev: context.dev_mods,
                 ..Default::default()
             },

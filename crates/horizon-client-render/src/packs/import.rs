@@ -225,7 +225,7 @@ mod tests {
         zip.write_all(&fs::read(pack.join("pack.mcmeta")).unwrap())
             .unwrap();
         zip.finish().unwrap();
-        let dir = root.join("resourcepacks");
+        let dir = horizon_core::user_dirs::folder(root, "resourcepacks");
         copy_pack(&pack, &dir).unwrap();
         copy_pack(&zip_path, &dir).unwrap();
         assert_eq!(
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn collisions_and_self_copies_leave_existing_files_untouched() {
         let root = scratch("refused");
-        let dir = root.join("resourcepacks");
+        let dir = horizon_core::user_dirs::folder(root, "resourcepacks");
         let pack = root.join("Pack");
         folder(&pack);
         copy_pack(&pack, &dir).unwrap();
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn a_drop_copies_the_packs_and_names_the_entries_that_are_not() {
         let root = scratch("leftover");
-        let dir = root.join("resourcepacks");
+        let dir = horizon_core::user_dirs::folder(root, "resourcepacks");
         let pack = root.join("Pack");
         folder(&pack);
         fs::write(root.join("screenshot.png"), b"png").unwrap();
@@ -325,7 +325,7 @@ mod tests {
         let other = root.join("Other");
         folder(&other);
         std::os::unix::fs::symlink(&pack, pack.join("loop")).unwrap();
-        let dir = root.join("resourcepacks");
+        let dir = horizon_core::user_dirs::folder(root, "resourcepacks");
         let refused = DropOutcome {
             symlink: true,
             ..DropOutcome::default()
@@ -364,7 +364,7 @@ mod tests {
         folder(&pack);
         // A socket is neither a file nor a folder: the copy stops there.
         let _socket = std::os::unix::net::UnixListener::bind(pack.join("socket")).unwrap();
-        let dir = root.join("resourcepacks");
+        let dir = horizon_core::user_dirs::folder(root, "resourcepacks");
         let outcome = import_dropped(
             std::slice::from_ref(&pack),
             &dir,

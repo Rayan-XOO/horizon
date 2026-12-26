@@ -300,7 +300,7 @@ fn artifact_shipped_beside_package_is_ignored() {
         (func (export "answer") (result i32) i32.const 42))"#,
     )
     .unwrap();
-    let package = dir.path().join("mods/planted");
+    let package = horizon_core::user_dirs::folder(dir.path(), "mods").join("planted");
     fs::create_dir_all(&package).unwrap();
     fs::write(package.join("mod.wasm"), &bytes).unwrap();
     fs::write(package.join("horizon-mod.toml"), format!(

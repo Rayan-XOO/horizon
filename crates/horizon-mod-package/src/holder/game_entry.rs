@@ -354,7 +354,7 @@ mod tests {
             let install = data.join("versions/game");
             let game = root_path.join("instance");
             let home = if separate {
-                root_path.join("logs")
+                horizon_core::user_dirs::folder(root_path, "logs")
             } else {
                 game.clone()
             };

@@ -97,24 +97,78 @@ pub(super) fn launch_world(options: &Options) -> Option<&str> {
 /// playing game's resident set -- the largest of all of them -- with nothing
 /// to say which loader held it, and 13 of the trace's 17 lanes were
 /// indistinguishable.
-pub(super) fn named_scope<'scope, T: Send + 'scope>(
+/// What named_scope hands back: a running scoped thread, or, when the OS
+/// refused one, the step to run on the thread that joins it. join answers
+/// like ScopedJoinHandle::join.
+pub(super) enum ScopedLoad<'scope, T> {
+    Thread(std::thread::ScopedJoinHandle<'scope, T>),
+    Later(Box<dyn FnOnce() -> T + Send + 'scope>),
+}
+impl<T> ScopedLoad<'_, T> {
+    pub(super) fn join(self) -> std::thread::Result<T> {
+        match self {
+            Self::Thread(handle) => handle.join(),
+            Self::Later(f) => Ok(f()),
+        }
+    }
+}
+
+/// A scoped thread for one step of the resource load, or the step itself back
+/// when the OS kept refusing a thread with WouldBlock (EAGAIN: the thread
+/// limit, or memory for the stack, is exhausted for the moment), so the caller
+/// runs the step inline instead of panicking. Low-end phones with few cores hit
+/// this while the loaders start together (GitHub issue #34). Any other error
+/// still panics, as Scope::spawn does.
+pub(super) fn named_scope<'scope, T: Send + 'scope, F>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     name: &str,
-    f: impl FnOnce() -> T + Send + 'scope,
-) -> std::thread::ScopedJoinHandle<'scope, T> {
+    f: F,
+) -> ScopedLoad<'scope, T>
+where
+    F: FnOnce() -> T + Send + 'scope,
+{
     #[cfg(test)]
     let inherited = mod_api::testing::inherit_mods(move |_: &()| f());
     #[cfg(test)]
     let f = move || inherited(&());
-    horizon_guest_stack::builder()
-        // Linux keeps 15 bytes of a thread name: a short prefix keeps them apart
-        // ("horizon-load-core" and "horizon-load-collision" would both read
-        // "horizon-load-co").
-        .name(format!("load-{name}"))
-        .spawn_scoped(scope, f)
-        // `Scope::spawn`, which this replaces, panics when the OS refuses a
-        // thread. Keeping that: a resource load cannot go on without it.
-        .expect("resource loader thread")
+    // The closure waits in slot until a thread takes it, so a failed spawn gives it back.
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(f)));
+    let mut attempt = 0u64;
+    loop {
+        let taken = std::sync::Arc::clone(&slot);
+        let spawned = horizon_guest_stack::builder()
+            // Linux keeps 15 bytes of a thread name: a short prefix keeps them apart
+            // ("horizon-load-core" and "horizon-load-collision" would both read
+            // "horizon-load-co").
+            .name(format!("load-{name}"))
+            .spawn_scoped(scope, move || {
+                let f = taken
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .expect("resource loader closure");
+                f()
+            });
+        match spawned {
+            Ok(handle) => return ScopedLoad::Thread(handle),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                log::warn!(
+                    "Horizon: no thread for resource loader {name} ({e}); running it on the loading thread"
+                );
+                let f = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                    .expect("resource loader closure");
+                return ScopedLoad::Later(Box::new(f));
+            }
+            Err(e) => panic!("resource loader thread: {e}"),
+        }
+    }
 }
 
 /// A step of the resource load: on its own scoped thread, or, when the
@@ -132,7 +186,10 @@ impl<'scope, T: Send + 'scope> Step<'scope, T> {
         f: impl FnOnce() -> T + Send + 'scope,
     ) -> Self {
         if parallel {
-            Self::Thread(named_scope(scope, name, f))
+            match named_scope(scope, name, f) {
+                ScopedLoad::Thread(handle) => Self::Thread(handle),
+                ScopedLoad::Later(f) => Self::Later(f),
+            }
         } else {
             Self::Later(Box::new(f))
         }

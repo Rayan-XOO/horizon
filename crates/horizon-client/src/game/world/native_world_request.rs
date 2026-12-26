@@ -144,7 +144,7 @@ impl Game<'_> {
 
     /// For a native mod: queue asking the player to open `saves/<folder>` on the title screen's next frame.
     pub(in crate::game) fn request_world(&mut self, folder: &str) -> NativeWorldResult {
-        let saves = Self::game_dir().join("saves");
+        let saves = horizon_core::user_dirs::folder(Self::game_dir(), "saves");
         let title = self.title_state();
         let entering = self.pending_entry.is_some();
         // The queue slot is taken out so the grant can read the game beside it.
@@ -252,7 +252,7 @@ mod tests {
     fn a_stale_manifest_with_the_callers_id_grants_nothing() {
         let root = std::env::temp_dir().join(format!("horizon-grant-stale-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let mods = root.join(mod_list::DIR);
+        let mods = horizon_core::user_dirs::folder(root, mod_list::DIR);
         std::fs::create_dir_all(&mods).unwrap();
         let files: &[(&str, &[u8])] = &[
             (

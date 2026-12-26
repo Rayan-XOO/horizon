@@ -101,7 +101,7 @@ public final class HorizonBridge {
     private JSONObject stateJson() throws Exception {
         JSONObject o = new JSONObject();
         o.put("version", version());
-        o.put("home", home().getAbsolutePath());
+        o.put("home", Storage.displayDir(a).getAbsolutePath());
         o.put("shared", Storage.inShared(a));
         o.put("granted", Storage.granted(a));
         o.put("ready", setupReady());
@@ -220,7 +220,7 @@ public final class HorizonBridge {
     private JSONArray packsJson() {
         JSONArray out = new JSONArray();
         for (String folder : new String[] {"shaderpacks", "resourcepacks"}) {
-            File dir = new File(home(), folder);
+            File dir = Storage.userFile(a, folder);
             File[] files = dir.listFiles();
             if (files == null) continue;
             Arrays.sort(files, new Comparator<File>() {
@@ -245,7 +245,7 @@ public final class HorizonBridge {
 
     private JSONArray worldsJson() {
         JSONArray out = new JSONArray();
-        File[] dirs = new File(home(), "saves").listFiles();
+        File[] dirs = Storage.userFile(a, "saves").listFiles();
         if (dirs == null) return out;
         Arrays.sort(dirs, new Comparator<File>() {
             public int compare(File x, File y) {
@@ -608,7 +608,7 @@ public final class HorizonBridge {
     private List<String[]> missingJars() {
         List<String[]> out = new ArrayList<>();
         Map<String, String> on = modList();
-        File[] files = new File(home(), "horizon-mods").listFiles();
+        File[] files = Storage.userFile(a, "horizon-mods").listFiles();
         if (files == null) return out;
         for (File f : files) {
             if (!f.isFile() || !f.getName().toLowerCase(Locale.ROOT).endsWith(".hmod")) continue;
@@ -998,7 +998,7 @@ public final class HorizonBridge {
         List<String[]> out = new ArrayList<>();
         String[][] dirs = {{"mods", "native"}, {"horizon-native-mods", "native"}, {"horizon-mods", "content"}};
         for (String[] d : dirs) {
-            File dir = new File(home(), d[0]);
+            File dir = Storage.userFile(a, d[0]);
             File[] files = dir.listFiles();
             if (files == null) continue;
             Arrays.sort(files, new Comparator<File>() {
@@ -1117,7 +1117,7 @@ public final class HorizonBridge {
     private void removeFile(String folder, String file) {
         if (file.isEmpty() || file.contains("/") || file.contains("..")) return;
         if (!Arrays.asList("mods", "horizon-mods", "horizon-native-mods", "shaderpacks", "resourcepacks").contains(folder)) return;
-        File f = new File(new File(home(), folder), file);
+        File f = new File(Storage.userFile(a, folder), file);
         if (!f.isFile() || !f.delete()) {
             toast(Ui.t("Не удалось удалить файл.", "Could not delete the file."));
             throw new RuntimeException("delete failed");
@@ -1283,7 +1283,7 @@ public final class HorizonBridge {
             staging.delete();
             throw new Exception(Ui.t("это не .hnmod, .hmod, .hshader или zip", "not a .hnmod, .hmod, .hshader or zip"));
         }
-        File dir = new File(home(), folder);
+        File dir = Storage.userFile(a, folder);
         dir.mkdirs();
         File out = new File(dir, name);
         if (!staging.renameTo(out)) {
@@ -1359,7 +1359,7 @@ public final class HorizonBridge {
         String name = label == null ? "" : label.trim();
         if (name.isEmpty()) name = "Imported world";
         name = name.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]", "_");
-        File saves = new File(home(), "saves");
+        File saves = Storage.userFile(a, "saves");
         saves.mkdirs();
         File target = new File(saves, name);
         for (int i = 2; target.exists() && i < 100; i++) target = new File(saves, name + " (" + i + ")");
@@ -1443,7 +1443,7 @@ public final class HorizonBridge {
         if (name == null || !safeName(name) || name.contains("..")) {
             throw new Exception(Ui.t("Некорректное имя мира", "Invalid world name"));
         }
-        File world = new File(new File(home(), "saves"), name);
+        File world = new File(Storage.userFile(a, "saves"), name);
         if (!world.isDirectory()) throw new Exception(Ui.t("Мир не найден", "World not found"));
         return world;
     }
@@ -1491,7 +1491,7 @@ public final class HorizonBridge {
         if (to == null || !safeName(to) || to.contains("..")) {
             throw new Exception(Ui.t("Некорректное имя мира", "Invalid world name"));
         }
-        File dst = new File(new File(home(), "saves"), to);
+        File dst = new File(Storage.userFile(a, "saves"), to);
         if (dst.exists()) throw new Exception(Ui.t("Мир с таким именем уже есть.", "A world with that name already exists."));
         if (!from.renameTo(dst)) {
             throw new Exception(Ui.t("Не удалось переименовать мир.", "Could not rename the world."));

@@ -474,7 +474,7 @@ pub(super) fn start_game<'a>(
                 // Start after the window is handed over, so --world uses the
                 // same responsive initialization path as the title screen.
                 let title = game
-                    .new_title(std::env::current_dir()?.join("saves"))
+                    .new_title(horizon_core::user_dirs::folder(std::env::current_dir()?, "saves"))
                     .with_user(|| game.options.player_name());
                 game.show_title(title);
                 game.pending_entry = Some(PendingWorldEntry::Local {
@@ -490,7 +490,7 @@ pub(super) fn start_game<'a>(
         None if handoff => {}
         None => {
             let mut title = game
-                .new_title(std::env::current_dir()?.join("saves"))
+                .new_title(horizon_core::user_dirs::folder(std::env::current_dir()?, "saves"))
                 .with_user(|| game.options.player_name());
             title.last_server = game.settings.file.string("lastServer");
             title.skip_multiplayer_warning = game.settings.file.bool("skipMultiplayerWarning");

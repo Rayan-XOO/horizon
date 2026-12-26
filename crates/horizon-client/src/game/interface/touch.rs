@@ -141,6 +141,8 @@ enum Finger {
     Custom(usize),
     /// Took over a hotbar slot or the keyboard; nothing until it lifts.
     Done,
+    /// Holding the inventory Shift button: Shift stays down until this finger lifts.
+    ShiftHold,
     /// On a list screen, down where it started and not yet a tap, a drag or a scroll.
     Pending([f64; 2]),
     /// Scrolling a list: the finger's last height, and the part of a notch not sent yet.
@@ -850,6 +852,9 @@ pub(super) struct Touches {
     trigger_release: [u8; 2],
     /// Sneak toggled on (Bedrock's sneak button toggles).
     sneaking: bool,
+    /// The finger (pointer id) holding the inventory Shift button, while it is down:
+    /// taps of another finger quick-move stacks. None while Shift is not held.
+    shift_hold: Option<u64>,
     /// Sprint toggled on; off again when the joystick is let go.
     sprinting: bool,
     layout: TouchLayout,
@@ -904,6 +909,7 @@ impl Default for Touches {
             unsneak_frames: 0,
             trigger_release: [0; 2],
             sneaking: false,
+            shift_hold: None,
             sprinting: false,
             layout: if cfg!(target_os = "android") { TouchLayout::load() } else { TouchLayout::default() },
             pressing: None,
@@ -1020,6 +1026,22 @@ impl Gui {
     fn close(&self) -> ([f32; 2], f32) {
         let r = horizon_client::creative::CLOSE_SIZE / 2.0;
         ([self.w - 34.0, 24.0], r)
+    }
+    /// The Shift button's square (x, y, side) in GUI pixels: in the empty margin
+    /// left of the open panel (left_edge is the panel's left edge, or the open
+    /// recipe book's, whichever is further left), near the panel's bottom.
+    fn shift_button_at(&self, left_edge: f32, panel_bottom: f32) -> [f32; 4] {
+        const GAP: f32 = 6.0;
+        const MARGIN: f32 = 4.0;
+        let side = SHIFT_SPRITE as f32;
+        let sx = (left_edge - side - GAP).max(MARGIN);
+        let sy = (panel_bottom - side - GAP).clamp(MARGIN, (self.h - MARGIN - side).max(MARGIN));
+        [sx.round(), sy.round(), side, side]
+    }
+    /// A finger-sized target around the drawn button.
+    fn shift_button_hit_at(&self, b: [f32; 4], p: [f32; 2]) -> bool {
+        let [x, y, w, h] = b;
+        p[0] >= x - 6.0 && p[0] <= x + w + 6.0 && p[1] >= y - 6.0 && p[1] <= y + h + 6.0
     }
     fn close_hit(&self, p: [f32; 2]) -> bool {
         let (c, r) = self.close();
@@ -1295,6 +1317,95 @@ fn square(batch: &mut HudBatch, atlas: &HudAtlas, c: [f32; 2], r: f32, down: boo
     tile(batch, atlas, c[0] - r, c[1] - r, r * 2.0, r * 2.0, fade(fill, a), fade(hi, a), fade(lo, a), edge);
 }
 
+/// Side of the inventory Shift button sprite, in GUI pixels (1 sprite pixel = 1 GUI pixel).
+const SHIFT_SPRITE: usize = 20;
+
+/// The inventory Shift button: a clean Minecraft-style square with a chunky up arrow.
+/// '.' face, '#' black border, '+', '=' light bevel, '-', '_' dark bevel,
+/// 'W' white arrow, 'o' arrow outline, 'Y' warm arrow while held, ' ' transparent corner.
+const SHIFT_UP: [&str; SHIFT_SPRITE] = [
+    " ################## ",
+    "##++++++++++++++++##",
+    "#++==============-_#",
+    "#+=.....oooo.....-_#",
+    "#+=....ooWWoo....-_#",
+    "#+=...ooWWWWoo...-_#",
+    "#+=..ooWWWWWWoo..-_#",
+    "#+=.ooWWWWWWWWoo.-_#",
+    "#+=ooWWWWWWWWWWoo-_#",
+    "#+=oWWWWWWWWWWWWo-_#",
+    "#+=ooooWWWWWWoooo-_#",
+    "#+=...oWWWWWWo...-_#",
+    "#+=...oWWWWWWo...-_#",
+    "#+=...oWWWWWWo...-_#",
+    "#+=...oooooooo...-_#",
+    "#+=..............-_#",
+    "#+=..............-_#",
+    "#+---------------__#",
+    "##________________##",
+    " ################## ",
+];
+
+/// The same button held down: the bevel inverted, a darker face, the arrow pushed in
+/// and tinted warm.
+const SHIFT_HELD: [&str; SHIFT_SPRITE] = [
+    " ################## ",
+    "##________________##",
+    "#__--------------+=#",
+    "#_-,,,,,,,,,,,,,,+=#",
+    "#_-,,,,,,oooo,,,,+=#",
+    "#_-,,,,,ooYYoo,,,+=#",
+    "#_-,,,,ooYYYYoo,,+=#",
+    "#_-,,,ooYYYYYYoo,+=#",
+    "#_-,,ooYYYYYYYYoo+=#",
+    "#_-,ooYYYYYYYYYYoo=#",
+    "#_-,oYYYYYYYYYYYYo=#",
+    "#_-,ooooYYYYYYoooo=#",
+    "#_-,,,,oYYYYYYo,,+=#",
+    "#_-,,,,oYYYYYYo,,+=#",
+    "#_-,,,,oYYYYYYo,,+=#",
+    "#_-,,,,oooooooo,,+=#",
+    "#_-,,,,,,,,,,,,,,+=#",
+    "#_-+++++++++++++++,#",
+    "##================##",
+    " ################## ",
+];
+
+/// Draws the inventory Shift button with its top left at (x, y).
+fn draw_shift_button(batch: &mut HudBatch, atlas: &HudAtlas, x: f32, y: f32, held: bool) {
+    let rows = if held { &SHIFT_HELD } else { &SHIFT_UP };
+    let (x, y) = (x.round(), y.round());
+    for (ry, row) in rows.iter().enumerate() {
+        let bytes = row.as_bytes();
+        let mut rx = 0;
+        while rx < SHIFT_SPRITE {
+            let ch = bytes[rx];
+            // Runs of one colour become one fill.
+            let mut end = rx + 1;
+            while end < SHIFT_SPRITE && bytes[end] == ch {
+                end += 1;
+            }
+            let color = match ch {
+                b'#' => Some(rgba(0, 0, 0, 255)),
+                b'.' => Some(rgba(0x8B, 0x8B, 0x8B, 255)),
+                b',' => Some(rgba(0x6F, 0x6F, 0x6F, 255)),
+                b'+' => Some(rgba(0xE0, 0xE0, 0xE0, 255)),
+                b'=' => Some(rgba(0xC6, 0xC6, 0xC6, 255)),
+                b'-' => Some(rgba(0x55, 0x55, 0x55, 255)),
+                b'_' => Some(rgba(0x4A, 0x4A, 0x4A, 255)),
+                b'W' => Some(rgba(255, 255, 255, 255)),
+                b'o' => Some(rgba(0x2B, 0x2B, 0x2B, 255)),
+                b'Y' => Some(rgba(255, 255, 0xA0, 255)),
+                _ => None,
+            };
+            if let Some(color) = color {
+                batch.fill(atlas, x + rx as f32, y + ry as f32, (end - rx) as f32, 1.0, color);
+            }
+            rx = end;
+        }
+    }
+}
+
 /// The launcher's texture of a control, if the atlas has it (`horizon/touch/<name>`).
 fn tex(atlas: &HudAtlas, name: &str) -> Option<String> {
     for n in [name, "blank", "custom"] {
@@ -1524,6 +1635,101 @@ impl Game<'_> {
         cfg!(target_os = "android") && self.player.is_some() && !self.pad_in_menu() && !self.touch.hardware
     }
 
+    /// The inventory, a container or the creative inventory is open on a touch screen:
+    /// show the hold-to-Shift button.
+    fn touch_shift_shown(&self) -> bool {
+        cfg!(target_os = "android")
+            && self.player.is_some()
+            && self.title.is_none()
+            && matches!(self.screen, super::Screen::Inventory | super::Screen::Creative)
+    }
+
+    /// The left edge and bottom of what the open screen draws, in GUI pixels:
+    /// the creative panel with its bottom tab row, or the inventory/container
+    /// window, or the open recipe book beside it when that reaches further left.
+    fn touch_shift_anchor(&self, gui: &Gui) -> (f32, f32) {
+        if self.screen == super::Screen::Creative {
+            let android = cfg!(target_os = "android");
+            let (overlay_right, overlay_bottom) = if android {
+                let bottom = crate::perf_overlay::box_bottom(self.settings.horizon.overlay);
+                let right = if bottom > 0.0 {
+                    crate::perf_overlay::BOX_MARGIN + 140.0
+                } else {
+                    0.0
+                };
+                (right, bottom)
+            } else {
+                (0.0, 0.0)
+            };
+            let l = horizon_client::creative::layout_on_screen(
+                gui.w,
+                gui.h,
+                overlay_right,
+                overlay_bottom,
+                self.creative_screen.pages() > 1,
+                android,
+            );
+            let bottom = l.oy
+                + (horizon_client::creative::Creative::HEIGHT + horizon_client::creative::TAB_OVERHANG)
+                    * l.scale;
+            return (l.ox, bottom);
+        }
+        if let Some(batch) = self.batch_for_size()
+            && (batch.width - gui.w).abs() < 0.01
+            && (batch.height - gui.h).abs() < 0.01
+        {
+            let image = self.container_image_parts(&batch);
+            let mut left = image[0];
+            if let Some(book) = self.recipe_book_rect(&batch) {
+                // The book's category tabs stick out 30 px left of its panel.
+                left = left.min(book[0] - 32.0);
+            }
+            return (left, image[1] + image[3]);
+        }
+        // No renderer size at hand: the same arithmetic without the mods' room.
+        let width = self.native_screen_width().unwrap_or(176.0);
+        let height = self.screen_height();
+        let left =
+            ((gui.w - width) / 2.0).trunc() + self.recipe_book_shift(gui.w) + self.left_pos_shift();
+        let top = ((gui.h - height) / 2.0).trunc();
+        (left, top + height)
+    }
+
+    /// The Shift button's square on the open screen.
+    fn touch_shift_button(&self, gui: &Gui) -> [f32; 4] {
+        let (left, bottom) = self.touch_shift_anchor(gui);
+        gui.shift_button_at(left, bottom)
+    }
+
+    /// Whether a finger going down at p takes hold of the Shift button.
+    fn touch_shift_hit(&self, gui: &Gui, p: [f32; 2]) -> bool {
+        gui.shift_button_hit_at(self.touch_shift_button(gui), p)
+    }
+
+    /// Keeps the held touch Shift in the live modifier state while the inventory, a
+    /// container or the creative inventory is open, and drops it once that screen closes.
+    fn touch_shift_sync(&mut self) {
+        if !cfg!(target_os = "android") {
+            return;
+        }
+        if self.touch_shift_shown() {
+            if self.touch.shift_hold.is_some() {
+                self.modifiers |= winit::keyboard::ModifiersState::SHIFT;
+            }
+        } else if self.touch.shift_hold.is_some() {
+            self.touch.shift_hold = None;
+            self.modifiers.remove(winit::keyboard::ModifiersState::SHIFT);
+        }
+    }
+
+    /// The finger holding the Shift button lifted (or was cancelled): Shift goes up.
+    fn touch_shift_release(&mut self, id: u64) {
+        if self.touch.shift_hold == Some(id) {
+            self.touch.shift_hold = None;
+            self.modifiers.remove(winit::keyboard::ModifiersState::SHIFT);
+        }
+    }
+
     /// Over a screen in the world (inventory, containers, pause, chat...):
     /// a close button, as Escape.
     fn touch_close_shown(&self) -> bool {
@@ -1590,6 +1796,9 @@ impl Game<'_> {
             self.touch_custom(i, false);
         }
         self.touch.fingers.clear();
+        if self.touch.shift_hold.take().is_some() {
+            self.modifiers.remove(winit::keyboard::ModifiersState::SHIFT);
+        }
         self.touch.knob = [0.0, 0.0];
         self.touch.stick_base = None;
         self.touch.dpad = None;
@@ -1605,6 +1814,10 @@ impl Game<'_> {
     pub(super) fn draw_touch_controls(&self, batch: &mut HudBatch) {
         let gui = Gui { w: batch.width, h: batch.height };
         let atlas = &self.gui.atlas;
+        if self.touch_shift_shown() {
+            let [x, y, _, _] = self.touch_shift_button(&gui);
+            draw_shift_button(batch, atlas, x, y, self.touch.shift_hold.is_some());
+        }
         if self.touch_close_shown() {
             let (c, r) = gui.close();
             // The same red X as on the creative screen, on every screen.
@@ -2230,9 +2443,20 @@ impl Game<'_> {
             self.touch_event(event_loop, Touch { phase: TouchPhase::Cancelled, ..touch });
         }
         let dead = STEADY_PX * f64::from(scale);
+        self.touch_shift_sync();
         match touch.phase {
             TouchPhase::Started => {
-                let finger = if self.touch_close_shown() && gui.close_hit(p) {
+                let finger = if self.touch_shift_shown() && self.touch_shift_hit(&gui, p) {
+                    if self.touch.shift_hold.is_some() {
+                        // Another finger already holds it: this one does nothing.
+                        Finger::Done
+                    } else {
+                        // Hold to Shift: down while this finger is, wherever it drifts.
+                        self.touch.shift_hold = Some(id);
+                        self.modifiers |= winit::keyboard::ModifiersState::SHIFT;
+                        Finger::ShiftHold
+                    }
+                } else if self.touch_close_shown() && gui.close_hit(p) {
                     self.touch_back();
                     Finger::Done
                 } else if !self.touch_controls_shown()
@@ -2392,7 +2616,9 @@ impl Game<'_> {
                 }
                 _ => {}
             },
-            TouchPhase::Ended | TouchPhase::Cancelled => match self.touch.fingers.remove(&id) {
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+            self.touch_shift_release(id);
+            match self.touch.fingers.remove(&id) {
                 Some(Finger::Pending(_)) if touch.phase == TouchPhase::Ended => {
                     // A tap: pressed and let go where it lifted.
                     send(self, cursor(device_id, pos));
@@ -2447,7 +2673,8 @@ impl Game<'_> {
                     self.touch.trigger_release[i] = 3;
                 }
                 _ => {}
-            },
+            }
+            }
         }
     }
 

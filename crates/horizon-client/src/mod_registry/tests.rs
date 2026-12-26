@@ -94,7 +94,7 @@ fn an_install_is_checked_then_recorded_as_the_launchers_own() {
     let done = install(&index, &home, "ruby", &serve(bytes.clone())).unwrap();
     assert_eq!(done.version, "1.0");
     assert!(!done.verified, "the sample isn't signed");
-    let path = home.join("horizon-mods/ruby.hmod");
+    let path = horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod");
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(
         horizon_mod_package::Package::read(&path)
@@ -145,7 +145,7 @@ fn install_holds_the_shared_lock_through_download_and_releases_it_on_error() {
     .unwrap_err();
     assert_eq!(error, "download failed");
     assert!(!home.join(MANIFEST).exists());
-    assert!(!home.join("horizon-mods/ruby.hmod").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -199,7 +199,7 @@ fn a_lock_error_never_downloads_or_changes_installed_files() {
     .unwrap_err();
     assert!(error.contains("cannot lock mod browser"), "{error}");
     assert!(!home.join(MANIFEST).exists());
-    assert!(!home.join("horizon-mods").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").exists());
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -222,7 +222,7 @@ fn a_native_pin_is_not_replaced_by_a_content_version_of_the_same_project() {
     .unwrap_err();
     assert!(error.contains("launcher"), "{error}");
     assert_eq!(fs::read_to_string(home.join(MANIFEST)).unwrap(), manifest);
-    assert!(!home.join("horizon-mods/ruby.hmod").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -243,7 +243,7 @@ fn an_unrecognized_managed_entry_is_not_replaced() {
     .unwrap_err();
     assert!(error.contains("launcher"), "{error}");
     assert_eq!(fs::read_to_string(home.join(MANIFEST)).unwrap(), manifest);
-    assert!(!home.join("horizon-mods/ruby.hmod").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -260,7 +260,7 @@ fn an_unreadable_manifest_is_not_treated_as_an_empty_installation() {
         .unwrap_err();
         assert!(error.contains(MANIFEST), "{error}");
         assert_eq!(fs::read_to_string(home.join(MANIFEST)).unwrap(), manifest);
-        assert!(!home.join("horizon-mods/ruby.hmod").exists());
+        assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     }
     fs::remove_file(home.join(MANIFEST)).unwrap();
     fs::create_dir(home.join(MANIFEST)).unwrap();
@@ -270,7 +270,7 @@ fn an_unreadable_manifest_is_not_treated_as_an_empty_installation() {
     .unwrap_err();
     assert!(error.contains(MANIFEST), "{error}");
     assert!(home.join(MANIFEST).is_dir());
-    assert!(!home.join("horizon-mods/ruby.hmod").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -283,7 +283,7 @@ fn bytes_other_than_the_index_lists_never_reach_the_mods_folder() {
     *tampered.last_mut().unwrap() ^= 1;
     let error = install(&index, &home, "ruby", &serve(tampered)).unwrap_err();
     assert!(error.contains("SHA-256"), "{error}");
-    assert!(!home.join("horizon-mods/ruby.hmod").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     assert!(!home.join("mod-browser/downloads/ruby.hmod.part").exists());
     assert!(!home.join(MANIFEST).exists());
     // A taken-down file is refused before anything is downloaded.
@@ -295,7 +295,7 @@ fn bytes_other_than_the_index_lists_never_reach_the_mods_folder() {
         date: "2026-11-05".into(),
     });
     assert!(install(&index, &home, "ruby", &serve(bytes)).is_err());
-    assert!(!home.join("horizon-mods/ruby.hmod").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     fs::remove_dir_all(&home).unwrap();
 }
 
@@ -304,12 +304,12 @@ fn a_mod_the_player_put_there_is_never_replaced() {
     let bytes = ruby("1.0");
     let index = registry("1.0", &bytes, "file:///ruby.hmod");
     let home = scratch("theirs");
-    fs::create_dir_all(home.join("horizon-mods")).unwrap();
-    fs::write(home.join("horizon-mods/ruby.hmod"), b"their own").unwrap();
+    fs::create_dir_all(horizon_core::user_dirs::folder(home, "horizon-mods")).unwrap();
+    fs::write(horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod"), b"their own").unwrap();
     let error = install(&index, &home, "ruby", &serve(bytes)).unwrap_err();
     assert!(error.contains("already in horizon-mods"), "{error}");
     assert_eq!(
-        fs::read(home.join("horizon-mods/ruby.hmod")).unwrap(),
+        fs::read(horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod")).unwrap(),
         b"their own"
     );
     fs::remove_dir_all(&home).unwrap();
@@ -339,13 +339,13 @@ fn code_packages_never_reach_the_content_browser_install_path() {
     let home = scratch("code");
     let error = install(&index, &home, "ruby", &serve(bytes.clone())).unwrap_err();
     assert!(error.contains("code mods"), "{error}");
-    assert!(!home.join("horizon-mods/ruby.hmod").exists());
+    assert!(!horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod").exists());
     assert!(!home.join("mod-browser/downloads/ruby.hmod.part").exists());
     assert!(!home.join(MANIFEST).exists());
 
     // A code package installed through the launcher is not silently replaced by content.
-    fs::create_dir_all(home.join("horizon-mods")).unwrap();
-    fs::write(home.join("horizon-mods/ruby.hmod"), &bytes).unwrap();
+    fs::create_dir_all(horizon_core::user_dirs::folder(home, "horizon-mods")).unwrap();
+    fs::write(horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod"), &bytes).unwrap();
     fs::write(home.join(MANIFEST), serde_json::json!({"entries": [{
         "source": "horizon", "project": "ruby", "version": "1.0", "file": "horizon-mods/ruby.hmod"
     }]}).to_string()).unwrap();
@@ -354,7 +354,7 @@ fn code_packages_never_reach_the_content_browser_install_path() {
     let error = install(&index, &home, "ruby", &serve(content)).unwrap_err();
     assert!(error.contains("code mods"), "{error}");
     assert_eq!(
-        fs::read(home.join("horizon-mods/ruby.hmod")).unwrap(),
+        fs::read(horizon_core::user_dirs::folder(home, "horizon-mods").join("ruby.hmod")).unwrap(),
         bytes
     );
     fs::remove_dir_all(home).unwrap();

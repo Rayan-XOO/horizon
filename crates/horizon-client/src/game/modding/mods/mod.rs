@@ -1937,7 +1937,7 @@ impl Game<'_> {
     /// (`content_root`); native ones are built into the game (`native_hooks.rs`). Unsupported
     /// files get the same unreadable-file row as any other invalid package.
     pub(super) fn start_mods(&mut self) {
-        let dir = Self::game_dir().join(mod_list::DIR);
+        let dir = horizon_core::user_dirs::folder(Self::game_dir(), mod_list::DIR);
         let mut paths = horizon_mod_package::find(&dir);
         paths.retain(|p| !self.mods.dev.contains(p));
         paths.extend(self.mods.dev.iter().cloned());
@@ -2016,7 +2016,7 @@ impl Game<'_> {
             mod_api::content::crash::set_detail("Native Mods", list);
         }
 
-        let native_dir = Self::game_dir().join(mod_list::NATIVE_DIR);
+        let native_dir = horizon_core::user_dirs::folder(Self::game_dir(), mod_list::NATIVE_DIR);
         if super::prebuilt_mods::ON {
             // Android: no compiler, so the bundles' prebuilt libraries are listed and opened.
             self.start_prebuilt_mods();
@@ -2471,7 +2471,7 @@ mod tests {
         }
         fn runtime(&self) -> Runtime {
             let dir = self.0.join("compiled");
-            let package = dir.join(mod_list::NATIVE_DIR).join("machine_sample");
+            let package = horizon_core::user_dirs::folder(dir, mod_list::NATIVE_DIR).join("machine_sample");
             let file = std::fs::File::open(self.0.join("machine_sample.hmod")).unwrap();
             zip::ZipArchive::new(file)
                 .unwrap()
@@ -3495,7 +3495,7 @@ mod tests {
             Runtime::default()
         };
         let here = f.0.join("unrelated-game");
-        let misplaced = here.join(mod_list::NATIVE_DIR);
+        let misplaced = horizon_core::user_dirs::folder(here, mod_list::NATIVE_DIR);
         std::fs::create_dir_all(&misplaced).unwrap();
         hmod(&misplaced, "machine_sample");
         let manifest = "id='plain'\nname='Plain'\nversion='1.0.0'\napi='0.2'\nside='both'\ncapabilities=['registries']\n";

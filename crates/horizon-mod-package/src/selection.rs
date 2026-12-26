@@ -219,7 +219,7 @@ mod tests {
         let home = Scratch::new();
         let discovered = home.package("horizon-mods", "discovered", false);
         let external = home.package("workspace", "external", false);
-        let invalid = home.0.join("horizon-mods/invalid.hmod");
+        let invalid = horizon_core::user_dirs::folder(home.0, "horizon-mods").join("invalid.hmod");
         fs::write(&invalid, b"not a package").unwrap();
         let enabled = BTreeSet::from(["discovered".into(), "invalid".into()]);
         let dev = [discovered.clone(), external.clone(), invalid];

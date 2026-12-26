@@ -2862,7 +2862,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home =
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h4-02");
-        let world = home.join("saves/h4-02");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h4-02");
         // A new world each run: a border saved by the last one would already be in the End.
         let _ = std::fs::remove_dir_all(&home);
         let saved = |dim: Dim| {
@@ -2923,7 +2923,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home =
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h20686");
-        let world = home.join("saves/h20686");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h20686");
         let _ = std::fs::remove_dir_all(&home);
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
@@ -3358,7 +3358,7 @@ mod tests {
             .join("idle-level-close");
         // A new world each run: nothing is in its region files yet.
         let _ = std::fs::remove_dir_all(&home);
-        let world = home.join("saves/idle-level-close");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("idle-level-close");
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         let extra = idle_level(&mut game, "idle:close");
@@ -3432,7 +3432,7 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-write");
         let _ = std::fs::remove_dir_all(&home);
-        let world = home.join("saves/idle-close-write");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("idle-close-write");
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         let extra = idle_level(&mut game, "idle:write");
@@ -3507,7 +3507,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("rejected-close");
-        let world = home.join("saves/rejected-close");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("rejected-close");
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         game.enter_level(Dim::Nether).unwrap();
@@ -3568,7 +3568,7 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-listed");
         let _ = std::fs::remove_dir_all(&home);
-        let world = home.join("saves/idle-close-listed");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("idle-close-listed");
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         let extra = idle_level(&mut game, "idle:listed");
@@ -3649,7 +3649,7 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-ticket");
         let _ = std::fs::remove_dir_all(&home);
-        let world = home.join("saves/idle-close-ticket");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("idle-close-ticket");
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         let extra = idle_level(&mut game, "idle:ticket");
@@ -3945,7 +3945,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home =
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h18238");
-        let world = home.join("saves/h18238");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h18238");
         // A new world each run: the last run's levels are long closed.
         let _ = std::fs::remove_dir_all(&home);
         let mut resources = None;
@@ -4125,7 +4125,7 @@ mod tests {
     fn a_reopened_world_has_each_levels_saved_border_from_the_start() {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h260");
-        let world = home.join("saves/h260");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h260");
         // A new world each run: a border saved by the last one would already be 50.
         let _ = std::fs::remove_dir_all(&home);
         {
@@ -4169,7 +4169,7 @@ mod tests {
             .join("h260-controls");
         // A new world each run, as the first open expects.
         let _ = std::fs::remove_dir_all(&home);
-        let world = home.join("saves/h260");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h260");
         let sizes = |game: &mut Game<'_>| {
             assert!(game.run_command("execute in minecraft:overworld run worldborder get"));
             assert!(game.run_command("execute in minecraft:the_nether run worldborder get"));
@@ -4256,7 +4256,7 @@ mod tests {
     fn features_write_a_full_neighbour_only_through_its_sections() {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h078");
-        let world = home.join("saves/h078");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h078");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
         fn copy(from: &std::path::Path, to: &std::path::Path) {
             std::fs::create_dir_all(to).unwrap();
@@ -4318,7 +4318,7 @@ mod tests {
         use horizon_core::nbt::Tag;
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h077");
-        let world = home.join("saves/h077");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h077");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
         fn copy(from: &std::path::Path, to: &std::path::Path) {
             std::fs::create_dir_all(to).unwrap();
@@ -4418,7 +4418,7 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home =
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h077-cache");
-        let world = home.join("saves/h077");
+        let world = horizon_core::user_dirs::folder(home, "saves").join("h077");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
         fn copy(from: &std::path::Path, to: &std::path::Path) {
             std::fs::create_dir_all(to).unwrap();

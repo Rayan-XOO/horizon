@@ -1579,6 +1579,9 @@ impl Graphics {
 mod preset;
 pub use preset::{HardwareTier, apply_first_launch_tier, apply_preset, detect_hardware_tier};
 
+#[path = "android_tier.rs"]
+pub mod android_tier;
+
 #[cfg(test)]
 mod tests {
     use super::*;

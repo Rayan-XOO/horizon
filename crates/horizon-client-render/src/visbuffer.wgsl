@@ -281,7 +281,7 @@ struct VisCorner {
 
 fn vis_emissive_layer(sprite_layer: u32) -> u32 {
     for (var i = 0u; i < min(globals.emissive_count.x, 128u); i++) {
-        let pair = globals.emissive_layers[i];
+        let pair = emissive_layer_at(i);
         if pair.x == sprite_layer {
             return pair.y;
         }

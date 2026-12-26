@@ -115,7 +115,7 @@ fn a_refused_command_line_exits_2_without_a_crash_report() {
         );
         assert!(!dir.join("home/crash-reports").exists(), "{args:?}");
     }
-    assert!(!dir.join("saves").exists());
+    assert!(!horizon_core::user_dirs::folder(dir, "saves").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -178,6 +178,6 @@ fn an_error_exits_1_and_names_the_crash_report_under_home() {
         std::fs::canonicalize(dir.join("my home/crash-reports")).unwrap()
     );
     assert!(dir.join("my game").is_dir(), "--game-dir was not created");
-    assert!(!start.join("saves").exists() && !start.join("options.txt").exists());
+    assert!(!horizon_core::user_dirs::folder(start, "saves").exists() && !start.join("options.txt").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -103,7 +103,7 @@ pub fn game_home() -> PathBuf {
 
 /// `logs/` and `crash-reports/` of a game folder.
 pub fn logs_dir(home: &Path) -> PathBuf {
-    home.join("logs")
+    horizon_core::user_dirs::folder(home, "logs")
 }
 pub fn crash_reports_dir(home: &Path) -> PathBuf {
     home.join("crash-reports")

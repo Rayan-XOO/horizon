@@ -258,7 +258,7 @@ final class CrashInfo {
 
     private static String logTail(Context c) {
         try {
-            File log = new File(Storage.home(c), "logs/latest.log");
+            File log = Storage.userFile(c, "logs/latest.log");
             if (!log.isFile()) return "";
             try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
                 long n = Math.min(r.length(), 12000);

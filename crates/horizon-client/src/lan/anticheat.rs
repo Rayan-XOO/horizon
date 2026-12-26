@@ -1080,7 +1080,7 @@ mod tests {
     fn the_log_keeps_every_line_in_order_up_to_the_drop() {
         let dir =
             std::env::temp_dir().join(format!("horizon-anticheat-log-{}", std::process::id()));
-        let path = dir.join("logs").join("anticheat.log");
+        let path = horizon_core::user_dirs::folder(dir, "logs").join("anticheat.log");
         let mut anticheat = Anticheat::new(Config {
             log: path.to_string_lossy().into_owned(),
             ..Config::default()

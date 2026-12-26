@@ -469,7 +469,7 @@ impl Settings {
         crate::mipmap::set_dither_cutouts(horizon.dither_cutout_mips);
         if let Some(dir) = path.parent() {
             let (key, _) = crate::shader_pack_list::resolve(
-                &crate::logging::shared_dir(dir).join(crate::shader_pack_list::DIR),
+                &horizon_core::user_dirs::folder(crate::logging::shared_dir(dir), crate::shader_pack_list::DIR),
                 &horizon.shader_pack,
             );
             if key != horizon.shader_pack {

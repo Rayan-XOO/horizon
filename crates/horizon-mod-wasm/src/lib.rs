@@ -523,10 +523,10 @@ pub fn load_installed(
     let enabled = mod_list.enabled;
     let packages_timer = load_times::timer(load_times::Phase::Packages);
     let installed: Vec<_> =
-        horizon_mod_package::find(&game_dir.join(horizon_mod_package::mod_list::DIR))
+        horizon_mod_package::find(&horizon_core::user_dirs::folder(game_dir, horizon_mod_package::mod_list::DIR))
             .into_iter()
             .chain(horizon_mod_package::find(
-                &game_dir.join(horizon_mod_package::mod_list::NATIVE_DIR),
+                &horizon_core::user_dirs::folder(game_dir, horizon_mod_package::mod_list::NATIVE_DIR),
             ))
             .chain(dev.iter().cloned())
             .collect();
@@ -537,10 +537,10 @@ pub fn load_installed(
         .map(|(id, why)| (id, Refusal::Package(why)))
         .collect();
     let native: Vec<_> =
-        horizon_mod_package::find(&game_dir.join(horizon_mod_package::mod_list::NATIVE_DIR))
+        horizon_mod_package::find(&horizon_core::user_dirs::folder(game_dir, horizon_mod_package::mod_list::NATIVE_DIR))
             .into_iter()
             .chain(horizon_mod_package::find(
-                &game_dir.join(horizon_mod_package::mod_list::DIR),
+                &horizon_core::user_dirs::folder(game_dir, horizon_mod_package::mod_list::DIR),
             ))
             .chain(std::env::current_exe().ok().into_iter().flat_map(|exe| {
                 horizon_mod_package::find(

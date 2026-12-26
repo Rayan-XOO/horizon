@@ -826,7 +826,7 @@ fn client_host_crosshair_living_gates_on_client_window_title_and_player() {
         assert!(ClientViewClientHost::crosshair_living(game));
 
         // Title screen: host API is false.
-        game.title = Some(game.new_title(std::path::PathBuf::from("saves")));
+        game.title = Some(game.new_title(horizon_core::user_dirs::relative("saves")));
         assert!(!ClientViewClientHost::crosshair_living(game));
         game.title = None;
         assert!(ClientViewClientHost::crosshair_living(game));

@@ -431,7 +431,7 @@ impl Game<'_> {
         }
         if let Ok(dir) = std::env::current_dir() {
             horizon_client::multiplayer::save_server_icon(
-                &dir.join("saves"),
+                &horizon_core::user_dirs::folder(dir, "saves"),
                 &r.session.address,
                 self.server_packs.server_name.as_deref(),
                 icon,

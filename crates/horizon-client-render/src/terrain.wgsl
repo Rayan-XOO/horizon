@@ -344,11 +344,247 @@ fn fade_depth(clip: vec4<f32>, w: f32) -> vec4<f32> {
 // Horizon Extras' dynamic lights (dynamic_light.rs): the block light, in the vertex's units
 // (16 per level), a vertex at camera-relative `pos` gets from the frame's light sources, one
 // level less per block. time.z of them are set: none when the extra is off, so no loop runs.
+// Adreno OpenGL ES fails to link a program that reads a uniform array at a
+// variable index, with an empty driver log (as the Clouds program did before
+// its colours were picked by a switch). Constant indices only.
+fn dynamic_light_at(i: u32) -> vec4<f32> {
+    switch i {
+        case 0u: { return globals.dynamic_lights[0]; }
+        case 1u: { return globals.dynamic_lights[1]; }
+        case 2u: { return globals.dynamic_lights[2]; }
+        case 3u: { return globals.dynamic_lights[3]; }
+        case 4u: { return globals.dynamic_lights[4]; }
+        case 5u: { return globals.dynamic_lights[5]; }
+        case 6u: { return globals.dynamic_lights[6]; }
+        case 7u: { return globals.dynamic_lights[7]; }
+        case 8u: { return globals.dynamic_lights[8]; }
+        case 9u: { return globals.dynamic_lights[9]; }
+        case 10u: { return globals.dynamic_lights[10]; }
+        case 11u: { return globals.dynamic_lights[11]; }
+        case 12u: { return globals.dynamic_lights[12]; }
+        case 13u: { return globals.dynamic_lights[13]; }
+        case 14u: { return globals.dynamic_lights[14]; }
+        default: { return globals.dynamic_lights[15]; }
+    }
+}
+// Adreno OpenGL ES fails to link a program that reads a uniform array at a
+// variable index, with an empty driver log (as the Clouds program did before
+// its colours were picked by a switch). Constant indices only.
+fn colored_light_at(i: u32) -> vec4<f32> {
+    switch i {
+        case 0u: { return globals.colored_lights[0]; }
+        case 1u: { return globals.colored_lights[1]; }
+        case 2u: { return globals.colored_lights[2]; }
+        case 3u: { return globals.colored_lights[3]; }
+        case 4u: { return globals.colored_lights[4]; }
+        case 5u: { return globals.colored_lights[5]; }
+        case 6u: { return globals.colored_lights[6]; }
+        case 7u: { return globals.colored_lights[7]; }
+        case 8u: { return globals.colored_lights[8]; }
+        case 9u: { return globals.colored_lights[9]; }
+        case 10u: { return globals.colored_lights[10]; }
+        case 11u: { return globals.colored_lights[11]; }
+        case 12u: { return globals.colored_lights[12]; }
+        case 13u: { return globals.colored_lights[13]; }
+        case 14u: { return globals.colored_lights[14]; }
+        case 15u: { return globals.colored_lights[15]; }
+        case 16u: { return globals.colored_lights[16]; }
+        case 17u: { return globals.colored_lights[17]; }
+        case 18u: { return globals.colored_lights[18]; }
+        case 19u: { return globals.colored_lights[19]; }
+        case 20u: { return globals.colored_lights[20]; }
+        case 21u: { return globals.colored_lights[21]; }
+        case 22u: { return globals.colored_lights[22]; }
+        case 23u: { return globals.colored_lights[23]; }
+        case 24u: { return globals.colored_lights[24]; }
+        case 25u: { return globals.colored_lights[25]; }
+        case 26u: { return globals.colored_lights[26]; }
+        case 27u: { return globals.colored_lights[27]; }
+        case 28u: { return globals.colored_lights[28]; }
+        case 29u: { return globals.colored_lights[29]; }
+        case 30u: { return globals.colored_lights[30]; }
+        default: { return globals.colored_lights[31]; }
+    }
+}
+// Adreno OpenGL ES fails to link a program that reads a uniform array at a
+// variable index, with an empty driver log (as the Clouds program did before
+// its colours were picked by a switch). Constant indices only.
+fn emissive_layer_at(i: u32) -> vec4<u32> {
+    switch i {
+        case 0u: { return globals.emissive_layers[0]; }
+        case 1u: { return globals.emissive_layers[1]; }
+        case 2u: { return globals.emissive_layers[2]; }
+        case 3u: { return globals.emissive_layers[3]; }
+        case 4u: { return globals.emissive_layers[4]; }
+        case 5u: { return globals.emissive_layers[5]; }
+        case 6u: { return globals.emissive_layers[6]; }
+        case 7u: { return globals.emissive_layers[7]; }
+        case 8u: { return globals.emissive_layers[8]; }
+        case 9u: { return globals.emissive_layers[9]; }
+        case 10u: { return globals.emissive_layers[10]; }
+        case 11u: { return globals.emissive_layers[11]; }
+        case 12u: { return globals.emissive_layers[12]; }
+        case 13u: { return globals.emissive_layers[13]; }
+        case 14u: { return globals.emissive_layers[14]; }
+        case 15u: { return globals.emissive_layers[15]; }
+        case 16u: { return globals.emissive_layers[16]; }
+        case 17u: { return globals.emissive_layers[17]; }
+        case 18u: { return globals.emissive_layers[18]; }
+        case 19u: { return globals.emissive_layers[19]; }
+        case 20u: { return globals.emissive_layers[20]; }
+        case 21u: { return globals.emissive_layers[21]; }
+        case 22u: { return globals.emissive_layers[22]; }
+        case 23u: { return globals.emissive_layers[23]; }
+        case 24u: { return globals.emissive_layers[24]; }
+        case 25u: { return globals.emissive_layers[25]; }
+        case 26u: { return globals.emissive_layers[26]; }
+        case 27u: { return globals.emissive_layers[27]; }
+        case 28u: { return globals.emissive_layers[28]; }
+        case 29u: { return globals.emissive_layers[29]; }
+        case 30u: { return globals.emissive_layers[30]; }
+        case 31u: { return globals.emissive_layers[31]; }
+        case 32u: { return globals.emissive_layers[32]; }
+        case 33u: { return globals.emissive_layers[33]; }
+        case 34u: { return globals.emissive_layers[34]; }
+        case 35u: { return globals.emissive_layers[35]; }
+        case 36u: { return globals.emissive_layers[36]; }
+        case 37u: { return globals.emissive_layers[37]; }
+        case 38u: { return globals.emissive_layers[38]; }
+        case 39u: { return globals.emissive_layers[39]; }
+        case 40u: { return globals.emissive_layers[40]; }
+        case 41u: { return globals.emissive_layers[41]; }
+        case 42u: { return globals.emissive_layers[42]; }
+        case 43u: { return globals.emissive_layers[43]; }
+        case 44u: { return globals.emissive_layers[44]; }
+        case 45u: { return globals.emissive_layers[45]; }
+        case 46u: { return globals.emissive_layers[46]; }
+        case 47u: { return globals.emissive_layers[47]; }
+        case 48u: { return globals.emissive_layers[48]; }
+        case 49u: { return globals.emissive_layers[49]; }
+        case 50u: { return globals.emissive_layers[50]; }
+        case 51u: { return globals.emissive_layers[51]; }
+        case 52u: { return globals.emissive_layers[52]; }
+        case 53u: { return globals.emissive_layers[53]; }
+        case 54u: { return globals.emissive_layers[54]; }
+        case 55u: { return globals.emissive_layers[55]; }
+        case 56u: { return globals.emissive_layers[56]; }
+        case 57u: { return globals.emissive_layers[57]; }
+        case 58u: { return globals.emissive_layers[58]; }
+        case 59u: { return globals.emissive_layers[59]; }
+        case 60u: { return globals.emissive_layers[60]; }
+        case 61u: { return globals.emissive_layers[61]; }
+        case 62u: { return globals.emissive_layers[62]; }
+        case 63u: { return globals.emissive_layers[63]; }
+        case 64u: { return globals.emissive_layers[64]; }
+        case 65u: { return globals.emissive_layers[65]; }
+        case 66u: { return globals.emissive_layers[66]; }
+        case 67u: { return globals.emissive_layers[67]; }
+        case 68u: { return globals.emissive_layers[68]; }
+        case 69u: { return globals.emissive_layers[69]; }
+        case 70u: { return globals.emissive_layers[70]; }
+        case 71u: { return globals.emissive_layers[71]; }
+        case 72u: { return globals.emissive_layers[72]; }
+        case 73u: { return globals.emissive_layers[73]; }
+        case 74u: { return globals.emissive_layers[74]; }
+        case 75u: { return globals.emissive_layers[75]; }
+        case 76u: { return globals.emissive_layers[76]; }
+        case 77u: { return globals.emissive_layers[77]; }
+        case 78u: { return globals.emissive_layers[78]; }
+        case 79u: { return globals.emissive_layers[79]; }
+        case 80u: { return globals.emissive_layers[80]; }
+        case 81u: { return globals.emissive_layers[81]; }
+        case 82u: { return globals.emissive_layers[82]; }
+        case 83u: { return globals.emissive_layers[83]; }
+        case 84u: { return globals.emissive_layers[84]; }
+        case 85u: { return globals.emissive_layers[85]; }
+        case 86u: { return globals.emissive_layers[86]; }
+        case 87u: { return globals.emissive_layers[87]; }
+        case 88u: { return globals.emissive_layers[88]; }
+        case 89u: { return globals.emissive_layers[89]; }
+        case 90u: { return globals.emissive_layers[90]; }
+        case 91u: { return globals.emissive_layers[91]; }
+        case 92u: { return globals.emissive_layers[92]; }
+        case 93u: { return globals.emissive_layers[93]; }
+        case 94u: { return globals.emissive_layers[94]; }
+        case 95u: { return globals.emissive_layers[95]; }
+        case 96u: { return globals.emissive_layers[96]; }
+        case 97u: { return globals.emissive_layers[97]; }
+        case 98u: { return globals.emissive_layers[98]; }
+        case 99u: { return globals.emissive_layers[99]; }
+        case 100u: { return globals.emissive_layers[100]; }
+        case 101u: { return globals.emissive_layers[101]; }
+        case 102u: { return globals.emissive_layers[102]; }
+        case 103u: { return globals.emissive_layers[103]; }
+        case 104u: { return globals.emissive_layers[104]; }
+        case 105u: { return globals.emissive_layers[105]; }
+        case 106u: { return globals.emissive_layers[106]; }
+        case 107u: { return globals.emissive_layers[107]; }
+        case 108u: { return globals.emissive_layers[108]; }
+        case 109u: { return globals.emissive_layers[109]; }
+        case 110u: { return globals.emissive_layers[110]; }
+        case 111u: { return globals.emissive_layers[111]; }
+        case 112u: { return globals.emissive_layers[112]; }
+        case 113u: { return globals.emissive_layers[113]; }
+        case 114u: { return globals.emissive_layers[114]; }
+        case 115u: { return globals.emissive_layers[115]; }
+        case 116u: { return globals.emissive_layers[116]; }
+        case 117u: { return globals.emissive_layers[117]; }
+        case 118u: { return globals.emissive_layers[118]; }
+        case 119u: { return globals.emissive_layers[119]; }
+        case 120u: { return globals.emissive_layers[120]; }
+        case 121u: { return globals.emissive_layers[121]; }
+        case 122u: { return globals.emissive_layers[122]; }
+        case 123u: { return globals.emissive_layers[123]; }
+        case 124u: { return globals.emissive_layers[124]; }
+        case 125u: { return globals.emissive_layers[125]; }
+        case 126u: { return globals.emissive_layers[126]; }
+        default: { return globals.emissive_layers[127]; }
+    }
+}
+// Adreno OpenGL ES fails to link a program that reads a uniform array at a
+// variable index, with an empty driver log (as the Clouds program did before
+// its colours were picked by a switch). Constant indices only.
+fn sunrise_fan_at(i: u32) -> vec4<f32> {
+    switch i {
+        case 0u: { return globals.sunrise_fan[0]; }
+        case 1u: { return globals.sunrise_fan[1]; }
+        case 2u: { return globals.sunrise_fan[2]; }
+        case 3u: { return globals.sunrise_fan[3]; }
+        case 4u: { return globals.sunrise_fan[4]; }
+        case 5u: { return globals.sunrise_fan[5]; }
+        case 6u: { return globals.sunrise_fan[6]; }
+        case 7u: { return globals.sunrise_fan[7]; }
+        case 8u: { return globals.sunrise_fan[8]; }
+        case 9u: { return globals.sunrise_fan[9]; }
+        case 10u: { return globals.sunrise_fan[10]; }
+        case 11u: { return globals.sunrise_fan[11]; }
+        case 12u: { return globals.sunrise_fan[12]; }
+        case 13u: { return globals.sunrise_fan[13]; }
+        case 14u: { return globals.sunrise_fan[14]; }
+        case 15u: { return globals.sunrise_fan[15]; }
+        case 16u: { return globals.sunrise_fan[16]; }
+        case 17u: { return globals.sunrise_fan[17]; }
+        case 18u: { return globals.sunrise_fan[18]; }
+        case 19u: { return globals.sunrise_fan[19]; }
+        case 20u: { return globals.sunrise_fan[20]; }
+        case 21u: { return globals.sunrise_fan[21]; }
+        case 22u: { return globals.sunrise_fan[22]; }
+        case 23u: { return globals.sunrise_fan[23]; }
+        case 24u: { return globals.sunrise_fan[24]; }
+        case 25u: { return globals.sunrise_fan[25]; }
+        case 26u: { return globals.sunrise_fan[26]; }
+        case 27u: { return globals.sunrise_fan[27]; }
+        case 28u: { return globals.sunrise_fan[28]; }
+        case 29u: { return globals.sunrise_fan[29]; }
+        case 30u: { return globals.sunrise_fan[30]; }
+        default: { return globals.sunrise_fan[31]; }
+    }
+}
 fn dynamic_block_light(pos: vec3<f32>) -> f32 {
     let count = min(u32(globals.time.z), 16u);
     var level = 0.0;
     for (var i = 0u; i < count; i++) {
-        let l = globals.dynamic_lights[i];
+        let l = dynamic_light_at(i);
         level = max(level, l.w - distance(pos, l.xyz));
     }
     return level * 16.0;
@@ -356,8 +592,8 @@ fn dynamic_block_light(pos: vec3<f32>) -> f32 {
 fn native_colored_light(pos: vec3<f32>) -> vec3<f32> {
     var rgb = vec3(0.0);
     for (var i = 0u; i < min(globals.colored_count.x, 16u); i++) {
-        let at = globals.colored_lights[i * 2u];
-        let color = globals.colored_lights[i * 2u + 1u];
+        let at = colored_light_at(i * 2u);
+        let color = colored_light_at(i * 2u + 1u);
         rgb += color.rgb * max(0.0, 1.0 - distance(pos, at.xyz) / at.w) * color.a;
     }
     return min(rgb, vec3(1.0));
@@ -716,7 +952,7 @@ fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f3
     // The pairs are sorted by base layer: stop at the first past this one.
     let sprite_layer = layer & 0x7fffu;
     for (var i = 0u; i < min(globals.emissive_count.x, 128u); i++) {
-        let pair = globals.emissive_layers[i];
+        let pair = emissive_layer_at(i);
         if pair.x == sprite_layer {
             out.emissive_layer = pair.y;
             break;
@@ -1030,10 +1266,10 @@ fn sky_fog(color: vec3<f32>, dist: vec2<f32>) -> vec3<f32> {
 fn sunrise_weight_full(d: vec3<f32>) -> f32 {
     if globals.sunrise.a <= 0.001 { return 0.0; }
     var best = 0.0;
-    var k0 = dot(d, globals.sunrise_fan[16].xyz);
+    var k0 = dot(d, sunrise_fan_at(u32(16)).xyz);
     for (var i = 0; i < 16; i++) {
-        let triangle = globals.sunrise_fan[i];
-        let k1 = dot(d, globals.sunrise_fan[16 + (i + 1) % 16].xyz);
+        let triangle = sunrise_fan_at(u32(i));
+        let k1 = dot(d, sunrise_fan_at(u32(16 + (i + 1) % 16)).xyz);
         // A hit needs s on the side of w, so k0 and k1 on either side of 0.
         if k0 * triangle.w <= 0.0 && k1 * triangle.w >= 0.0 {
             let apex = dot(d, triangle.xyz);
@@ -1050,9 +1286,9 @@ fn sunrise_weight_full(d: vec3<f32>) -> f32 {
 // The rim's YZ projection is an ellipse. Comparing its unsquashed X/Y
 // magnitudes with tan(PI/8) selects one of sixteen sectors without atan2.
 fn sunrise_triangle_weight(d: vec3<f32>, i: u32) -> f32 {
-    let k0 = dot(d, globals.sunrise_fan[16u+i].xyz);
-    let k1 = dot(d, globals.sunrise_fan[16u+(i+1u)%16u].xyz);
-    let triangle = globals.sunrise_fan[i];
+    let k0 = dot(d, sunrise_fan_at(u32(16u+i)).xyz);
+    let k1 = dot(d, sunrise_fan_at(u32(16u+(i+1u)%16u)).xyz);
+    let triangle = sunrise_fan_at(u32(i));
     let apex = dot(d, triangle.xyz);
     let s = apex + k1 - k0;
     if abs(s) >= 1e-6 && s * triangle.w > 0.0 && apex * s >= 0.0
@@ -1066,10 +1302,10 @@ fn sunrise_weight(d: vec3<f32>) -> f32 {
     if dot(d.yz, d.yz) < 1e-10 { return sunrise_weight_full(d); }
     // The camera lies in the rim plane. A forward ray can reach the fan
     // only on the apex side. Keep a guard for rounded coplanar normals.
-    let apex = dot(d, globals.sunrise_fan[0].xyz);
-    if apex * globals.sunrise_fan[0].w < -1e-4 { return 0.0; }
-    let y = dot(d, globals.sunrise_fan[16].xyz);
-    let x = -dot(d, globals.sunrise_fan[20].xyz);
+    let apex = dot(d, sunrise_fan_at(u32(0)).xyz);
+    if apex * sunrise_fan_at(u32(0)).w < -1e-4 { return 0.0; }
+    let y = dot(d, sunrise_fan_at(u32(16)).xyz);
+    let x = -dot(d, sunrise_fan_at(u32(20)).xyz);
     let ax = abs(x);
     let ay = abs(y);
     let tangent = 0.414213562373095;
@@ -1081,8 +1317,8 @@ fn sunrise_weight(d: vec3<f32>) -> f32 {
         sunrise_triangle_weight(d, (sector + 8u) % 16u));
     // Test adjacent sectors only at a rounded boundary; their exact rim
     // normals remain the authority for hit tests and interpolation weights.
-    let k0 = dot(d, globals.sunrise_fan[16u+sector].xyz);
-    let k1 = dot(d, globals.sunrise_fan[16u+(sector+1u)%16u].xyz);
+    let k0 = dot(d, sunrise_fan_at(u32(16u+sector)).xyz);
+    let k1 = dot(d, sunrise_fan_at(u32(16u+(sector+1u)%16u)).xyz);
     if min(abs(k0), abs(k1)) < max(ax, ay) * 0.001 {
         best = max(best, sunrise_triangle_weight(d, (sector + 15u) % 16u));
         best = max(best, sunrise_triangle_weight(d, (sector + 1u) % 16u));

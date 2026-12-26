@@ -216,8 +216,8 @@ impl Game<'_> {
         }
         let options = Self::options_path();
         let dirs = [
-            options.with_file_name(DIR),
-            options.with_file_name(mod_list::NATIVE_DIR),
+            horizon_core::user_dirs::beside(&options, DIR),
+            horizon_core::user_dirs::beside(&options, mod_list::NATIVE_DIR),
         ];
         let _ = std::fs::create_dir_all(&dirs[0]);
         let (rows, mods) = scan(&dirs, horizon_native_abi::host::target(), &lib_dir());
@@ -237,7 +237,7 @@ impl Game<'_> {
     }
     /// Opens the mods that are on and not open yet.
     fn open_prebuilt_mods(&mut self) {
-        let home = Self::options_path().with_file_name(mod_list::DIR);
+        let home = horizon_core::user_dirs::beside(Self::options_path(), mod_list::DIR);
         for i in 0..self.prebuilt.mods.len() {
             let m = &self.prebuilt.mods[i];
             if m.loaded.is_some() || m.failed || m.sdk || !self.on(&m.id) {
@@ -462,7 +462,7 @@ mod tests {
     fn bundles_with_a_library_for_the_target_are_copied_others_say_why() {
         let root = std::env::temp_dir().join(format!("horizon-prebuilt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (mods, native, libs) = (root.join("mods"), root.join("native"), root.join("libs"));
+        let (mods, native, libs) = (horizon_core::user_dirs::folder(root, "mods"), root.join("native"), root.join("libs"));
         std::fs::create_dir_all(&mods).unwrap();
         std::fs::create_dir_all(&native).unwrap();
         bundle(&mods, "hello", Some(b"\x7fELF library"));
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(std::fs::read(&found[0].lib).unwrap(), b"\x7fELF library");
         // Another game: nothing to open.
         let (_, found) = scan(
-            &[root.join("mods")],
+            &[horizon_core::user_dirs::folder(root, "mods")],
             Some("x86_64-unknown-linux-gnu"),
             &libs,
         );

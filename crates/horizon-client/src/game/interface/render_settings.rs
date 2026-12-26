@@ -340,11 +340,38 @@ impl Game<'_> {
             return;
         }
         if let Some(r) = self.renderer.as_ref() {
-            horizon_client::graphics::apply_first_launch_tier(
-                r.hardware_tier(),
-                &mut self.settings,
-            );
-            self.settings.save(&Self::options_path());
+            // Android: the phone's GPU tier and physical RAM pick the first-launch defaults,
+            // unless horizon-graphics.txt already holds a graphics choice (the launcher's
+            // settings write it before the first start). The desktop tiers below would
+            // otherwise replace the phone presets with desktop ones.
+            #[cfg(target_os = "android")]
+            {
+                let dir = Self::options_path();
+                let file = dir
+                    .parent()
+                    .map(|d| d.join(horizon_client::graphics::FILE));
+                let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+                if horizon_client::graphics::android_tier::graphics_file_is_untouched(text.as_deref()) {
+                    horizon_client::graphics::android_tier::apply_first_launch(
+                        &r.adapter_name(),
+                        &mut self.settings,
+                    );
+                    self.settings.save(&dir);
+                } else {
+                    log::info!(
+                        "Horizon: Android hardware tier skipped, horizon-graphics.txt already holds graphics settings"
+                    );
+                }
+                return;
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                horizon_client::graphics::apply_first_launch_tier(
+                    r.hardware_tier(),
+                    &mut self.settings,
+                );
+                self.settings.save(&Self::options_path());
+            }
         }
     }
 

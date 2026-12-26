@@ -6,6 +6,7 @@
 mod android_crash;
 mod android_msa;
 mod android_setup;
+mod android_user_dirs;
 use horizon_client::game;
 
 use horizon_client::{crash, logging};
@@ -78,11 +79,28 @@ fn android_main(app: AndroidApp) {
     }
     let _ = std::fs::create_dir_all(app_home.join("..").join("cache"));
     let _ = std::env::set_current_dir(&home);
+    // saves, resourcepacks, shaderpacks, mods and logs go to /sdcard/Horizon next to Download
+    // when all-files access is granted (android_user_dirs.rs); the home itself stays private.
+    let keep_private = app
+        .internal_data_path()
+        .is_some_and(|internal| internal.join("user-dirs-private").is_file());
+    let user_dirs = android_user_dirs::prepare(&home, &app_home, keep_private);
     // The folders players drop things into, ready in the Files app's Horizon root.
     for dir in ["saves", "resourcepacks", "mods", "shaderpacks"] {
-        let _ = std::fs::create_dir_all(home.join(dir));
+        let _ = std::fs::create_dir_all(horizon_core::user_dirs::folder(&home, dir));
     }
     logging::init(&home, "Render thread");
+    match &user_dirs {
+        android_user_dirs::Outcome::Public(public) => {
+            log::info!("Horizon storage: saves, resourcepacks, shaderpacks, mods and logs in {}", public.display());
+        }
+        android_user_dirs::Outcome::SharedHome => {
+            log::info!("Horizon storage: the game folder is the shared {}", home.display());
+        }
+        android_user_dirs::Outcome::Private => {
+            log::info!("Horizon storage: user folders in the app folder {} (no all-files access, or the app folder was chosen)", home.display());
+        }
+    }
     // Before the game reads its hooks: the in-world options offer "Open to Bedrock".
     horizon_bedrock::game::register();
     log::info!("Horizon {} (Android) home {}", crash::version(), home.display());
@@ -280,14 +298,52 @@ fn apply_safe_mode(internal: &std::path::Path, home: &std::path::Path) {
             ),
         );
     }
+    // Which API the previous launch actually started with, so safe start never
+    // forces the API that just crashed. OpenGL ES itself fails on some phones
+    // (Adreno 644: the terrain program does not link), and forcing it again
+    // after a failed OpenGL launch kept the game in a crash loop.
+    let api_mark = internal.join("launch.api");
+    let last_api = std::fs::read_to_string(&api_mark).unwrap_or_default();
+    let last_api = last_api.trim().to_string();
+    let mut this_api = match chosen {
+        GraphicsApi::OpenGl => "opengl",
+        _ => "vulkan",
+    };
     if safe && std::env::var_os("HORIZON_GRAPHICS_API").is_none() {
-        log::warn!("Horizon: safe start (OpenGL ES, no GPU culling) after {failures} failed launches");
-        // SAFETY: still before any other thread starts.
-        unsafe {
-            std::env::set_var("HORIZON_GRAPHICS_API", "opengl");
-            std::env::set_var("HORIZON_GPU_CULL", "0");
+        // Safe start stays on (safe-mode.txt) after a launch that worked. A launch
+        // whose predecessor finished leaves launch.pending cleared, so failures is 0:
+        // keep the API that last launch used instead of forcing the other one.
+        let keep_last = failures == 0 && (last_api == "opengl" || last_api == "vulkan");
+        let failed_on_gl = last_api == "opengl" || (last_api.is_empty() && chosen == GraphicsApi::OpenGl);
+        if keep_last && last_api == "vulkan" {
+            log::warn!("Horizon: safe start, the last launch on Vulkan finished; staying on Vulkan");
+            // SAFETY: still before any other thread starts.
+            unsafe { std::env::set_var("HORIZON_GRAPHICS_API", "vulkan") };
+            this_api = "vulkan";
+        } else if keep_last {
+            log::warn!("Horizon: safe start (OpenGL ES, no GPU culling), the last launch on OpenGL ES finished");
+            // SAFETY: still before any other thread starts.
+            unsafe {
+                std::env::set_var("HORIZON_GRAPHICS_API", "opengl");
+                std::env::set_var("HORIZON_GPU_CULL", "0");
+            }
+            this_api = "opengl";
+        } else if failed_on_gl {
+            log::warn!("Horizon: safe start after {failures} failed launches, the last on OpenGL ES; trying Vulkan");
+            // SAFETY: still before any other thread starts.
+            unsafe { std::env::set_var("HORIZON_GRAPHICS_API", "vulkan") };
+            this_api = "vulkan";
+        } else {
+            log::warn!("Horizon: safe start (OpenGL ES, no GPU culling) after {failures} failed launches");
+            // SAFETY: still before any other thread starts.
+            unsafe {
+                std::env::set_var("HORIZON_GRAPHICS_API", "opengl");
+                std::env::set_var("HORIZON_GPU_CULL", "0");
+            }
+            this_api = "opengl";
         }
     }
+    let _ = std::fs::write(&api_mark, this_api);
     let _ = std::fs::write(&pending, format!("{}", failures + 1));
     // Cleared once the renderer has drawn 120 frames (game/perf_log.rs): a launch that dies
     // creating its pipelines counts, however long the loading took.

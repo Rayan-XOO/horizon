@@ -53,6 +53,7 @@ public class ModImportActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Storage.prepareUserDirs(this);
         Intent intent = getIntent();
         Uri uri = null;
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
@@ -161,7 +162,7 @@ public class ModImportActivity extends Activity {
                         "Unsupported file (expected .hnmod, .hmod, .hshader, or a shader/resource pack .zip): ") + name);
                 return;
             }
-            File dir = new File(SetupActivity.home(this), target.folder);
+            File dir = Storage.userFile(this, target.folder);
             dir.mkdirs();
             File out = new File(dir, target.fileName);
             File part = new File(dir, target.fileName + ".part");

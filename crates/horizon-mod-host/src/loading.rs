@@ -182,7 +182,7 @@ fn run(
                     // mods, in `horizon-native-mods/<id>` (the code is in the app).
                     #[cfg(target_os = "android")]
                     let content = std::env::var_os("HORIZON_HOME")
-                        .map(|home| std::path::PathBuf::from(home).join(horizon_mod_package::mod_list::NATIVE_DIR).join(builtin.built.id))
+                        .map(|home| horizon_core::user_dirs::folder(std::path::PathBuf::from(home), horizon_mod_package::mod_list::NATIVE_DIR).join(builtin.built.id))
                         .filter(|dir| dir.is_dir())
                         .unwrap_or_default();
                     #[cfg(not(target_os = "android"))]
@@ -281,10 +281,7 @@ fn run(
             )
             .collect();
         let order = horizon_mod_package::dependencies::Overrides::read(
-            &launch
-                .context
-                .game_dir
-                .join(horizon_mod_package::mod_list::DIR),
+            &horizon_core::user_dirs::folder(&launch.context.game_dir, horizon_mod_package::mod_list::DIR),
         )
         .and_then(|overrides| {
             let resolution =

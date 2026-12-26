@@ -27,6 +27,7 @@ pub mod profile;
 #[cfg(target_os = "linux")]
 pub mod sampler;
 pub mod server_core;
+mod cpu_topology;
 pub mod sizing;
 pub mod stack_dump;
 /// Alt+Space and a bare Alt never open the window's system menu, as in GLFW.
@@ -195,6 +196,13 @@ mod par_chunks_tests {
 /// a base M4 (4 performance and 6 efficiency cores) a fast flight's p99 frame went from
 /// 20 ms with 9 workers to 7 ms with 3 (#11294).
 pub fn default_workers() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        let cores = cpu_topology::read_cores();
+        let little = cpu_topology::little_cores(&cores).len();
+        return cpu_topology::android_workers(worker_count(), performance_cores(), little);
+    }
+    #[cfg(not(target_os = "android"))]
     workers_for(worker_count(), performance_cores)
 }
 
@@ -202,6 +210,15 @@ pub fn default_workers() -> usize {
 /// the performance cores where the machine tells them apart (its efficiency cores
 /// don't carry a worker, see [`default_workers`]).
 pub(crate) fn usable_cores() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        let cores = cpu_topology::read_cores();
+        let little = cpu_topology::little_cores(&cores).len();
+        let fast = performance_cores().filter(|&n| n > 0).unwrap_or(worker_count());
+        if little > 0 && fast <= 2 {
+            return worker_count();
+        }
+    }
     usable_cores_for(worker_count(), performance_cores)
 }
 
@@ -834,35 +851,30 @@ fn far() -> bool {
 /// clusters where a phone has three or more; the threads it starts inherit that.
 #[cfg(target_os = "android")]
 fn far() -> bool {
-    if std::env::var("HORIZON_FAR_CORES").as_deref() == Ok("slow") {
+    // Phones with efficiency cores: keep far-terrain threads on those cores, so
+    // the big cores stay free for the render thread, the tick and near chunks.
+    // HORIZON_FAR_CORES=fast leaves the choice to the scheduler, as before.
+    if std::env::var("HORIZON_FAR_CORES").as_deref() != Ok("fast") {
         off_fastest_clusters();
     }
     behind_server()
 }
 
-/// Limits the calling thread to the cores outside the two fastest clusters (by
-/// `cpuinfo_max_freq`), where there are three clusters or more. Whether it was set.
+/// Limits the calling thread to the efficiency cores when the chip has them,
+/// including two-cluster layouts such as 2+6 (Helio G81 Ultimate, Helio G99)
+/// and 4+4. All-big-core chips are left unrestricted. Whether it was set.
 #[cfg(target_os = "android")]
 fn off_fastest_clusters() -> bool {
-    let max: Vec<(usize, u64)> = (0..32)
-        .filter_map(|cpu| {
-            let path = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq");
-            Some((cpu, std::fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()?))
-        })
-        .collect();
-    let mut clusters: Vec<u64> = max.iter().map(|&(_, f)| f).collect();
-    clusters.sort_unstable();
-    clusters.dedup();
-    if clusters.len() < 3 {
+    let cores = cpu_topology::read_cores();
+    let Some(allowed) = cpu_topology::background_cores(&cores) else {
         return false;
-    }
-    let cutoff = clusters[clusters.len() - 2];
+    };
     // SAFETY: a zeroed cpu_set_t is an empty set; CPU_SET writes inside it; the set lives
     // across sched_setaffinity, whose pid 0 is the calling thread.
     unsafe {
         let mut set: libc::cpu_set_t = std::mem::zeroed();
-        for &(cpu, f) in &max {
-            if f < cutoff {
+        for &cpu in &allowed {
+            if cpu < libc::CPU_SETSIZE as usize {
                 libc::CPU_SET(cpu, &mut set);
             }
         }

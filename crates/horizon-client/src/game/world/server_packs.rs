@@ -281,7 +281,7 @@ fn human_readable(bytes: u64) -> String {
 }
 
 pub(super) fn saves() -> PathBuf {
-    std::env::current_dir().unwrap_or_default().join("saves")
+    horizon_core::user_dirs::folder(std::env::current_dir().unwrap_or_default(), "saves")
 }
 
 /// The saved entry a join answers for (`ServerList.set`): the first shown

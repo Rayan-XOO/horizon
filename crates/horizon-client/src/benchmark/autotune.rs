@@ -38,7 +38,7 @@ fn sprite(index: u32) -> String {
 /// Builds the trial pack in an isolated worker game directory. Select it by
 /// [`AUTOTUNE_PACK_ID`] in that directory's options before starting the worker.
 pub fn prepare_autotune_pack(game_dir: &Path) -> Result<(), String> {
-    let root = game_dir.join("resourcepacks/horizon-autotune");
+    let root = horizon_core::user_dirs::folder(game_dir, "resourcepacks").join("horizon-autotune");
     let assets = root.join("assets/minecraft");
     let write =
         |path: &Path, value: Value| fs::write(path, value.to_string()).map_err(|e| e.to_string());

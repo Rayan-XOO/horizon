@@ -282,7 +282,7 @@ impl Game<'_> {
         self.perf.world_opening();
         if self.title.is_none() {
             let saves = match std::env::current_dir() {
-                Ok(dir) => dir.join("saves"),
+                Ok(dir) => horizon_core::user_dirs::folder(dir, "saves"),
                 Err(error) => {
                     self.drop_world_entry(entry);
                     return Err(error.into());

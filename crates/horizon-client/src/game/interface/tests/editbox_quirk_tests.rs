@@ -80,7 +80,7 @@ fn a_word_modifier_backspace_deletes_the_word_on_the_game_title_search() {
     };
     let root =
         std::env::temp_dir().join(format!("horizon-editbox-quirk-game-{}", std::process::id()));
-    let saves = root.join("saves");
+    let saves = horizon_core::user_dirs::folder(root, "saves");
     std::fs::create_dir_all(saves.join("World")).unwrap();
     crate::save::write_dat(
         &saves.join("World").join("level.dat"),
